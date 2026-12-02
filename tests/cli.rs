@@ -179,3 +179,62 @@ fn watch_needs_an_output_file() {
     let output = difftex(&dir.0, &["--watch", "a.tex", "b.tex"]);
     assert!(!output.status.success());
 }
+
+#[test]
+fn reads_git_revisions_of_a_directory_that_is_gone() {
+    let dir = TempDir::new();
+    dir.write("paper/main.tex", MAIN);
+    dir.write("paper/ch/intro.tex", "Gone words.\n");
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "first commit"]);
+    dir.write("paper/ch/intro.tex", "Later words.\n");
+    dir.git(&["commit", "-qam", "second commit"]);
+    fs::remove_dir_all(dir.0.join("paper")).unwrap();
+
+    // `:/first` names the newest commit whose message contains "first".
+    let output = stdout(&difftex(
+        &dir.0,
+        &[
+            "--git",
+            ":/first",
+            "--to",
+            "HEAD",
+            "--flatten",
+            "paper/main.tex",
+        ],
+    ));
+    assert!(output.contains("\\DIFdel{Gone }"), "{output}");
+    assert!(output.contains("\\DIFadd{Later }"), "{output}");
+}
+
+#[test]
+fn explains_that_submodules_cannot_be_read_from_git() {
+    let inner = TempDir::new();
+    inner.write("chapter.tex", "Inside.\n");
+    inner.git(&["init", "-q"]);
+    inner.git(&["add", "-A"]);
+    inner.git(&["commit", "-qm", "inner"]);
+
+    let dir = TempDir::new();
+    dir.write(
+        "main.tex",
+        "\\documentclass{article}\n\\begin{document}\n\\input{vendor/chapter}\n\\end{document}\n",
+    );
+    dir.git(&["init", "-q"]);
+    dir.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        inner.0.to_str().unwrap(),
+        "vendor",
+    ]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "outer"]);
+
+    let output = difftex(&dir.0, &["--git", "HEAD", "--flatten", "main.tex"]);
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(message.contains("submodule"), "{message}");
+}

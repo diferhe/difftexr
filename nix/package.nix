@@ -1,6 +1,7 @@
 {
   git,
   lib,
+  makeWrapper,
   rustPlatform,
 }:
 
@@ -23,8 +24,15 @@ rustPlatform.buildRustPackage {
 
   cargoLock.lockFile = ../Cargo.lock;
 
+  nativeBuildInputs = [ makeWrapper ];
+
   # The command-line tests build small git repositories.
   nativeCheckInputs = [ git ];
+
+  # `--git` runs git. A git that the user has on their PATH comes first.
+  postInstall = ''
+    wrapProgram $out/bin/difftex --suffix PATH : ${lib.makeBinPath [ git ]}
+  '';
 
   meta = {
     inherit (manifest) description;

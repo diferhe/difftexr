@@ -85,7 +85,9 @@ pub fn command(name: &str) -> Option<Spec> {
         "crefrange" | "Crefrange" => spec("mm", &[], Safety::ColourOnly),
 
         // Quantities and units from siunitx.
-        "SI" | "qty" => spec("omm", &[], Safety::ColourOnly),
+        // `\SI[options]{number}[pre-unit]{unit}` and `\qty[options]{number}{unit}`.
+        "SI" => spec("omom", &[], Safety::ColourOnly),
+        "qty" => spec("omm", &[], Safety::ColourOnly),
         "si" | "unit" | "num" | "ang" => spec("om", &[], Safety::ColourOnly),
 
         // Sectioning commands: `[short title]{title}`.
@@ -225,27 +227,67 @@ pub fn defined_commands(preamble: &str) -> HashSet<String> {
     names
 }
 
-/// Returns true if `preamble` loads amsmath, directly, through a package
-/// that loads it, or through an AMS document class. Environments such as
-/// `align` need it.
-pub fn loads_amsmath(preamble: &str) -> bool {
+/// The packages that `preamble` loads with `\usepackage` or
+/// `\RequirePackage`, plus `class:<name>` for the document class.
+pub fn loaded_packages(preamble: &str) -> HashSet<String> {
     let tokens = lex::tokenize(preamble);
-    tokens.iter().any(|token| {
-        let command = &preamble[token.span.clone()];
+    let mut packages = HashSet::new();
+    for token in &tokens {
         if token.kind != TokenKind::ControlWord {
-            return false;
+            continue;
         }
         let Some(argument) = first_braced_argument(&preamble[token.span.end..]) else {
-            return false;
+            continue;
         };
-        match command {
-            "\\usepackage" | "\\RequirePackage" => argument
-                .split(',')
-                .any(|name| matches!(name.trim(), "amsmath" | "mathtools" | "empheq")),
-            "\\documentclass" => argument.trim().starts_with("ams"),
-            _ => false,
+        match &preamble[token.span.clone()] {
+            "\\usepackage" | "\\RequirePackage" => {
+                packages.extend(argument.split(',').map(|name| name.trim().to_owned()));
+            }
+            "\\documentclass" => {
+                packages.insert(format!("class:{}", argument.trim()));
+            }
+            _ => {}
         }
+    }
+    packages
+}
+
+/// Returns true if the packages include amsmath, directly, through a
+/// package that loads it, or through an AMS document class. Environments
+/// such as `align` need it.
+pub fn has_amsmath(packages: &HashSet<String>) -> bool {
+    packages.iter().any(|name| {
+        matches!(name.as_str(), "amsmath" | "mathtools" | "empheq") || name.starts_with("class:ams")
     })
+}
+
+/// Returns the packages that define `\name`, if it comes from a package
+/// that difftex knows. The command exists if any one of them is loaded.
+pub fn defining_packages(name: &str) -> &'static [&'static str] {
+    match name {
+        "citet" | "citep" | "citealp" | "citealt" | "Citet" | "Citep" | "citeauthor"
+        | "citeyear" => &["natbib", "biblatex"],
+        "parencite" | "textcite" | "autocite" | "fullcite" | "footcite" | "smartcite"
+        | "Parencite" | "Textcite" | "Autocite" | "Smartcite" => &["biblatex"],
+        "cref" | "Cref" | "cpageref" | "Cpageref" | "labelcref" | "namecref" | "nameCref"
+        | "crefrange" | "Crefrange" => &["cleveref"],
+        "SI" | "si" | "qty" | "unit" | "num" | "ang" => &["siunitx"],
+        _ => &[],
+    }
+}
+
+/// Returns true if biblatex is set up so that `\autocite` puts citations in
+/// footnotes, either with `autocite=footnote` or with a footnote style.
+pub fn autocite_makes_footnotes(preamble: &str) -> bool {
+    let compact: String = preamble.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.contains("autocite=footnote")
+        || [
+            "style=verbose",
+            "citestyle=verbose",
+            "style=authortitle-icomp",
+        ]
+        .iter()
+        .any(|option| compact.contains(option))
 }
 
 /// Returns the text inside the first `{...}` of `text`, skipping
@@ -375,6 +417,17 @@ mod tests {
         assert_eq!(environment("align*"), EnvClass::Math);
         assert_eq!(environment("lstlisting"), EnvClass::Verbatim);
         assert_eq!(environment("theorem"), EnvClass::Transparent);
+    }
+
+    #[test]
+    fn finds_loaded_packages() {
+        let packages = loaded_packages(
+            "\\documentclass[a4paper]{amsart}\n\\usepackage[numbers]{natbib}\n\\usepackage{a, b}",
+        );
+        for name in ["class:amsart", "natbib", "a", "b"] {
+            assert!(packages.contains(name), "{name} missing from {packages:?}");
+        }
+        assert!(has_amsmath(&packages));
     }
 
     #[test]

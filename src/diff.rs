@@ -64,6 +64,14 @@ pub struct Differ<'a> {
     /// The old preamble loads amsmath and the new one does not. Deleted
     /// equations that need amsmath are then commented out.
     pub amsmath_removed: bool,
+    /// Packages that the new preamble loads.
+    pub new_packages: HashSet<String>,
+    /// Packages that the old preamble loads and the new one does not.
+    /// Deleted commands from those packages are commented out.
+    pub removed_packages: HashSet<String>,
+    /// In the new version, `\autocite` puts citations in footnotes, so a
+    /// deleted one is commented out.
+    pub autocite_footnotes: bool,
 }
 
 /// A node together with the whitespace that follows it.
@@ -516,6 +524,9 @@ impl<'a> Differ<'a> {
             citation_markup: true,
             underline_style: true,
             amsmath_removed: false,
+            new_packages: HashSet::new(),
+            removed_packages: HashSet::new(),
+            autocite_footnotes: false,
         }
     }
 
@@ -547,20 +558,28 @@ impl<'a> Differ<'a> {
             | NodeKind::Symbol
             | NodeKind::InlineMath => true,
             NodeKind::Command(command) => {
-                let allowed =
-                    commands::command(&command.name).is_some_and(|spec| match spec.safety {
-                        Safety::Safe => true,
-                        Safety::ColourOnly => {
-                            self.citation_markup && (top || !self.underline_style)
-                        }
-                        Safety::Unsafe => false,
-                    });
-                allowed
-                    && command.args.iter().all(|arg| {
-                        arg.kind != ArgKind::Verbatim
-                            && arg.inner.end < arg.span.end
-                            && arg.body.iter().all(|n| self.wrappable_at(n, false))
-                    })
+                let closed = command
+                    .args
+                    .iter()
+                    .all(|arg| arg.kind != ArgKind::Verbatim && arg.inner.end < arg.span.end);
+                let Some(spec) = commands::command(&command.name) else {
+                    return false;
+                };
+                match spec.safety {
+                    Safety::Safe => {
+                        closed
+                            && command
+                                .args
+                                .iter()
+                                .all(|arg| arg.body.iter().all(|n| self.wrappable_at(n, false)))
+                    }
+                    // The arguments of a citation or a quantity are keys,
+                    // numbers or units, which go to the package as they are.
+                    Safety::ColourOnly => {
+                        closed && self.citation_markup && (top || !self.underline_style)
+                    }
+                    Safety::Unsafe => false,
+                }
             }
             NodeKind::Group(group) => {
                 group.close.is_some() && group.body.iter().all(|n| self.wrappable_at(n, false))
@@ -621,15 +640,23 @@ impl<'a> Differ<'a> {
     }
 
     /// Returns true if deleted source can be typeset inside `\DIFdel`. This
-    /// is not the case if it changes the state of the document or uses a
-    /// command that only the old preamble defines.
+    /// is not the case if it changes the state of the document, or uses a
+    /// command that only the old preamble defines or loads a package for.
     fn may_show_deleted(&self, text: &str) -> bool {
         crate::lex::tokenize(text).iter().all(|token| {
             if token.kind != crate::lex::TokenKind::ControlWord {
                 return true;
             }
             let name = &text[token.span.start + 1..token.span.end];
-            !commands::has_side_effects(name) && !self.removed_macros.contains(name)
+            let packages = commands::defining_packages(name);
+            let package_removed = packages.iter().any(|p| self.removed_packages.contains(*p))
+                && !packages.iter().any(|p| self.new_packages.contains(*p));
+            let makes_footnote = self.autocite_footnotes
+                && matches!(name, "autocite" | "Autocite" | "smartcite" | "Smartcite");
+            !commands::has_side_effects(name)
+                && !self.removed_macros.contains(name)
+                && !package_removed
+                && !makes_footnote
         })
     }
 

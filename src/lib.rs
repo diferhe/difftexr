@@ -90,8 +90,13 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
         .into_iter()
         .filter(|name| !new_macros.contains(name))
         .collect();
+    let old_packages = commands::loaded_packages(old_preamble);
+    let new_packages = commands::loaded_packages(&new[..new_start]);
     differ.amsmath_removed =
-        commands::loads_amsmath(old_preamble) && !commands::loads_amsmath(&new[..new_start]);
+        commands::has_amsmath(&old_packages) && !commands::has_amsmath(&new_packages);
+    differ.removed_packages = old_packages.difference(&new_packages).cloned().collect();
+    differ.new_packages = new_packages;
+    differ.autocite_footnotes = commands::autocite_makes_footnotes(&new[..new_start]);
     differ.diff_blocks(old_body, &new_env.body, cx);
     // Copy `\end{document}` and anything after it, which TeX ignores.
     let body_end = new_env.end.as_ref().map_or(new.len(), |end| end.start);

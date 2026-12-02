@@ -11,6 +11,7 @@ texliveSmall.withPackages (
     latexdiff
     listings
     natbib
+    siunitx
     ulem
     xcolor
   ]
