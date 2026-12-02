@@ -438,3 +438,46 @@ fn sends_pending_text_before_other_editor_messages() {
         Some(&Message::ToTexpresso(sexp("(preview-barrier 4)")))
     );
 }
+
+#[test]
+fn prepares_edits_at_the_start_of_the_marked_up_line() {
+    let new_main = MAIN.replace("Old words.\n", "Old words.\n\nAn added paragraph.\n");
+    let project = Project::new(&[("main.tex", &new_main), ("ch.tex", "x\n")]);
+    let mut session = Session::new(
+        &project.dir.join("main.tex"),
+        Box::new(Memory(
+            [("main.tex", MAIN), ("ch.tex", "x\n")]
+                .iter()
+                .map(|(n, t)| (PathBuf::from(n), (*t).to_owned()))
+                .collect(),
+        )),
+        Options::default(),
+        Format::Json,
+    );
+    session.start();
+    let name = project.path("main.tex");
+    let open = Value::List(vec![
+        Value::Str("open".into()),
+        Value::Str(name.clone()),
+        Value::Str(new_main.clone()),
+    ]);
+    session.from_editor(open);
+    let messages = session.flush();
+    let marked = opened(&messages, &name).unwrap();
+
+    // An edit inside the added paragraph prepares from the start of a
+    // marked-up line after the unchanged text and before the paragraph.
+    let offset = new_main.find("added paragraph").unwrap();
+    let sent = session.from_editor(json(&format!(
+        r#"["preview-prepare", 3, "{name}", {offset}, 1, 2]"#
+    )));
+    let [Message::ToTexpresso(message)] = sent.as_slice() else {
+        panic!("unexpected messages: {sent:?}");
+    };
+    let args = message.args();
+    assert_eq!(args[1].as_str(), Some(name.as_str()));
+    let start = args[2].as_int().unwrap() as usize;
+    assert!(start == 0 || marked.as_bytes()[start - 1] == b'\n');
+    assert!(start > marked.find("Old words").unwrap());
+    assert!(start <= marked.find("added paragraph").unwrap());
+}

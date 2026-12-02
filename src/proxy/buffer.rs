@@ -98,6 +98,13 @@ impl Buffer {
         }
     }
 
+    /// Returns the line, counted from 1, that holds byte `offset`. An offset
+    /// past the end counts as the last line.
+    pub fn line_at(&self, offset: usize) -> usize {
+        let end = offset.min(self.bytes.len());
+        self.bytes[..end].iter().filter(|&&b| b == b'\n').count() + 1
+    }
+
     /// Returns the byte where the line `lines` lines after the one starting
     /// at byte `from` starts.
     fn line_start(&self, from: usize, lines: usize) -> Option<usize> {

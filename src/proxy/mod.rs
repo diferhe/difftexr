@@ -83,6 +83,8 @@ struct Tracked {
     /// For each line of the marked-up text sent last, the line of the
     /// current text that it comes from, counted from 1.
     lines: Vec<usize>,
+    /// The byte where each line of the marked-up text sent last starts.
+    line_starts: Vec<usize>,
 }
 
 impl Session {
@@ -142,6 +144,7 @@ impl Session {
             "synctex-forward" => return self.forward_search(message, 0, None),
             "preview-search" => return self.forward_search(message, 1, None),
             "preview-search-precise" => return self.forward_search(message, 1, Some(4)),
+            "preview-prepare" => return self.prepare_edit(message),
             _ => {}
         }
         let args = message.args();
@@ -242,6 +245,44 @@ impl Session {
             if let Some(slot) = column.and_then(|c| items.get_mut(c + 1)) {
                 *slot = Value::Int(0);
             }
+        }
+        messages.push(Message::ToTexpresso(Value::List(items)));
+        messages
+    }
+
+    /// Translates `["preview-prepare", id, path, offset, revision,
+    /// sequence]`, with which the headless preview asks texpresso to get
+    /// ready for an edit at byte `offset` of the editor's text. The offset
+    /// becomes the start of the first marked-up line that comes from the
+    /// same line. That point lies at or before the edit in the marked-up
+    /// text, so texpresso prepares from a point that the edit does not
+    /// change.
+    fn prepare_edit(&mut self, message: Value) -> Vec<Message> {
+        let mut messages = self.flush();
+        let Value::List(mut items) = message else {
+            messages.push(Message::ToTexpresso(message));
+            return messages;
+        };
+        // `items[0]` is the verb, so argument `i` is `items[i + 1]`.
+        let source = items
+            .get(2)
+            .and_then(Value::as_str)
+            .and_then(|name| self.source_of(name));
+        let tracked = source.as_ref().and_then(|source| self.files.get(source));
+        let offset = items.get(3).and_then(Value::as_int);
+        if let (Some(source), Some(tracked), Some(offset)) = (&source, tracked, offset) {
+            let target = tracked
+                .latest_name
+                .clone()
+                .unwrap_or_else(|| self.wire_name(source));
+            let real = tracked
+                .buffer
+                .as_ref()
+                .map_or(1, |buffer| buffer.line_at(offset.max(0) as usize));
+            let marked = tracked.marked_line(real);
+            let start = tracked.line_starts.get(marked - 1).copied().unwrap_or(0);
+            items[2] = Value::Str(target);
+            items[3] = Value::Int(start as i64);
         }
         messages.push(Message::ToTexpresso(Value::List(items)));
         messages
@@ -409,6 +450,9 @@ impl Session {
         let format = self.format;
         let tracked = self.files.get_mut(source).expect("checked above");
         tracked.lines = lines;
+        tracked.line_starts = std::iter::once(0)
+            .chain(result.text.match_indices('\n').map(|(i, _)| i + 1))
+            .collect();
         tracked
             .names
             .iter()
