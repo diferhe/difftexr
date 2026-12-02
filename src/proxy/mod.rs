@@ -6,12 +6,13 @@
 //! sends the text of the files that it has open, and texpresso reports
 //! positions in the rendered document. The proxy sits between them:
 //!
-//! * It keeps the current text of each `.tex` file of the document: the
-//!   editor's buffer if the editor has opened it, the file on the disk
-//!   otherwise.
+//! * It keeps the current text of each `.tex` file of the document. That is
+//!   the editor's buffer if the editor has opened the file, and the file on
+//!   the disk otherwise.
 //! * Instead of the text itself, it gives texpresso the difference between
-//!   the old version of the file and the current one, under the same name.
-//!   texpresso therefore renders the marked-up document.
+//!   the old version of the file and the current one, under the name that
+//!   texpresso uses for the file. texpresso therefore renders the marked-up
+//!   document.
 //! * Line numbers in SyncTeX messages refer to the marked-up text on
 //!   texpresso's side and to the real text on the editor's side. The proxy
 //!   translates them in both directions.
@@ -42,17 +43,20 @@ pub enum Message {
 
 /// The state of the proxy.
 pub struct Session {
-    /// The directory of the root document. texpresso resolves relative
-    /// paths from here, and so does the proxy.
+    /// The directory of the root document, with symbolic links resolved.
+    /// texpresso resolves the names of files from here.
     root_dir: PathBuf,
     /// The root document, relative to `root_dir`.
     root: PathBuf,
-    /// The old version of the files.
+    /// Directories given to texpresso with `-I`, where it also looks for
+    /// files.
+    include_dirs: Vec<PathBuf>,
+    /// The old version of the files, with paths relative to `root_dir`.
     old: Box<dyn Files>,
     options: Options,
     format: Format,
     /// The files whose marked-up version texpresso gets, by their path
-    /// relative to `root_dir`.
+    /// relative to `root_dir`. The path may start with `..`.
     files: BTreeMap<PathBuf, Tracked>,
     /// Files whose marked-up version must be sent again.
     dirty: BTreeSet<PathBuf>,
@@ -63,8 +67,14 @@ pub struct Session {
 struct Tracked {
     /// The editor's text, if the editor has opened the file.
     buffer: Option<Buffer>,
-    /// The name the editor uses for the file, which texpresso also gets.
-    name: Option<String>,
+    /// The name that the editor uses for the file.
+    editor_name: Option<String>,
+    /// The names under which texpresso reads the file, such as
+    /// `/doc/ch.tex` and `/doc/chapters/../ch.tex`. Each gets the marked-up
+    /// text.
+    names: BTreeSet<String>,
+    /// The name that texpresso used last, for forward search.
+    latest_name: Option<String>,
     /// For each line of the marked-up text sent last, the line of the
     /// current text that it comes from, counted from 1.
     lines: Vec<usize>,
@@ -73,23 +83,34 @@ struct Tracked {
 impl Session {
     /// Creates a session for the root document `root` (a path as texpresso
     /// gets it). `old` gives the old version of the files, with paths
-    /// relative to the root document's directory.
+    /// relative to the directory of the root document after symbolic links
+    /// are resolved.
     pub fn new(root: &Path, old: Box<dyn Files>, options: Options, format: Format) -> Self {
+        // texpresso resolves symbolic links in the whole root path.
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
         let root_dir = match root.parent() {
             Some(dir) if !dir.as_os_str().is_empty() => dir.to_owned(),
             _ => PathBuf::from("."),
         };
-        let root_dir = std::fs::canonicalize(&root_dir).unwrap_or(root_dir);
         let root_name = root.file_name().map_or_else(PathBuf::new, PathBuf::from);
         Self {
             root_dir,
             root: root_name,
+            include_dirs: Vec::new(),
             old,
             options,
             format,
             files: BTreeMap::new(),
             dirty: BTreeSet::new(),
         }
+    }
+
+    /// Sets the directories that texpresso gets with `-I`.
+    pub fn set_include_dirs(&mut self, dirs: Vec<PathBuf>) {
+        self.include_dirs = dirs
+            .into_iter()
+            .map(|dir| std::fs::canonicalize(&dir).unwrap_or(dir))
+            .collect();
     }
 
     /// Starts tracking the root document and the files that it includes,
@@ -100,7 +121,8 @@ impl Session {
             .map(|flattened| flattened.files)
             .unwrap_or_else(|_| vec![self.root.clone()]);
         for file in included {
-            self.track(file);
+            let name = self.wire_name(&file);
+            self.track(tidy(&file), name);
         }
         self.flush()
     }
@@ -109,14 +131,25 @@ impl Session {
     pub fn from_editor(&mut self, message: Value) -> Vec<Message> {
         let verb = message.verb().unwrap_or("").to_owned();
         let args = message.args();
-        let tracked_path = args
+        let named = args
             .first()
             .and_then(Value::as_str)
-            .and_then(|name| self.trackable(name).map(|path| (name.to_owned(), path)));
+            .and_then(|name| self.source_of(name).map(|source| (name.to_owned(), source)));
+        let Some((name, source)) = named else {
+            return self.pass_editor_message(&verb, message);
+        };
 
-        match (verb.as_str(), tracked_path) {
-            ("open" | "open-base64", Some((name, path))) => {
-                let data = args.get(1).and_then(Value::as_str).unwrap_or("");
+        match verb.as_str() {
+            // A file outside the document directory is only marked up once
+            // the document is known to use it. Other files that the editor
+            // has open stay as they are.
+            "open" | "open-base64"
+                if args.len() == 2
+                    && (self.files.contains_key(&source) || !source.starts_with("..")) =>
+            {
+                let Some(data) = args[1].as_str() else {
+                    return vec![Message::ToTexpresso(message)];
+                };
                 let bytes = if verb == "open" {
                     Some(data.as_bytes().to_vec())
                 } else {
@@ -125,60 +158,74 @@ impl Session {
                 let Some(bytes) = bytes else {
                     return vec![Message::ToTexpresso(message)];
                 };
-                let tracked = self.track(path.clone());
+                let wire_name = self.wire_name(&source);
+                let tracked = self.track(source.clone(), wire_name);
                 tracked.buffer = Some(Buffer::new(bytes));
-                tracked.name = Some(name);
-                self.dirty.insert(path);
+                tracked.editor_name = Some(name);
+                self.dirty.insert(source);
                 Vec::new()
             }
-            ("change" | "change-lines" | "change-range", Some((_, path)))
-                if self.files.get(&path).is_some_and(|t| t.buffer.is_some()) =>
-            {
-                let numbers: Vec<usize> = args[1..]
-                    .iter()
-                    .filter_map(Value::as_int)
-                    .filter_map(|n| usize::try_from(n).ok())
-                    .collect();
-                let data = args.last().and_then(Value::as_str).unwrap_or("");
-                let buffer = self
+            "change" | "change-lines" | "change-range" if self.files.contains_key(&source) => {
+                let edited = self
                     .files
-                    .get_mut(&path)
-                    .and_then(|t| t.buffer.as_mut())
-                    .expect("checked above");
-                let applied = match (verb.as_str(), numbers.as_slice()) {
-                    ("change", [offset, length]) => buffer.change(*offset, *length, data),
-                    ("change-lines", [line, count]) => buffer.change_lines(*line, *count, data),
-                    ("change-range", [sl, sc, el, ec]) => {
-                        buffer.change_range(*sl, *sc, *el, *ec, data)
-                    }
-                    _ => false,
-                };
-                if applied {
-                    self.dirty.insert(path);
+                    .get_mut(&source)
+                    .and_then(|tracked| tracked.buffer.as_mut())
+                    .is_some_and(|buffer| apply_edit(buffer, &verb, args));
+                // An edit of a file that the editor has not opened cannot be
+                // applied, because its offsets refer to text that the proxy
+                // does not have. It must not reach texpresso either, because
+                // there it would change the marked-up text.
+                if edited {
+                    self.dirty.insert(source);
                 }
                 Vec::new()
             }
-            // The editor closed the file: texpresso gets the marked-up
+            // The editor closed the file, so texpresso gets the marked-up
             // version of the file on the disk. Passing on `close` would make
             // texpresso read the file without markup.
-            ("close", Some((_, path))) if self.files.contains_key(&path) => {
-                if let Some(tracked) = self.files.get_mut(&path) {
+            "close" if args.len() == 1 && self.files.contains_key(&source) => {
+                if let Some(tracked) = self.files.get_mut(&source) {
                     tracked.buffer = None;
                 }
-                self.dirty.insert(path);
+                self.dirty.insert(source);
                 Vec::new()
             }
-            ("synctex-forward", Some((name, path))) if self.files.contains_key(&path) => {
-                let line = args.get(1).and_then(Value::as_int).unwrap_or(1);
-                let marked_line = self.files[&path].marked_line(line.max(1) as usize);
-                vec![Message::ToTexpresso(Value::message(
+            "synctex-forward" if args.len() == 2 && self.files.contains_key(&source) => {
+                // The line refers to the text as it is now, so texpresso must
+                // have its marked-up version before the search.
+                let mut messages = self.flush();
+                let line = args[1].as_int().unwrap_or(1).max(1) as usize;
+                let tracked = &self.files[&source];
+                let marked_line = tracked.marked_line(line);
+                let target = tracked
+                    .latest_name
+                    .clone()
+                    .unwrap_or_else(|| self.wire_name(&source));
+                messages.push(Message::ToTexpresso(Value::message(
                     "synctex-forward",
-                    vec![Value::Str(name), Value::Int(marked_line as i64)],
+                    vec![Value::Str(target), Value::Int(marked_line as i64)],
                     self.format,
-                ))]
+                )));
+                messages
             }
-            _ => vec![Message::ToTexpresso(message)],
+            _ => self.pass_editor_message(&verb, message),
         }
+    }
+
+    /// Passes on a message from the editor that the proxy does not change.
+    fn pass_editor_message(&mut self, verb: &str, message: Value) -> Vec<Message> {
+        if verb == "rescan" {
+            // texpresso does not check the disk for files that it has from
+            // the proxy, so the proxy reads them again itself.
+            let on_disk: Vec<PathBuf> = self
+                .files
+                .iter()
+                .filter(|(_, tracked)| tracked.buffer.is_none())
+                .map(|(source, _)| source.clone())
+                .collect();
+            self.dirty.extend(on_disk);
+        }
+        vec![Message::ToTexpresso(message)]
     }
 
     /// Handles a message from texpresso.
@@ -189,11 +236,13 @@ impl Session {
                 let target = args
                     .first()
                     .and_then(Value::as_str)
-                    .and_then(|name| self.trackable(name).map(|path| (name.to_owned(), path)));
+                    .and_then(|name| self.source_of(name).map(|source| (name.to_owned(), source)));
                 let line = args.get(1).and_then(Value::as_int);
                 match (target, line) {
-                    (Some((name, path)), Some(line)) if self.files.contains_key(&path) => {
-                        let real_line = self.files[&path].real_line(line.max(1) as usize);
+                    (Some((name, source)), Some(line)) if self.files.contains_key(&source) => {
+                        let tracked = &self.files[&source];
+                        let real_line = tracked.real_line(line.max(1) as usize);
+                        let name = tracked.editor_name.clone().unwrap_or(name);
                         vec![Message::ToEditor(Value::message(
                             "synctex",
                             vec![
@@ -207,21 +256,29 @@ impl Session {
                     _ => vec![Message::ToEditor(message)],
                 }
             }
-            // texpresso read another source file: it needs markup too.
+            // texpresso read a source file, so that name needs markup too.
             Some("input-file") => {
-                let path = args
-                    .get(1)
-                    .and_then(Value::as_str)
-                    .and_then(|name| self.trackable(name));
-                if let Some(path) = path
-                    && !self.files.contains_key(&path)
-                    && self.root_dir.join(&path).is_file()
-                {
-                    self.track(path);
+                if let Some(name) = args.get(1).and_then(Value::as_str) {
+                    let name = name.to_owned();
+                    if let Some(source) = self.source_of(&name)
+                        && self.root_dir.join(&source).is_file()
+                    {
+                        let wire_name = self.wire_name(Path::new(&name));
+                        let known = self
+                            .files
+                            .get(&source)
+                            .is_some_and(|t| t.names.contains(&wire_name));
+                        let tracked = self.track(source.clone(), wire_name.clone());
+                        tracked.latest_name = Some(wire_name);
+                        if !known {
+                            self.dirty.insert(source);
+                        }
+                    }
                 }
                 vec![Message::ToEditor(message)]
             }
-            // texpresso lost the files it was given: give them again.
+            // texpresso lost the files that it was given, so it gets them
+            // again.
             Some("reset-sync") => {
                 self.dirty.extend(self.files.keys().cloned());
                 vec![Message::ToEditor(message)]
@@ -236,68 +293,126 @@ impl Session {
     pub fn flush(&mut self) -> Vec<Message> {
         let dirty = std::mem::take(&mut self.dirty);
         let mut messages = Vec::new();
-        for path in dirty {
-            if let Some(message) = self.render(&path) {
-                messages.push(Message::ToTexpresso(message));
-            }
+        for source in dirty {
+            messages.extend(self.render(&source));
         }
         messages
     }
 
-    /// Compares the current text of `path` with its old version and returns
-    /// the `open` message with the result.
-    fn render(&mut self, path: &Path) -> Option<Value> {
-        let tracked = self.files.get(path)?;
+    /// Compares the current text of `source` with its old version and
+    /// returns an `open` message with the result for each name of the file.
+    /// A file that is gone from the disk is closed and no longer tracked.
+    fn render(&mut self, source: &Path) -> Vec<Message> {
+        let Some(tracked) = self.files.get(source) else {
+            return Vec::new();
+        };
         let new = match &tracked.buffer {
             Some(buffer) => buffer.text(),
-            None => Disk::new(&self.root_dir).read(path).ok()?,
+            None => match Disk::new(&self.root_dir).read(source) {
+                Ok(text) => text,
+                Err(_) => {
+                    let tracked = self.files.remove(source).expect("checked above");
+                    let format = self.format;
+                    return tracked
+                        .names
+                        .into_iter()
+                        .map(|name| {
+                            let close = Value::message("close", vec![Value::Str(name)], format);
+                            Message::ToTexpresso(close)
+                        })
+                        .collect();
+                }
+            },
         };
         // A file that the old version does not have counts as empty, so
         // that all of it shows as added.
-        let old = self.old.read(path).unwrap_or_default();
+        let old = self.old.read(source).unwrap_or_default();
         let result = diff(&old, &new, &self.options);
         let lines = real_lines(&result, &new);
-        let name = tracked
-            .name
-            .clone()
-            .unwrap_or_else(|| self.root_dir.join(path).display().to_string());
-        self.files.get_mut(path)?.lines = lines;
-        Some(Value::message(
-            "open",
-            vec![Value::Str(name), Value::Str(result.text)],
-            self.format,
-        ))
+        let format = self.format;
+        let tracked = self.files.get_mut(source).expect("checked above");
+        tracked.lines = lines;
+        tracked
+            .names
+            .iter()
+            .map(|name| {
+                Message::ToTexpresso(Value::message(
+                    "open",
+                    vec![Value::Str(name.clone()), Value::Str(result.text.clone())],
+                    format,
+                ))
+            })
+            .collect()
     }
 
-    /// Starts tracking `path` if it is not tracked yet, and returns it.
-    fn track(&mut self, path: PathBuf) -> &mut Tracked {
-        if !self.files.contains_key(&path) {
-            self.dirty.insert(path.clone());
+    /// Starts tracking `source` if it is not tracked yet, and adds `name` to
+    /// the names that texpresso uses for it.
+    fn track(&mut self, source: PathBuf, name: String) -> &mut Tracked {
+        if !self.files.contains_key(&source) {
+            self.dirty.insert(source.clone());
         }
-        self.files.entry(path).or_default()
+        let tracked = self.files.entry(source).or_default();
+        tracked.names.insert(name);
+        tracked
     }
 
-    /// Returns the path, relative to the root directory, of a file named
-    /// `name` in a message, if it is a `.tex` file inside the root directory.
-    fn trackable(&self, name: &str) -> Option<PathBuf> {
+    /// Returns the name under which texpresso knows the file at `relative`
+    /// (relative to the root directory). It is the root directory joined
+    /// with `relative`, without resolving `..`. texpresso accepts such
+    /// absolute names, but not relative ones.
+    fn wire_name(&self, relative: &Path) -> String {
+        self.root_dir.join(relative).display().to_string()
+    }
+
+    /// Returns the identity of the file named `name` in a message: its path
+    /// relative to the root directory, with `.` and `..` resolved where
+    /// possible. A name that texpresso resolves through a `-I` directory
+    /// leads to the file there. Only `.tex` files and the root document are
+    /// tracked.
+    fn source_of(&self, name: &str) -> Option<PathBuf> {
         let path = Path::new(name);
         let relative = if path.is_absolute() {
-            path.strip_prefix(&self.root_dir)
-                .ok()
-                .map(Path::to_owned)
-                .or_else(|| {
-                    let canonical = std::fs::canonicalize(path).ok()?;
-                    canonical
-                        .strip_prefix(&self.root_dir)
-                        .ok()
-                        .map(Path::to_owned)
-                })?
+            relative_to(path, &self.root_dir)?
         } else {
             path.to_owned()
         };
-        let relative = normalise(&relative)?;
-        let is_tex = relative.extension().is_some_and(|e| e == "tex");
-        (is_tex || relative == self.root).then_some(relative)
+        let mut source = tidy(&relative);
+        if !self.root_dir.join(&source).is_file() {
+            let found = self
+                .include_dirs
+                .iter()
+                .map(|dir| dir.join(&relative))
+                .find(|candidate| candidate.is_file());
+            if let Some(found) = found.and_then(|p| relative_to(&p, &self.root_dir)) {
+                source = tidy(&found);
+            }
+        }
+        let is_tex = source.extension().is_some_and(|e| e == "tex");
+        (is_tex || source == self.root).then_some(source)
+    }
+}
+
+/// Applies an edit message to `buffer`, with the arguments that texpresso
+/// expects. Returns false if the message is malformed or the edit invalid.
+fn apply_edit(buffer: &mut Buffer, verb: &str, args: &[Value]) -> bool {
+    let int = |i: usize| args.get(i).and_then(Value::as_int);
+    let text = |i: usize| args.get(i).and_then(Value::as_str);
+    match (verb, args.len()) {
+        ("change", 4) => match (int(1), int(2), text(3)) {
+            (Some(offset), Some(length), Some(data)) => buffer.change(offset, length, data),
+            _ => false,
+        },
+        ("change-lines", 4) => match (int(1), int(2), text(3)) {
+            (Some(line), Some(count), Some(data)) => buffer.change_lines(line, count, data),
+            _ => false,
+        },
+        ("change-range", 6) => match (int(1), int(2), int(3), int(4), text(5)) {
+            (Some(sl), Some(sc), Some(el), Some(ec), Some(data)) => {
+                buffer.change_range(sl, sc, el, ec, data)
+            }
+            _ => false,
+        },
+        _ => false,
     }
 }
 
@@ -342,21 +457,40 @@ fn real_lines(result: &crate::Diff, new: &str) -> Vec<usize> {
     lines
 }
 
-/// Resolves `.` and `..` in a relative path. Returns `None` if the path
-/// leaves its starting directory.
-fn normalise(path: &Path) -> Option<PathBuf> {
-    let mut parts = Vec::new();
+/// Returns `path` relative to `base`, with `..` where `path` lies outside
+/// `base`. Both must be absolute.
+fn relative_to(path: &Path, base: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() || !base.is_absolute() {
+        return None;
+    }
+    let path = tidy(path);
+    let base = tidy(base);
+    let path: Vec<Component> = path.components().collect();
+    let base: Vec<Component> = base.components().collect();
+    let common = path.iter().zip(&base).take_while(|(a, b)| a == b).count();
+    let mut relative = PathBuf::new();
+    for _ in common..base.len() {
+        relative.push("..");
+    }
+    for component in &path[common..] {
+        relative.push(component);
+    }
+    Some(relative)
+}
+
+/// Resolves `.` and `..` where possible and keeps a leading `..`.
+fn tidy(path: &Path) -> PathBuf {
+    let mut parts: Vec<Component> = Vec::new();
     for component in path.components() {
         match component {
-            Component::Normal(part) => parts.push(part),
             Component::CurDir => {}
-            Component::ParentDir => {
-                parts.pop()?;
+            Component::ParentDir if matches!(parts.last(), Some(Component::Normal(_))) => {
+                parts.pop();
             }
-            Component::RootDir | Component::Prefix(_) => return None,
+            _ => parts.push(component),
         }
     }
-    Some(parts.iter().collect())
+    parts.iter().collect()
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 //! The text of a file that the editor has opened, with the edits of
-//! texpresso's protocol applied to it exactly as texpresso applies them.
+//! texpresso's protocol applied to it exactly as texpresso applies them
+//! (see `realize_change` in texpresso's `main.c`).
 
 /// The bytes of one file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -18,21 +19,25 @@ impl Buffer {
     }
 
     /// `(change path offset length data)`: replaces `length` bytes from byte
-    /// `offset`. Returns false, changing nothing, if the range is invalid.
-    pub fn change(&mut self, offset: usize, length: usize, data: &str) -> bool {
-        self.replace(offset, length, data)
+    /// `offset`. Returns false, and changes nothing, if the range is invalid.
+    pub fn change(&mut self, offset: i64, length: i64, data: &str) -> bool {
+        match (usize::try_from(offset), usize::try_from(length)) {
+            (Ok(offset), Ok(length)) => self.replace(offset, length, data),
+            _ => false,
+        }
     }
 
     /// `(change-lines path line count data)`: replaces `count` lines from
-    /// line `line`, counted from 0. A line includes its line break.
-    pub fn change_lines(&mut self, line: usize, count: usize, data: &str) -> bool {
-        let Some(start) = self.line_start(0, line) else {
+    /// line `line`, counted from 0. A line includes its line break. Like
+    /// texpresso, a negative line counts as line 0, a count of 0 or less
+    /// inserts without removing, and the count may run one line past the
+    /// end, for an edit at a last line without a line break.
+    pub fn change_lines(&mut self, line: i64, count: i64, data: &str) -> bool {
+        let Some(start) = self.line_start(0, line.max(0) as usize) else {
             return false;
         };
-        // Like texpresso, this accepts a count that runs one line past the
-        // end, for an edit at the last line without a final line break.
         let mut end = start;
-        let mut remaining = count;
+        let mut remaining = count.max(0);
         while remaining > 0 && end < self.bytes.len() {
             if self.bytes[end] == b'\n' {
                 remaining -= 1;
@@ -51,19 +56,24 @@ impl Buffer {
     /// Protocol.
     pub fn change_range(
         &mut self,
-        start_line: usize,
-        start_column: usize,
-        end_line: usize,
-        end_column: usize,
+        start_line: i64,
+        start_column: i64,
+        end_line: i64,
+        end_column: i64,
         data: &str,
     ) -> bool {
-        let Some(start_of_line) = self.line_start(0, start_line) else {
+        let (Ok(start_column), Ok(end_column)) =
+            (usize::try_from(start_column), usize::try_from(end_column))
+        else {
+            return false;
+        };
+        let Ok(lines) = usize::try_from(end_line - start_line) else {
+            return false;
+        };
+        let Some(start_of_line) = self.line_start(0, start_line.max(0) as usize) else {
             return false;
         };
         let Some(start) = self.utf16_offset(start_of_line, start_column) else {
-            return false;
-        };
-        let Some(lines) = end_line.checked_sub(start_line) else {
             return false;
         };
         let Some(end_of_line) = self.line_start(start_of_line, lines) else {
@@ -103,19 +113,31 @@ impl Buffer {
     }
 
     /// Returns the byte that lies `units` UTF-16 code units after byte
-    /// `from`.
+    /// `from`, within the same line. Like texpresso, a position inside a
+    /// character that takes two code units lands after the character.
     fn utf16_offset(&self, from: usize, units: usize) -> Option<usize> {
-        let rest = std::str::from_utf8(&self.bytes[from..]).unwrap_or_else(|error| {
-            std::str::from_utf8(&self.bytes[from..from + error.valid_up_to()]).unwrap_or("")
-        });
-        let mut counted = 0;
-        for (i, c) in rest.char_indices() {
-            if counted >= units {
-                return (counted == units).then_some(from + i);
+        let mut offset = from;
+        let mut remaining = units as i64;
+        while remaining > 0 {
+            let lead = *self.bytes.get(offset)?;
+            if lead == b'\n' {
+                return None;
             }
-            counted += c.len_utf16();
+            let (len, code_units) = match lead {
+                0x00..=0x7f => (1, 1),
+                0xc0..=0xdf => (2, 1),
+                0xe0..=0xef => (3, 1),
+                0xf0..=0xf7 => (4, 2),
+                // A stray continuation byte is skipped.
+                _ => (1, 0),
+            };
+            offset += len;
+            remaining -= code_units;
+            if offset > self.bytes.len() {
+                return None;
+            }
         }
-        (counted == units).then_some(from + rest.len())
+        Some(offset)
     }
 }
 
@@ -133,6 +155,7 @@ mod tests {
         assert!(b.change(6, 5, "there"));
         assert_eq!(b.text(), "hello there");
         assert!(!b.change(20, 1, "x"));
+        assert!(!b.change(-1, 1, "x"));
     }
 
     #[test]
@@ -140,22 +163,27 @@ mod tests {
         let mut b = buffer("a\nb\nc\n");
         assert!(b.change_lines(1, 1, "B1\nB2\n"));
         assert_eq!(b.text(), "a\nB1\nB2\nc\n");
-        // Inserting before line 0 without removing anything.
-        assert!(b.change_lines(0, 0, "top\n"));
+        // A count of 0 or less inserts before the line.
+        assert!(b.change_lines(0, -1, "top\n"));
         assert_eq!(b.text(), "top\na\nB1\nB2\nc\n");
         assert!(!b.change_lines(9, 1, "x"));
     }
 
     #[test]
     fn changes_ranges_in_utf16_columns() {
-        // "é" is one UTF-16 unit and "😀" two.
+        // "é" is one UTF-16 code unit and "😀" two.
         let mut b = buffer("aé😀b\nsecond\n");
         assert!(b.change_range(0, 4, 1, 2, "X"));
         assert_eq!(b.text(), "aé😀Xcond\n");
-        assert!(
-            !b.change_range(0, 3, 0, 3, "?"),
-            "column inside a surrogate pair"
-        );
         assert!(!b.change_range(1, 0, 0, 0, ""), "end before start");
+    }
+
+    #[test]
+    fn columns_stop_at_the_end_of_the_line() {
+        let mut b = buffer("a\nb");
+        assert!(!b.change_range(0, 2, 0, 3, "X"));
+        // The position just before the line break is valid.
+        assert!(b.change_range(0, 1, 0, 1, "X"));
+        assert_eq!(b.text(), "aX\nb");
     }
 }

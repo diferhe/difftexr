@@ -55,7 +55,9 @@ impl Value {
     pub fn as_int(&self) -> Option<i64> {
         match self {
             Value::Int(n) => Some(*n),
-            Value::Float(f) if f.fract() == 0.0 => Some(*f as i64),
+            // texpresso reads numbers as floats and truncates them where
+            // it needs an integer.
+            Value::Float(f) => Some(f.trunc() as i64),
             _ => None,
         }
     }
@@ -209,7 +211,7 @@ impl Parser<'_> {
                     }
                 }
             }
-            '"' => self.string(),
+            '"' => self.sexp_string(),
             ')' => Err(format!("unexpected ) at byte {start}")),
             _ => {
                 let mut end = start;
@@ -220,12 +222,63 @@ impl Parser<'_> {
                     end = i + c.len_utf8();
                     self.chars.next();
                 }
+                if end == start {
+                    return Err(format!("unexpected character at byte {start}"));
+                }
                 Ok(atom(&self.text[start..end]))
             }
         }
     }
 
-    /// Reads a quoted string. The parser must be at the opening quote.
+    /// Reads a quoted s-expression string, with texpresso's escapes. The
+    /// parser must be at the opening quote.
+    ///
+    /// `\n`, `\r` and `\t` stand for control characters, and one to three
+    /// octal digits stand for a byte. A backslash before a space, a tab or a
+    /// line break is dropped together with that character. Before any other
+    /// character, the backslash is dropped and the character is kept.
+    fn sexp_string(&mut self) -> Result<Value, String> {
+        self.chars.next();
+        let mut bytes = Vec::new();
+        loop {
+            let (_, c) = self.chars.next().ok_or_else(ended)?;
+            match c {
+                '"' => return Ok(Value::Str(String::from_utf8_lossy(&bytes).into_owned())),
+                '\\' => {
+                    let (_, escaped) = self.chars.next().ok_or_else(ended)?;
+                    match escaped {
+                        'n' => bytes.push(b'\n'),
+                        'r' => bytes.push(b'\r'),
+                        't' => bytes.push(b'\t'),
+                        ' ' | '\t' | '\n' | '\r' => {}
+                        '0'..='7' => {
+                            let mut value = escaped as u32 - '0' as u32;
+                            for _ in 0..2 {
+                                match self.chars.peek() {
+                                    Some(&(_, digit @ '0'..='7')) => {
+                                        value = value * 8 + (digit as u32 - '0' as u32);
+                                        self.chars.next();
+                                    }
+                                    _ => break,
+                                }
+                            }
+                            bytes.push(value as u8);
+                        }
+                        other => {
+                            let mut encoded = [0; 4];
+                            bytes.extend_from_slice(other.encode_utf8(&mut encoded).as_bytes());
+                        }
+                    }
+                }
+                _ => {
+                    let mut encoded = [0; 4];
+                    bytes.extend_from_slice(c.encode_utf8(&mut encoded).as_bytes());
+                }
+            }
+        }
+    }
+
+    /// Reads a quoted JSON string. The parser must be at the opening quote.
     fn string(&mut self) -> Result<Value, String> {
         self.chars.next();
         let mut text = String::new();
@@ -282,17 +335,19 @@ impl Parser<'_> {
             '[' => {
                 self.chars.next();
                 let mut items = Vec::new();
+                self.skip_space();
+                if let Some(&(_, ']')) = self.chars.peek() {
+                    self.chars.next();
+                    return Ok(Value::List(items));
+                }
+                // Values separated by commas, then the closing bracket.
                 loop {
+                    items.push(self.json()?);
                     self.skip_space();
-                    match self.chars.peek() {
-                        Some(&(_, ']')) => {
-                            self.chars.next();
-                            return Ok(Value::List(items));
-                        }
-                        Some(&(_, ',')) if !items.is_empty() => {
-                            self.chars.next();
-                        }
-                        Some(_) => items.push(self.json()?),
+                    match self.chars.next() {
+                        Some((_, ',')) => {}
+                        Some((_, ']')) => return Ok(Value::List(items)),
+                        Some((i, _)) => return Err(format!("expected , or ] at byte {i}")),
                         None => return Err(ended()),
                     }
                 }
@@ -308,6 +363,7 @@ impl Parser<'_> {
                     self.chars.next();
                 }
                 Ok(match &self.text[start..end] {
+                    "" => return Err(format!("unexpected character at byte {start}")),
                     "true" => Value::Symbol("t".to_owned()),
                     "false" => Value::Symbol("nil".to_owned()),
                     word => atom(word),
@@ -384,6 +440,18 @@ mod tests {
         assert_eq!(print(&value, Format::Json), line);
         let escaped = parse(r#"["x", "é😀"]"#, Format::Json).unwrap();
         assert_eq!(escaped.args()[0].as_str(), Some("é😀"));
+    }
+
+    #[test]
+    fn reads_texpresso_escapes_in_s_expressions() {
+        let value = parse(r#"(open "a" "\303\251\x\ y")"#, Format::Sexp).unwrap();
+        assert_eq!(value.args()[1].as_str(), Some("éxy"));
+    }
+
+    #[test]
+    fn rejects_malformed_json_instead_of_looping() {
+        assert!(parse("[,]", Format::Json).is_err());
+        assert!(parse("[1,,2]", Format::Json).is_err());
     }
 
     #[test]

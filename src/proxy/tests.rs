@@ -42,13 +42,18 @@ impl Project {
     }
 
     fn session(&self, old: &[(&str, &str)]) -> Session {
+        self.session_at("main.tex", old)
+    }
+
+    /// A session whose root document is `root`, relative to the project.
+    fn session_at(&self, root: &str, old: &[(&str, &str)]) -> Session {
         let old = Memory(
             old.iter()
                 .map(|(name, text)| (PathBuf::from(name), (*text).to_owned()))
                 .collect(),
         );
         Session::new(
-            &self.dir.join("main.tex"),
+            &self.dir.join(root),
             Box::new(old),
             Options::default(),
             Format::Sexp,
@@ -195,7 +200,8 @@ fn passes_other_messages_through() {
         session.from_texpresso(log.clone()),
         vec![Message::ToEditor(log)]
     );
-    // A file outside the document directory is not marked up.
+    // A file outside the document directory that the document does not use
+    // is not marked up.
     let other = sexp("(open \"/elsewhere/x.tex\" \"text\")");
     assert_eq!(
         session.from_editor(other.clone()),
@@ -227,4 +233,137 @@ fn sends_everything_again_after_reset_sync() {
     let messages = session.flush();
     assert!(opened(&messages, &project.path("main.tex")).is_some());
     assert!(opened(&messages, &project.path("ch.tex")).is_some());
+}
+
+#[test]
+fn reads_disk_files_again_on_rescan_and_closes_deleted_ones() {
+    let project = Project::new(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    session.start();
+    std::fs::write(project.dir.join("ch.tex"), "x changed\n").unwrap();
+    session.from_editor(sexp("(rescan)"));
+    let messages = session.flush();
+    let chapter = opened(&messages, &project.path("ch.tex")).unwrap();
+    assert!(chapter.contains("\\DIFadd{changed"), "{chapter}");
+
+    std::fs::remove_file(project.dir.join("ch.tex")).unwrap();
+    session.from_editor(sexp("(rescan)"));
+    let messages = session.flush();
+    let close = sexp(&format!("(close \"{}\")", project.path("ch.tex")));
+    assert!(
+        messages.contains(&Message::ToTexpresso(close)),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn sends_absolute_names_for_relative_editor_names() {
+    let project = Project::new(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    session.start();
+    session.from_editor(sexp("(open \"ch.tex\" \"y\\n\")"));
+    let messages = session.flush();
+    assert!(
+        opened(&messages, &project.path("ch.tex")).is_some(),
+        "{messages:?}"
+    );
+    assert!(opened(&messages, "ch.tex").is_none());
+}
+
+#[test]
+fn updates_every_name_that_texpresso_uses_for_a_file() {
+    let project = Project::new(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    session.start();
+    session.from_texpresso(sexp("(input-file 2 \"chapters/../ch.tex\")"));
+    session.from_editor(sexp(&format!(
+        "(open \"{}\" \"y\\n\")",
+        project.path("ch.tex")
+    )));
+    let messages = session.flush();
+    assert!(opened(&messages, &project.path("ch.tex")).is_some());
+    assert!(opened(&messages, &project.path("chapters/../ch.tex")).is_some());
+}
+
+#[test]
+fn tracks_included_files_above_the_document_directory() {
+    let main = MAIN.replace("\\input{ch}", "\\input{../shared}");
+    let project = Project::new(&[("sub/main.tex", &main), ("shared.tex", "shared new\n")]);
+    let mut session = project.session_at("sub/main.tex", &[("main.tex", &main)]);
+    let messages = session.start();
+    let wire_name = project.path("sub/../shared.tex");
+    assert!(opened(&messages, &wire_name).is_some(), "{messages:?}");
+
+    // The editor names the file by its real path.
+    session.from_editor(sexp(&format!(
+        "(open \"{}\" \"shared typed\\n\")",
+        project.path("shared.tex")
+    )));
+    let messages = session.flush();
+    let shared = opened(&messages, &wire_name).unwrap();
+    assert!(shared.contains("\\DIFadd{shared typed"), "{shared}");
+}
+
+#[test]
+fn finds_files_through_include_directories() {
+    let project = Project::new(&[("main.tex", MAIN), ("sources/late.tex", "late\n")]);
+    let mut session = project.session(&[("main.tex", MAIN)]);
+    session.set_include_dirs(vec![project.dir.join("sources")]);
+    session.start();
+    session.from_texpresso(sexp("(input-file 3 \"late.tex\")"));
+    let messages = session.flush();
+    // texpresso's name for the file gets the marked-up text of the file in
+    // the include directory.
+    let late = opened(&messages, &project.path("late.tex")).unwrap();
+    assert!(late.contains("\\DIFadd{late"), "{late}");
+}
+
+#[test]
+fn drops_edits_of_files_that_the_editor_has_not_opened() {
+    let project = Project::new(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    session.start();
+    let edit = sexp(&format!(
+        "(change \"{}\" 0 1 \"z\")",
+        project.path("ch.tex")
+    ));
+    assert!(session.from_editor(edit).is_empty());
+    assert!(session.flush().is_empty());
+}
+
+#[test]
+fn sends_pending_text_before_a_forward_search() {
+    let project = Project::new(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    session.start();
+    let name = project.path("main.tex");
+    session.from_editor(Value::message(
+        "open",
+        vec![
+            Value::Str(name.clone()),
+            Value::Str(MAIN.replace("Old", "New")),
+        ],
+        Format::Sexp,
+    ));
+    let messages = session.from_editor(sexp(&format!("(synctex-forward \"{name}\" 3)")));
+    let verbs: Vec<_> = messages
+        .iter()
+        .map(|m| match m {
+            Message::ToTexpresso(v) | Message::ToEditor(v) => v.verb().unwrap().to_owned(),
+        })
+        .collect();
+    assert_eq!(verbs, ["open", "synctex-forward"]);
+}
+
+#[test]
+fn checks_the_number_of_arguments_like_texpresso() {
+    let project = Project::new(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    session.start();
+    let short = sexp(&format!("(open \"{}\")", project.path("ch.tex")));
+    assert_eq!(
+        session.from_editor(short.clone()),
+        vec![Message::ToTexpresso(short)]
+    );
+    assert!(session.flush().is_empty());
 }

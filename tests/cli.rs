@@ -394,3 +394,62 @@ fn texpresso_proxy_marks_up_files_and_translates_synctex() {
         .unwrap();
     assert_ne!(forward, format!("(synctex-forward \"{main_path}\" 5)"));
 }
+
+/// A stand-in for texpresso that logs every message and, like texpresso
+/// with its window open, keeps running after its input closes.
+const STUBBORN_TEXPRESSO: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$FAKE_LOG"
+done
+exec sleep 600
+"#;
+
+#[test]
+fn texpresso_proxy_delivers_last_edits_and_ends_texpresso_when_the_editor_leaves() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new();
+    let main = "\\documentclass{article}\n\\begin{document}\nFirst.\n\\end{document}\n";
+    dir.write("main.tex", main);
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "one"]);
+    dir.write("stubborn-texpresso", STUBBORN_TEXPRESSO);
+    let fake = dir.0.join("stubborn-texpresso");
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let log = dir.0.join("log");
+
+    let mut proxy = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .args([
+            "texpresso",
+            "--texpresso",
+            fake.to_str().unwrap(),
+            "--",
+            "main.tex",
+        ])
+        .env("FAKE_LOG", &log)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let main_path = fs::canonicalize(dir.0.join("main.tex")).unwrap();
+    let edited = main.replace("First.", "First, typed at the last moment.");
+    let open = format!(
+        "(open \"{}\" \"{}\")",
+        main_path.display(),
+        edited.replace('\\', "\\\\").replace('\n', "\\n")
+    );
+    let mut input = proxy.stdin.take().unwrap();
+    writeln!(input, "{open}").unwrap();
+    drop(input);
+
+    let ended = wait_for(|| proxy.try_wait().unwrap().is_some());
+    if !ended {
+        proxy.kill().unwrap();
+    }
+    assert!(ended, "the proxy did not end texpresso and stop");
+    let sent = fs::read_to_string(&log).unwrap();
+    assert!(sent.contains("typed at the last moment"), "{sent}");
+}

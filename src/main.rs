@@ -229,7 +229,10 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         }) => {
             let root =
                 proxy::root_argument(args).context("texpresso's arguments name no document")?;
-            let old = GitRevision::open(&directory_of(Path::new(root)), git)
+            // Like texpresso, resolve symbolic links in the whole root path, so
+            // that the old version comes from the file that texpresso compiles.
+            let root = fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
+            let old = GitRevision::open(&directory_of(&root), git)
                 .with_context(|| format!("cannot open git revision {git}"))?;
             let options = difftexr::Options {
                 style: (*style).into(),
