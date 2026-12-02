@@ -138,15 +138,17 @@ impl From<StyleArg> for difftexr::Style {
 struct OldRoot {
     /// The root document's name, relative to the document directory.
     root: PathBuf,
-    /// The file with the old version of the root document.
-    file: PathBuf,
+    /// The old version of the root document. It is read once at the start,
+    /// so that a missing or unreadable file is reported rather than taken
+    /// as an empty document.
+    text: String,
     rest: Box<dyn Files>,
 }
 
 impl Files for OldRoot {
     fn read(&self, path: &Path) -> io::Result<String> {
         if path == self.root {
-            fs::read_to_string(&self.file)
+            Ok(self.text.clone())
         } else {
             self.rest.read(path)
         }
@@ -268,18 +270,28 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             // Like texpresso, resolve symbolic links in the whole root path, so
             // that the old version comes from the file that texpresso compiles.
             let root = fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
-            let git_files = GitRevision::open(&directory_of(&root), git)
+            let root_dir = directory_of(&root);
+            let git_files = GitRevision::open(&root_dir, git)
                 .with_context(|| format!("cannot open git revision {git}"));
             let old: Box<dyn Files> = match old_root {
-                // Without git, other files count as unchanged.
-                Some(path) => Box::new(OldRoot {
-                    root: file_name(&root),
-                    file: absolute(path),
-                    rest: match git_files {
-                        Ok(files) => Box::new(files),
-                        Err(_) => Box::new(Disk::new(directory_of(&root))),
-                    },
-                }),
+                Some(path) => {
+                    let file = absolute(path);
+                    let text = fs::read_to_string(&file)
+                        .with_context(|| format!("cannot read {}", file.display()))?;
+                    // Outside a git work tree, the other files count as
+                    // unchanged. Inside one, a revision that cannot be
+                    // read is an error.
+                    let rest: Box<dyn Files> = if project::is_git_work_tree(&root_dir) {
+                        Box::new(git_files?)
+                    } else {
+                        Box::new(Disk::new(root_dir))
+                    };
+                    Box::new(OldRoot {
+                        root: file_name(&root),
+                        text,
+                        rest,
+                    })
+                }
                 None => Box::new(git_files?),
             };
             let options = difftexr::Options {

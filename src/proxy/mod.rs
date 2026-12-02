@@ -309,6 +309,57 @@ impl Session {
         messages
     }
 
+    /// Translates the header of an image of the headless preview. Its
+    /// `annotations.figures` list the TikZ pictures on the page, each with
+    /// a `file`, the `line` of its `\begin` and the line after its `\end`
+    /// as `endLine`. The extension looks these lines up in the editor's
+    /// text, so they are mapped back to it. A picture whose range maps to
+    /// no lines is left out.
+    pub fn image_header(&self, mut header: Value) -> Value {
+        let figures = match &mut header {
+            Value::List(items) => items
+                .get_mut(1)
+                .and_then(|info| info.member_mut("annotations"))
+                .and_then(|annotations| annotations.member_mut("figures")),
+            _ => None,
+        };
+        let Some(Value::List(figures)) = figures else {
+            return header;
+        };
+        figures.retain_mut(|figure| {
+            let translated = (|| {
+                let name = figure.member("file")?.as_str()?;
+                let line = figure.member("line")?.as_int()?;
+                let end = figure.member("endLine")?.as_int()?;
+                let tracked = self.files.get(&self.source_of(name)?)?;
+                let name = tracked
+                    .editor_name
+                    .clone()
+                    .unwrap_or_else(|| name.to_owned());
+                let line = tracked.real_line(line.max(1) as usize);
+                let end = tracked.real_line((end - 1).max(1) as usize) + 1;
+                Some((name, line, end))
+            })();
+            let Some((name, line, end)) = translated else {
+                return true;
+            };
+            if end <= line {
+                return false;
+            }
+            for (key, value) in [
+                ("file", Value::Str(name)),
+                ("line", Value::Int(line as i64)),
+                ("endLine", Value::Int(end as i64)),
+            ] {
+                if let Some(slot) = figure.member_mut(key) {
+                    *slot = value;
+                }
+            }
+            true
+        });
+        header
+    }
+
     /// Handles a message from texpresso.
     pub fn from_texpresso(&mut self, message: Value) -> Vec<Message> {
         let args = message.args();

@@ -192,6 +192,11 @@ fn git(dir: &Path, args: &[&str]) -> io::Result<String> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "git printed invalid UTF-8"))
 }
 
+/// Returns whether `dir` lies inside a git work tree.
+pub fn is_git_work_tree(dir: &Path) -> bool {
+    git_line(dir, &["rev-parse", "--is-inside-work-tree"]).is_ok_and(|answer| answer == "true")
+}
+
 /// Runs git and returns its output without the final line break. Other
 /// whitespace is kept, because a path may end in a space.
 fn git_line(dir: &Path, args: &[&str]) -> io::Result<String> {

@@ -514,3 +514,33 @@ fn texpresso_proxy_runs_texpresso_unchanged_without_a_document() {
     assert_eq!(output.stdout, b"capabilities for -capabilities\n");
     assert_eq!(output.status.code(), Some(3));
 }
+
+#[test]
+fn texpresso_proxy_reports_a_bad_old_version() {
+    let dir = TempDir::new();
+    dir.write(
+        "main.tex",
+        "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n",
+    );
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "one"]);
+    // `true` stands in for texpresso, which must not be reached.
+    let run = |extra: &[&str]| {
+        let mut args = vec!["texpresso", "--texpresso", "true"];
+        args.extend_from_slice(extra);
+        args.extend_from_slice(&["--", "main.tex"]);
+        difftexr(&dir.0, &args)
+    };
+
+    let missing = run(&["--old", "missing.tex"]);
+    assert!(!missing.status.success());
+    let message = String::from_utf8_lossy(&missing.stderr);
+    assert!(message.contains("missing.tex"), "{message}");
+
+    dir.write("old.tex", "x\n");
+    let bad_revision = run(&["--old", "old.tex", "--git", "HEAD~5"]);
+    assert!(!bad_revision.status.success());
+    let message = String::from_utf8_lossy(&bad_revision.stderr);
+    assert!(message.contains("HEAD~5"), "{message}");
+}

@@ -139,7 +139,9 @@ pub fn run(
                     Ok(value) => messages.extend(session.from_texpresso(value)),
                     Err(_) => messages.push(Message::RawToEditor(format!("{line}\n").into_bytes())),
                 },
-                Event::TexpressoImage(bytes) => messages.push(Message::RawToEditor(bytes)),
+                Event::TexpressoImage(bytes) => {
+                    messages.push(Message::RawToEditor(translate_image(&session, bytes)));
+                }
                 Event::Texpresso(None) => texpresso_ended = true,
             }
         }
@@ -230,6 +232,24 @@ fn image_length(line: &[u8]) -> Option<usize> {
     let header = wire::parse(std::str::from_utf8(line).ok()?.trim_end(), Format::Json).ok()?;
     let length = header.args().first()?.member("byteLength")?.as_int()?;
     usize::try_from(length).ok()
+}
+
+/// Translates the source lines in the header of an image of the headless
+/// preview. The image data after the header stays as it is. An image whose
+/// header cannot be read is passed on unchanged.
+fn translate_image(session: &Session, bytes: Vec<u8>) -> Vec<u8> {
+    let Some(end) = bytes.iter().position(|&b| b == b'\n') else {
+        return bytes;
+    };
+    let header = std::str::from_utf8(&bytes[..end])
+        .ok()
+        .and_then(|line| wire::parse(line.trim_end_matches('\r'), Format::Json).ok());
+    let Some(header) = header else {
+        return bytes;
+    };
+    let mut translated = wire::print(&session.image_header(header), Format::Json).into_bytes();
+    translated.extend_from_slice(&bytes[end..]);
+    translated
 }
 
 /// Writes the messages to their side and empties the list.

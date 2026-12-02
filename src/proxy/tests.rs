@@ -481,3 +481,43 @@ fn prepares_edits_at_the_start_of_the_marked_up_line() {
     assert!(start > marked.find("Old words").unwrap());
     assert!(start <= marked.find("added paragraph").unwrap());
 }
+
+#[test]
+fn maps_the_figures_in_image_headers_to_the_editor_text() {
+    let new_main = MAIN.replace("Old words.\n", "Old words.\n\nAn added paragraph.\n");
+    let project = Project::new(&[("main.tex", &new_main), ("ch.tex", "x\n")]);
+    let mut session = Session::new(
+        &project.dir.join("main.tex"),
+        Box::new(Memory(
+            [("main.tex", MAIN), ("ch.tex", "x\n")]
+                .iter()
+                .map(|(n, t)| (PathBuf::from(n), (*t).to_owned()))
+                .collect(),
+        )),
+        Options::default(),
+        Format::Json,
+    );
+    let messages = session.start();
+    let name = project.path("main.tex");
+    let marked = opened(&messages, &name).unwrap();
+    let marked_line = marked
+        .lines()
+        .position(|l| l.contains("added paragraph"))
+        .unwrap()
+        + 1;
+
+    let header = json(&format!(
+        r#"["preview-image", {{"byteLength": 3, "annotations": {{"links": [], "figures": [
+            {{"bounds": [1.5, 2, 3, 4], "file": "{name}", "line": {marked_line}, "endLine": {end}}},
+            {{"bounds": [0, 0, 1, 1], "file": "/elsewhere/pic.tex", "line": 7, "endLine": 9}}
+        ]}}}}]"#,
+        end = marked_line + 1
+    ));
+    let expected = json(&format!(
+        r#"["preview-image", {{"byteLength": 3, "annotations": {{"links": [], "figures": [
+            {{"bounds": [1.5, 2, 3, 4], "file": "{name}", "line": 5, "endLine": 6}},
+            {{"bounds": [0, 0, 1, 1], "file": "/elsewhere/pic.tex", "line": 7, "endLine": 9}}
+        ]}}}}]"#
+    ));
+    assert_eq!(session.image_header(header), expected);
+}
