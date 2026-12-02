@@ -73,7 +73,7 @@ pub enum ArgKind {
     Optional,
     /// `{...}`
     Required,
-    /// `{...}` read verbatim; [`Arg::body`] is empty.
+    /// `{...}` that TeX reads verbatim. Its [`Arg::body`] is empty.
     Verbatim,
 }
 
@@ -335,7 +335,7 @@ impl Parser<'_> {
                 Some(spec) => self.args(spec.args),
                 // TeX lets a macro find its arguments after spaces, so an
                 // unknown command takes those too. Keeping too much together
-                // is safe; splitting a command from its argument is not.
+                // is safe, but splitting a command from its argument is not.
                 None => self.greedy_args(true, true),
             }
         };

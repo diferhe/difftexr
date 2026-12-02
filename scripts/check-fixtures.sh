@@ -11,8 +11,8 @@
 #      Comments and the amount of whitespace are ignored when comparing, but
 #      paragraph breaks and the line breaks that comments remove are not.
 #
-# Fixtures without \begin{document} are fragments; only the comparison in
-# step 3 runs for them.
+# Fixtures without \begin{document} are fragments, so only the comparison
+# in step 3 runs for them.
 #
 # Needs pdflatex, latexrevise and perl on the PATH. The difftex binary is
 # taken from $DIFFTEX if set, and from the PATH otherwise.

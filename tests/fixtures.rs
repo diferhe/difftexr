@@ -18,7 +18,7 @@ fn fixtures() {
 }
 
 /// Every anchor must point at text that is the same in the output and in
-/// the new version; SyncTeX positions are traced back through them.
+/// the new version, because SyncTeX positions are traced back through them.
 #[test]
 fn anchors_point_at_identical_text() {
     insta::glob!("fixtures/*/new.tex", |new_path| {

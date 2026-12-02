@@ -292,7 +292,7 @@ fn deleted_text_maps_to_where_it_was_removed() {
         ],
     ));
 
-    // Dots in the name are kept; only `.tex` is replaced.
+    // Dots in the name are kept, and only `.tex` is replaced.
     let map_file = dir.0.join("paper.v2.difftex-map");
     let map = difftex::synctex::LineMap::parse(&fs::read_to_string(&map_file).unwrap()).unwrap();
     let output = fs::read_to_string(dir.0.join("paper.v2.tex")).unwrap();

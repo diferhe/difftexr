@@ -48,8 +48,8 @@ pub struct Differ<'a> {
     old: &'a str,
     new: &'a str,
     pub out: Writer,
-    /// When the whole comparison should be finished; see
-    /// [`DOCUMENT_TIME_LIMIT`].
+    /// When the whole comparison should be finished (see
+    /// [`DOCUMENT_TIME_LIMIT`]).
     deadline: Instant,
     /// Commands that the old preamble defines and the new one does not.
     /// Deleted text that uses them is commented out instead of shown,
@@ -81,7 +81,7 @@ pub struct Differ<'a> {
 #[derive(Debug, Clone, Copy)]
 struct Atom<'n> {
     /// Whitespace before the node. It is only set where one version has a
-    /// space before a change and the other does not; the space then belongs
+    /// space before a change and the other does not. The space then belongs
     /// to the change.
     lead: Option<&'n Node>,
     node: &'n Node,
@@ -149,7 +149,7 @@ impl Block<'_> {
 struct Breaks {
     /// The old version has a break here.
     old: bool,
-    /// The new version has a break here; the range is its source.
+    /// The new version has a break here, and the range is its source.
     new: Option<Range<usize>>,
 }
 
@@ -435,7 +435,7 @@ fn align(old_len: usize, new_len: usize, score: impl Fn(usize, usize) -> f64) ->
     }
 
     // `best[i][j]` is the highest total similarity when aligning the first
-    // `i` old items with the first `j` new items; `step[i][j]` records the
+    // `i` old items with the first `j` new items. `step[i][j]` records the
     // last step of that alignment.
     let width = new_len + 1;
     let mut best = vec![0.0f64; (old_len + 1) * width];
@@ -655,7 +655,7 @@ impl<'a> Differ<'a> {
         };
         let (start, end) = (first.span().start, last.span().end);
         if src[start..end].trim().is_empty() {
-            // Added whitespace is kept; deleted whitespace is dropped.
+            // Added whitespace is kept, and deleted whitespace is dropped.
             if side == Side::New {
                 self.raw_new(start..end);
             }
@@ -827,7 +827,7 @@ impl<'a> Differ<'a> {
     }
 
     /// Writes the pending paragraph breaks before a paragraph that both
-    /// versions have. A break in both versions is copied; a break in only
+    /// versions have. A break in both versions is copied. A break in only
     /// one version is marked as added or deleted.
     fn paragraph_break(&mut self, breaks: &mut Breaks, cx: Context) {
         match (std::mem::take(&mut breaks.old), breaks.new.take()) {
@@ -853,7 +853,7 @@ impl<'a> Differ<'a> {
         breaks.new = block.sep.map(|s| s.span.clone());
         let atoms = atoms(block.nodes);
         if atoms.iter().all(Atom::is_blank) {
-            // Nothing visible was added; only the break is marked.
+            // Nothing visible was added, so only the break is marked.
             if let Some(before) = before {
                 self.out.begin_added(cx);
                 self.raw_new(before);
@@ -928,7 +928,7 @@ impl<'a> Differ<'a> {
                     // place where only one version has whitespace.
                     let mut start = first.1.span().start;
                     for (k, (o, n)) in pairs.iter().enumerate() {
-                        // The line break after a comment ends the comment; it is
+                        // The line break after a comment ends the comment. It is
                         // not a space that one version has and the other lacks.
                         let comment = o.node.kind == NodeKind::Comment;
                         if comment || o.trail.is_some() == n.trail.is_some() {
@@ -975,8 +975,8 @@ impl<'a> Differ<'a> {
     }
 
     /// Marks whitespace between two unchanged atoms that only one version
-    /// has. An added space is typeset; a deleted one is commented out, so
-    /// that the new text does not get a space it does not have.
+    /// has. An added space is typeset. A deleted one is commented out, so
+    /// that the new text does not get a space that it does not have.
     fn whitespace_change(&mut self, old: Option<&Node>, new: Option<&Node>, cx: Context) {
         match (old, new) {
             (None, Some(space)) => {
@@ -996,8 +996,8 @@ impl<'a> Differ<'a> {
     }
 
     /// Handles a run of old atoms that was replaced by a run of new atoms.
-    /// Atoms with the same shape are compared from the inside; the rest are
-    /// shown as deleted and added.
+    /// Atoms with the same shape are compared from the inside, and the rest
+    /// are shown as deleted and added.
     fn changed_atoms(&mut self, old: &[Atom], new: &[Atom], cx: Context) {
         let old_shapes: Vec<String> = old
             .iter()
@@ -1494,9 +1494,9 @@ impl<'a> Differ<'a> {
         }
         self.out.begin_deleted(cx);
         if visible {
-            // Leading whitespace and comments are commented out: typeset
-            // next to the whitespace of the new version, they could form a
-            // blank line. Declining the deletion still restores them.
+            // Leading whitespace and comments are commented out. If they
+            // were typeset next to the whitespace of the new version, they
+            // could form a blank line. Declining the deletion still restores them.
             let leading = atoms.iter().take_while(|a| a.is_blank()).count();
             if leading > 0 {
                 let span = atoms[0].span().start..atoms[leading - 1].span().end;
@@ -1530,9 +1530,9 @@ impl<'a> Differ<'a> {
     /// `body`, then writes the rest of `body` as deleted text. Returns the
     /// end of `body` in the old source.
     ///
-    /// Taking the whitespace into the comment matters: written on its own
-    /// after a comment line, a line break would leave a blank line, which
-    /// TeX reads as a paragraph break.
+    /// Taking the whitespace into the comment matters. A line break written
+    /// on its own after a comment line would leave a blank line, which TeX
+    /// reads as a paragraph break.
     fn deleted_inside(&mut self, opening: Range<usize>, body: &[Node], cx: Context) -> usize {
         let body_atoms = atoms(body);
         let leading = body_atoms
@@ -1782,7 +1782,7 @@ fn split_items(body: &[Node]) -> (&[Node], Vec<&[Node]>) {
     (&body[..first], items)
 }
 
-/// Splits a table body into rows. Each row ends with its `\\`; whitespace
+/// Splits a table body into rows. Each row ends with its `\\`, and whitespace
 /// after the `\\` belongs to the next row.
 fn split_rows(body: &[Node]) -> Vec<&[Node]> {
     let mut rows = Vec::new();

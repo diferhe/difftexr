@@ -61,7 +61,7 @@ struct Cli {
     /// How changes look in the typeset document.
     #[arg(long, value_enum, default_value_t = StyleArg::Underline)]
     style: StyleArg,
-    /// Do not mark changed citations; leave added ones unmarked and comment
+    /// Do not mark changed citations: leave added ones unmarked and comment
     /// out deleted ones.
     #[arg(long)]
     no_citation_markup: bool,
@@ -372,7 +372,7 @@ fn rewrite_synctex(file: &Path, map: Option<&Path>) -> Result<()> {
     let compressed = bytes.starts_with(&[0x1f, 0x8b]);
     let text = if compressed {
         let mut text = String::new();
-        // A gzip file may consist of several parts; all of them are read.
+        // A gzip file may consist of several parts, and all of them are read.
         MultiGzDecoder::new(bytes.as_slice())
             .read_to_string(&mut text)
             .with_context(|| format!("cannot decompress {}", file.display()))?;
@@ -490,7 +490,7 @@ fn watch(cli: &Cli, old: &Version, new: &Version, output: &Path) -> Result<()> {
 /// exist (for example while an editor replaces the file).
 fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| {
-        // A file that is being replaced may be missing for a moment; its
+        // A file that is being replaced may be missing for a moment, but its
         // directory still exists.
         match (
             path.parent().and_then(|d| fs::canonicalize(d).ok()),

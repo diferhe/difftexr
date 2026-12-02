@@ -41,8 +41,8 @@ impl LineMap {
         let mut start = 0;
         loop {
             let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
-            // The first visible character of the line says best where the
-            // line comes from; leading spaces may belong to markup.
+            // The first visible character of the line shows best where the
+            // line comes from, because leading spaces may belong to markup.
             let line = &text[start..end];
             let first = start + (line.len() - line.trim_start().len());
             lines.push(new.locate(diff.source_position(first)));
@@ -193,8 +193,8 @@ fn input_line(line: &str) -> Option<(u64, &str)> {
 
 /// Splits a content record such as `(1,35:...)` into its kind, the input
 /// tag, the line number and the rest. Records of these kinds are boxes,
-/// glue, kerns, rules, mathematics and forms; other lines, such as `)` or
-/// `{1`, carry no input tag.
+/// glue, kerns, rules, mathematics and forms. Other lines, such as `)` or
+/// `{1`, have no input tag.
 fn record(line: &str) -> Option<(char, u64, u64, &str)> {
     let kind = line.chars().next().filter(|c| "[(vhxkg$rf".contains(*c))?;
     let rest = &line[kind.len_utf8()..];
@@ -250,7 +250,7 @@ mod tests {
         let lines: Vec<&str> = rewritten.lines().collect();
         assert_eq!(lines[3], "Input:3:/work/main.tex");
         assert_eq!(lines[4], "Input:4:/work/ch/a.tex");
-        // Line 3 of diff.tex is line 7 of ch/a.tex; line 2 is line 2 of
+        // Line 3 of diff.tex is line 7 of ch/a.tex, and line 2 is line 2 of
         // main.tex. Records of other files stay as they are.
         assert!(lines.contains(&"(4,7:10,20:30,0,0"));
         assert!(lines.contains(&"x3,2:11,20"));

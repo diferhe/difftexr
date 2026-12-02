@@ -155,7 +155,7 @@ fn deliver(
     }
     to_editor.flush()?;
     if let Some(stdin) = to_texpresso {
-        // texpresso may have ended; the next read of its output says so.
+        // texpresso may have ended. The next read of its output will show that.
         let _ = stdin.flush();
     }
     Ok(())
@@ -166,7 +166,7 @@ fn send_raw(to_texpresso: &mut Option<ChildStdin>, line: &str) -> io::Result<()>
     if let Some(stdin) = to_texpresso
         && writeln!(stdin, "{line}").is_err()
     {
-        // texpresso has ended; stop writing to it.
+        // texpresso has ended, so stop writing to it.
         *to_texpresso = None;
     }
     Ok(())

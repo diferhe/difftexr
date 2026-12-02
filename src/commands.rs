@@ -21,8 +21,8 @@ pub enum Safety {
     /// underlines and strike-outs, cannot process it. It works inside markup
     /// that only changes the colour. Citations are like this.
     ColourOnly,
-    /// The command must stay outside markup. When it is added it is kept as
-    /// is; when it is deleted it is commented out.
+    /// The command must stay outside markup. When it is added, it is kept as
+    /// it is. When it is deleted, it is commented out.
     Unsafe,
 }
 
@@ -34,7 +34,7 @@ pub struct Spec {
     /// that TeX reads verbatim (the lexer has already marked it).
     pub args: &'static str,
     /// Positions in `args` of the arguments that hold document text. Only
-    /// these get markup inside them; the others are copied unchanged.
+    /// these get markup inside them, and the others are copied unchanged.
     pub text_args: &'static [usize],
     pub safety: Safety,
 }
@@ -310,7 +310,7 @@ pub fn takes_verbatim_argument(name: &str) -> bool {
 /// How difftex compares and marks up an environment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvClass {
-    /// Ordinary text inside; compare the body like the rest of the document.
+    /// The body is ordinary text and is compared like the rest of the document.
     Transparent,
     /// A figure or table float. Like `Transparent`, but markup inside uses
     /// the `FL` variants of the commands.
@@ -358,7 +358,7 @@ pub fn environment(name: &str) -> EnvClass {
 
 /// Returns the arguments that follow `\begin{name}`, using the same letters
 /// as [`Spec::args`]. Returns `None` for environments that difftex does not
-/// know; the parser then takes any arguments written directly after
+/// know. For those, the parser takes any arguments written directly after
 /// `\begin{name}`.
 pub fn environment_args(name: &str) -> Option<&'static str> {
     Some(match name {

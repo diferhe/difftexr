@@ -16,12 +16,12 @@ use crate::lex::{self, TokenKind};
 /// How changes look in the typeset document.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Style {
-    /// Added text is blue with a wavy underline; deleted text is red and
+    /// Added text is blue with a wavy underline, and deleted text is red and
     /// struck out. This is latexdiff's default style. It needs the `ulem`
     /// package.
     #[default]
     Underline,
-    /// Added text is blue and sans serif; deleted text is red and small.
+    /// Added text is blue and sans serif, and deleted text is red and small.
     /// This uses only colour and font changes, so it works in more places.
     Cfont,
 }
@@ -130,8 +130,8 @@ impl Writer {
 
     /// Writes `command` on a line of its own that ends in `%DIFAUXCMD`.
     ///
-    /// Such commands belong to neither version of the document; difftex
-    /// adds them to keep the output valid. `latexrevise` removes every line
+    /// Such commands belong to neither version of the document. They are
+    /// added by difftex to keep the output valid. `latexrevise` removes every line
     /// that ends in `%DIFAUXCMD`.
     pub fn auxiliary_line(&mut self, command: &str) {
         // The command needs a line of its own. A `%` ends the current line

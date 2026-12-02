@@ -1,8 +1,8 @@
 //! Reads the files of one version of a document and inlines the files that
 //! it includes.
 //!
-//! A version comes either from the disk or from a git revision; both are
-//! read through [`Files`]. [`read`] can replace `\input`, `\include` and
+//! A version comes either from the disk or from a git revision, and both
+//! are read through [`Files`]. [`read`] can replace `\input`, `\include` and
 //! `\subfile` with the contents of the files they name, so that a document
 //! split over several files can be compared as one.
 

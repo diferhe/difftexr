@@ -1,7 +1,7 @@
 //! The message format of texpresso's editor protocol.
 //!
 //! Each message is one line. By default it is an s-expression, such as
-//! `(open "a.tex" "text")`; with texpresso's `-json` flag it is a JSON array,
+//! `(open "a.tex" "text")`. With texpresso's `-json` flag it is a JSON array,
 //! such as `["open", "a.tex", "text"]`.
 
 use std::fmt::Write as _;
@@ -225,7 +225,7 @@ impl Parser<'_> {
         }
     }
 
-    /// Reads a quoted string; the parser is at the opening quote.
+    /// Reads a quoted string. The parser must be at the opening quote.
     fn string(&mut self) -> Result<Value, String> {
         self.chars.next();
         let mut text = String::new();

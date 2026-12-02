@@ -3,8 +3,8 @@
 //!
 //! texpresso renders a LaTeX document live and talks to the editor through
 //! a line-based protocol (see texpresso's `EDITOR-PROTOCOL.md`). The editor
-//! sends the text of the files it has open; texpresso reports positions in
-//! the rendered document. The proxy sits between them:
+//! sends the text of the files that it has open, and texpresso reports
+//! positions in the rendered document. The proxy sits between them:
 //!
 //! * It keeps the current text of each `.tex` file of the document: the
 //!   editor's buffer if the editor has opened it, the file on the disk
@@ -13,7 +13,7 @@
 //!   the old version of the file and the current one, under the same name.
 //!   texpresso therefore renders the marked-up document.
 //! * Line numbers in SyncTeX messages refer to the marked-up text on
-//!   texpresso's side and to the real text on the editor's side; the proxy
+//!   texpresso's side and to the real text on the editor's side. The proxy
 //!   translates them in both directions.
 //!
 //! [`Session`] holds this logic without any input or output, so that it can
