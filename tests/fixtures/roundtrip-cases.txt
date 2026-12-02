@@ -1,0 +1,13 @@
+# Short cases for scripts/check-fixtures.sh. Each line is the body of an old
+# and a new document, separated by `|`. `\n` stands for a line break and
+# `\\` for a backslash. Lines that start with `#` are ignored.
+a$x$b|a b
+a %note\nb|a\n\nb
+a%note\nb|a%note\n\nb
+a\n\nX\n\nY\n\nb|a\n\nb
+a$x$ b|a $x$ b
+a\\emph{x}b|a\\emph{y} b
+one two three|one three
+x\n\ny|x y
+x y|x\n\ny
+p %c\nq r|p q %c\nr

@@ -1,0 +1,69 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/math/new.tex
+---
+\documentclass{article}
+\usepackage{amsmath}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftex)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{\DIFadd{#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{\DIFdel{#1}}
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+Inline math \DIFdelbegin \DIFdel{$a+b$ }\DIFdelend \DIFaddbegin \DIFadd{$a+c$ }\DIFaddend in text.
+\DIFdelbegin %
+\begin{displaymath}%DIFAUXCMD
+%DIFDELCMD < \begin{equation}
+%%%
+%DIFDELCMD <   %%%
+\DIFdel{E = mc^2} %DIFDELCMD < \label{eq:e}
+%%%
+%
+\end{displaymath}%DIFAUXCMD
+%DIFDELCMD < \end{equation}
+%%%
+%
+\begin{align*}%DIFAUXCMD
+%DIFDELCMD < \begin{align}
+%%%
+%DIFDELCMD <   %%%
+\DIFdel{x} &\DIFdel{= 1} \\
+  \DIFdel{y} &\DIFdel{= 2}
+\end{align*}%DIFAUXCMD
+%DIFDELCMD < \end{align}
+%%%
+%
+\begin{displaymath}%DIFAUXCMD
+%DIFDELCMD < \[ %%%
+\DIFdel{\int_0^1 f(x)\,dx} %
+\end{displaymath}%DIFAUXCMD
+%DIFDELCMD < \]
+%%%
+\DIFdelend \DIFaddbegin \begin{equation}
+  \DIFadd{E = mc^3} \label{eq:e}
+\end{equation}
+\begin{align}
+  \DIFadd{x} &\DIFadd{= 1} \\
+  \DIFadd{y} &\DIFadd{= 5} \\
+  \DIFadd{w} &\DIFadd{= 7}
+\end{align}
+\[ \DIFadd{\int_0^2 f(x)\,dx} \]
+\DIFaddend Unchanged: $$ z = 3 $$
+\end{document}

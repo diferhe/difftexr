@@ -1,0 +1,1652 @@
+//! Compares two parsed documents and writes the marked-up result.
+//!
+//! The comparison works top-down:
+//!
+//! 1. A sequence of nodes is split into blocks at paragraph breaks. Blocks
+//!    are matched with the Patience algorithm, which finds unchanged
+//!    paragraphs quickly even in long documents.
+//! 2. Blocks that changed are paired with the most similar block of the same
+//!    kind. Unpaired blocks are shown as wholly added or deleted.
+//! 3. Inside a pair of blocks, the atoms (words, commands, groups, and so on)
+//!    are compared with the Myers algorithm.
+//! 4. Where a command, group or environment changed but kept its shape, the
+//!    comparison continues inside it. Lists, tables and floats each have
+//!    their own rules so that the output stays valid LaTeX.
+//!
+//! Unchanged parts of the new document are always copied byte for byte.
+
+use std::collections::HashSet;
+use std::hash::Hash;
+use std::ops::Range;
+use std::time::{Duration, Instant};
+
+use similar::{Algorithm, DiffOp, DiffTag};
+
+use crate::commands::{self, EnvClass, Safety};
+use crate::markup::{Context, Writer};
+use crate::parse::{ArgKind, Command, Env, Node, NodeKind, text_of};
+
+/// How long one call of the diff algorithm may run before it returns a
+/// result that is correct but not minimal.
+const TIME_LIMIT: Duration = Duration::from_millis(500);
+
+/// How long the comparison of a whole document may take. After this, blocks
+/// are no longer paired by similarity and each diff returns its first
+/// correct result, so the output is still valid but coarser.
+const DOCUMENT_TIME_LIMIT: Duration = Duration::from_secs(10);
+
+/// Two blocks are only paired if their similarity is at least this high.
+/// Otherwise the old block is shown as deleted and the new one as added.
+const PAIR_THRESHOLD: f64 = 0.4;
+
+/// The largest number of block pairs whose similarity is computed in one
+/// changed region. Larger regions are shown as deleted and then added.
+const MAX_PAIRS: usize = 10_000;
+
+/// Compares old and new documents and writes the result.
+pub struct Differ<'a> {
+    old: &'a str,
+    new: &'a str,
+    pub out: Writer,
+    /// When the whole comparison should be finished; see
+    /// [`DOCUMENT_TIME_LIMIT`].
+    deadline: Instant,
+    /// Commands that the old preamble defines and the new one does not.
+    /// Deleted text that uses them is commented out instead of shown,
+    /// because the output has the new preamble.
+    pub removed_macros: HashSet<String>,
+    /// The old preamble loads amsmath and the new one does not. Deleted
+    /// equations that need amsmath are then commented out.
+    pub amsmath_removed: bool,
+}
+
+/// A node together with the whitespace that follows it.
+///
+/// Attaching whitespace to the preceding word means that the space after a
+/// changed word goes inside `\DIFadd{...}`, where TeX cannot drop it.
+#[derive(Debug, Clone, Copy)]
+struct Atom<'n> {
+    /// Whitespace before the node. It is only set where one version has a
+    /// space before a change and the other does not; the space then belongs
+    /// to the change.
+    lead: Option<&'n Node>,
+    node: &'n Node,
+    trail: Option<&'n Node>,
+}
+
+impl Atom<'_> {
+    fn span(&self) -> Range<usize> {
+        let start = self.lead.map_or(self.node.span.start, |l| l.span.start);
+        start..self.trail.map_or(self.node.span.end, |t| t.span.end)
+    }
+
+    fn is_blank(&self) -> bool {
+        matches!(
+            self.node.kind,
+            NodeKind::Space | NodeKind::ParBreak | NodeKind::Comment
+        )
+    }
+}
+
+fn atoms(nodes: &[Node]) -> Vec<Atom<'_>> {
+    let mut atoms: Vec<Atom> = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        if node.kind == NodeKind::Space
+            && let Some(last) = atoms.last_mut()
+            && last.trail.is_none()
+        {
+            last.trail = Some(node);
+            continue;
+        }
+        atoms.push(Atom {
+            lead: None,
+            node,
+            trail: None,
+        });
+    }
+    atoms
+}
+
+/// Paragraph-sized pieces of a node sequence.
+struct Block<'n> {
+    nodes: &'n [Node],
+    /// The paragraph break after the block, if any.
+    sep: Option<&'n Node>,
+    key: String,
+    /// Blocks are only paired with blocks of the same kind.
+    kind: String,
+}
+
+/// The paragraph breaks after the last paragraph written so far, which are
+/// written only once it is known what follows them.
+#[derive(Debug, Default)]
+struct Breaks {
+    /// The old version has a break here.
+    old: bool,
+    /// The new version has a break here; the range is its source.
+    new: Option<Range<usize>>,
+}
+
+impl Breaks {
+    /// Records the breaks after a paragraph that both versions have.
+    fn after_both(&mut self, old: &Block, new: &Block) {
+        self.old = old.sep.is_some();
+        self.new = new.sep.map(|s| s.span.clone());
+    }
+}
+
+fn blocks<'n>(src: &str, nodes: &'n [Node]) -> Vec<Block<'n>> {
+    let mut blocks = Vec::new();
+    let mut start = 0;
+    for (i, node) in nodes.iter().enumerate() {
+        if node.kind == NodeKind::ParBreak {
+            blocks.push(make_block(src, &nodes[start..i], Some(node)));
+            start = i + 1;
+        }
+    }
+    if start < nodes.len() {
+        blocks.push(make_block(src, &nodes[start..], None));
+    }
+    blocks
+}
+
+fn make_block<'n>(src: &str, nodes: &'n [Node], sep: Option<&'n Node>) -> Block<'n> {
+    let first = nodes
+        .iter()
+        .find(|n| !matches!(n.kind, NodeKind::Space | NodeKind::Comment));
+    let kind = match first.map(|n| &n.kind) {
+        Some(NodeKind::Env(env)) => format!("env:{}", env.name),
+        Some(NodeKind::Command(c))
+            if commands::command(&c.name)
+                .is_some_and(|s| s.text_args.len() == 1 && s.args == "om") =>
+        {
+            format!("cmd:{}", c.name)
+        }
+        _ => "text".to_owned(),
+    };
+    Block {
+        nodes,
+        sep,
+        key: seq_key(src, nodes),
+        kind,
+    }
+}
+
+// --- Comparison keys --------------------------------------------------------
+
+/// Returns a normalised form of `nodes` for comparison. Comments are left
+/// out, a paragraph break becomes a line break, and any other run of
+/// whitespace becomes one space. So reflowing a paragraph does not count as
+/// a change.
+fn seq_key(src: &str, nodes: &[Node]) -> String {
+    let mut key = String::new();
+    push_seq_key(src, nodes, &mut key);
+    key
+}
+
+fn node_key(src: &str, node: &Node) -> String {
+    let mut key = String::new();
+    push_node_key(src, node, &mut key);
+    key
+}
+
+fn push_seq_key(src: &str, nodes: &[Node], key: &mut String) {
+    let start = key.len();
+    let mut after_comment = false;
+    for node in nodes {
+        match node.kind {
+            NodeKind::Comment => {}
+            // A comment also removes the line break after it, so
+            // `a%note` followed by `b` on the next line reads as `ab`.
+            NodeKind::Space if after_comment => {}
+            NodeKind::Space | NodeKind::ParBreak => {
+                let separator = if node.kind == NodeKind::Space {
+                    ' '
+                } else {
+                    '\n'
+                };
+                while key.len() > start && key.ends_with(' ') {
+                    key.pop();
+                }
+                if key.len() > start && !key.ends_with('\n') {
+                    key.push(separator);
+                }
+            }
+            _ => push_node_key(src, node, key),
+        }
+        after_comment = node.kind == NodeKind::Comment;
+    }
+    while key.len() > start && key.ends_with([' ', '\n']) {
+        key.pop();
+    }
+}
+
+fn push_node_key(src: &str, node: &Node, key: &mut String) {
+    match &node.kind {
+        NodeKind::Command(command) => {
+            key.push_str(&src[command.head.clone()]);
+            for arg in &command.args {
+                match arg.kind {
+                    ArgKind::Verbatim => key.push_str(&src[arg.span.clone()]),
+                    ArgKind::Optional | ArgKind::Required => {
+                        let (open, close) = if arg.kind == ArgKind::Optional {
+                            ('[', ']')
+                        } else {
+                            ('{', '}')
+                        };
+                        key.push(open);
+                        push_seq_key(src, &arg.body, key);
+                        key.push(close);
+                    }
+                }
+            }
+        }
+        NodeKind::Group(group) | NodeKind::DisplayMath(group) => {
+            key.push_str(&src[group.open.clone()]);
+            push_seq_key(src, &group.body, key);
+            if let Some(close) = &group.close {
+                key.push_str(&src[close.clone()]);
+            }
+        }
+        NodeKind::Env(env) => {
+            key.push_str("\\begin{");
+            key.push_str(&env.name);
+            key.push('}');
+            for arg in &env.args {
+                key.push_str(&src[arg.span.clone()]);
+            }
+            push_seq_key(src, &env.body, key);
+            if env.end.is_some() {
+                key.push_str("\\end{");
+                key.push_str(&env.name);
+                key.push('}');
+            }
+        }
+        NodeKind::InlineMath => {
+            for (i, word) in node.text(src).split_whitespace().enumerate() {
+                if i > 0 {
+                    key.push(' ');
+                }
+                key.push_str(word);
+            }
+        }
+        NodeKind::Comment | NodeKind::Space | NodeKind::ParBreak => {}
+        _ => key.push_str(node.text(src)),
+    }
+}
+
+/// Returns a label for atoms that can be compared from the inside when they
+/// change: commands with text arguments, groups, and environments with text
+/// inside. Atoms with the same label are compared recursively.
+fn shape(atom: &Atom) -> Option<String> {
+    match &atom.node.kind {
+        NodeKind::Command(command) => commands::command(&command.name)
+            .filter(|spec| !spec.text_args.is_empty())
+            .map(|_| format!("c:{}", command.name)),
+        NodeKind::Group(group) if group.close.is_some() => Some("g".to_owned()),
+        NodeKind::Env(env) if env.end.is_some() => match commands::environment(&env.name) {
+            EnvClass::Transparent | EnvClass::Float | EnvClass::List | EnvClass::Tabular => {
+                Some(format!("e:{}", env.name))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Returns true if the node can go inside `\DIFadd{...}` or `\DIFdel{...}`.
+fn wrappable(node: &Node) -> bool {
+    match &node.kind {
+        NodeKind::Word
+        | NodeKind::Other
+        | NodeKind::Space
+        | NodeKind::Symbol
+        | NodeKind::InlineMath => true,
+        NodeKind::Command(command) => {
+            commands::command(&command.name).is_some_and(|spec| spec.safety == Safety::Safe)
+                && command.args.iter().all(|arg| {
+                    arg.kind != ArgKind::Verbatim
+                        && arg.inner.end < arg.span.end
+                        && arg.body.iter().all(wrappable)
+                })
+        }
+        NodeKind::Group(group) => group.close.is_some() && group.body.iter().all(wrappable),
+        _ => false,
+    }
+}
+
+// --- Sequence alignment helpers ----------------------------------------------
+
+fn diff_slices<T: Hash + Eq + Ord>(
+    algorithm: Algorithm,
+    old: &[T],
+    new: &[T],
+    deadline: Instant,
+) -> Vec<DiffOp> {
+    let deadline = deadline.min(Instant::now() + TIME_LIMIT);
+    similar::capture_diff_slices_deadline(algorithm, old, new, Some(deadline))
+}
+
+/// A stretch of the old and new sequences that is either equal or changed.
+enum Region {
+    Equal {
+        old: Range<usize>,
+        new: Range<usize>,
+    },
+    Change {
+        old: Range<usize>,
+        new: Range<usize>,
+    },
+}
+
+/// Groups diff operations into alternating equal and changed regions.
+fn regions(ops: &[DiffOp]) -> Vec<Region> {
+    let mut regions = Vec::new();
+    let mut pending: Option<(Range<usize>, Range<usize>)> = None;
+    for op in ops {
+        if op.tag() == DiffTag::Equal {
+            if let Some((old, new)) = pending.take() {
+                regions.push(Region::Change { old, new });
+            }
+            regions.push(Region::Equal {
+                old: op.old_range(),
+                new: op.new_range(),
+            });
+        } else {
+            let (old, new) = (op.old_range(), op.new_range());
+            pending = Some(match pending {
+                Some((o, n)) => (o.start..old.end, n.start..new.end),
+                None => (old, new),
+            });
+        }
+    }
+    if let Some((old, new)) = pending {
+        regions.push(Region::Change { old, new });
+    }
+    regions
+}
+
+/// The fraction of the two sequences that the diff found equal, from 0 to 1.
+fn similarity(ops: &[DiffOp], old_len: usize, new_len: usize) -> f64 {
+    if old_len + new_len == 0 {
+        return 1.0;
+    }
+    let equal: usize = ops
+        .iter()
+        .filter(|op| op.tag() == DiffTag::Equal)
+        .map(|op| op.new_range().len())
+        .sum();
+    2.0 * equal as f64 / (old_len + new_len) as f64
+}
+
+fn key_similarity<T: Hash + Eq + Ord>(old: &[T], new: &[T], deadline: Instant) -> f64 {
+    if Instant::now() >= deadline {
+        return 0.0;
+    }
+    let (shorter, longer) = (old.len().min(new.len()), old.len().max(new.len()));
+    if longer == 0 {
+        return 1.0;
+    }
+    // Each matched key counts twice in the similarity. If the shorter list
+    // cannot reach the threshold even when fully matched, skip the diff.
+    let best_possible = 2.0 * shorter as f64 / (shorter + longer) as f64;
+    if best_possible < PAIR_THRESHOLD {
+        return 0.0;
+    }
+    let ops = diff_slices(Algorithm::Myers, old, new, deadline);
+    similarity(&ops, old.len(), new.len())
+}
+
+/// One step of an alignment between old and new items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pair {
+    Old(usize),
+    New(usize),
+    Both(usize, usize),
+}
+
+/// Pairs old items with new items, keeping their order and maximising the
+/// total similarity. Pairs below [`PAIR_THRESHOLD`] are not formed. Where an
+/// old and a new item are both unpaired, the old one comes first.
+fn align(old_len: usize, new_len: usize, score: impl Fn(usize, usize) -> f64) -> Vec<Pair> {
+    if old_len * new_len > MAX_PAIRS || old_len == 0 || new_len == 0 {
+        let olds = (0..old_len).map(Pair::Old);
+        return olds.chain((0..new_len).map(Pair::New)).collect();
+    }
+
+    // `best[i][j]` is the highest total similarity when aligning the first
+    // `i` old items with the first `j` new items; `step[i][j]` records the
+    // last step of that alignment.
+    let width = new_len + 1;
+    let mut best = vec![0.0f64; (old_len + 1) * width];
+    let mut step = vec![Pair::Old(0); (old_len + 1) * width];
+    for i in 0..=old_len {
+        for j in 0..=new_len {
+            let here = i * width + j;
+            if i == 0 && j == 0 {
+                continue;
+            }
+            // Prefer taking a new item on the way back, so that unpaired
+            // old items come first in the result.
+            let mut choice = if j > 0 {
+                (best[here - 1], Pair::New(j - 1))
+            } else {
+                (f64::NEG_INFINITY, Pair::New(0))
+            };
+            if i > 0 && best[here - width] > choice.0 {
+                choice = (best[here - width], Pair::Old(i - 1));
+            }
+            if i > 0 && j > 0 {
+                let s = score(i - 1, j - 1);
+                if s >= PAIR_THRESHOLD && best[here - width - 1] + s > choice.0 {
+                    choice = (best[here - width - 1] + s, Pair::Both(i - 1, j - 1));
+                }
+            }
+            (best[here], step[here]) = choice;
+        }
+    }
+
+    let mut pairs = Vec::with_capacity(old_len + new_len);
+    let (mut i, mut j) = (old_len, new_len);
+    while i > 0 || j > 0 {
+        let pair = step[i * width + j];
+        match pair {
+            Pair::Old(_) => i -= 1,
+            Pair::New(_) => j -= 1,
+            Pair::Both(..) => {
+                i -= 1;
+                j -= 1;
+            }
+        }
+        pairs.push(pair);
+    }
+    pairs.reverse();
+    pairs
+}
+
+fn atom_keys(src: &str, atoms: &[Atom]) -> Vec<String> {
+    atoms.iter().map(|atom| node_key(src, atom.node)).collect()
+}
+
+/// Returns the smallest pieces of `nodes`: words, punctuation, command
+/// names and so on, including those inside arguments and environments.
+/// Similarity is measured on these, so that two paragraphs that each hold
+/// one large environment can still be recognised as versions of each other.
+fn leaves<'s>(src: &'s str, nodes: &[Node]) -> Vec<&'s str> {
+    let mut leaves = Vec::new();
+    push_leaves(src, nodes, &mut leaves);
+    leaves
+}
+
+fn push_leaves<'s>(src: &'s str, nodes: &[Node], leaves: &mut Vec<&'s str>) {
+    for node in nodes {
+        match &node.kind {
+            NodeKind::Space | NodeKind::ParBreak | NodeKind::Comment => {}
+            NodeKind::Command(command) => {
+                leaves.push(&src[command.head.clone()]);
+                for arg in &command.args {
+                    match arg.kind {
+                        ArgKind::Verbatim => leaves.push(&src[arg.span.clone()]),
+                        _ => push_leaves(src, &arg.body, leaves),
+                    }
+                }
+            }
+            NodeKind::Group(group) | NodeKind::DisplayMath(group) => {
+                push_leaves(src, &group.body, leaves);
+            }
+            NodeKind::Env(env) => {
+                leaves.push(&src[env.begin.clone()]);
+                push_leaves(src, &env.body, leaves);
+            }
+            _ => leaves.push(node.text(src)),
+        }
+    }
+}
+
+// --- The differ ----------------------------------------------------------------
+
+impl<'a> Differ<'a> {
+    pub fn new(old: &'a str, new: &'a str) -> Self {
+        Self {
+            old,
+            new,
+            out: Writer::default(),
+            deadline: Instant::now() + DOCUMENT_TIME_LIMIT,
+            removed_macros: HashSet::new(),
+            amsmath_removed: false,
+        }
+    }
+
+    fn raw_new(&mut self, range: Range<usize>) {
+        self.out.raw(&self.new[range]);
+    }
+
+    /// Returns true if deleted source can be typeset inside `\DIFdel`. This
+    /// is not the case if it changes the state of the document or uses a
+    /// command that only the old preamble defines.
+    fn may_show_deleted(&self, text: &str) -> bool {
+        crate::lex::tokenize(text).iter().all(|token| {
+            if token.kind != crate::lex::TokenKind::ControlWord {
+                return true;
+            }
+            let name = &text[token.span.start + 1..token.span.end];
+            !commands::has_side_effects(name) && !self.removed_macros.contains(name)
+        })
+    }
+
+    /// Writes `\begin{name}` and its arguments. If the arguments changed,
+    /// the old opening is marked as deleted and the new one as added.
+    fn environment_begin(&mut self, old: &Env, new: &Env, cx: Context) {
+        let old_args: Vec<String> = old.args.iter().map(|a| arg_key(self.old, a)).collect();
+        let new_args: Vec<String> = new.args.iter().map(|a| arg_key(self.new, a)).collect();
+        if old_args == new_args {
+            self.raw_new(new.begin.clone());
+            return;
+        }
+        self.out.begin_deleted(cx);
+        self.out.comment_out(&self.old[old.begin.clone()]);
+        self.out.end_deleted(cx);
+        self.out.begin_added(cx);
+        self.raw_new(new.begin.clone());
+        self.out.end_added(cx);
+    }
+
+    /// Returns true if two table rows can be compared cell by cell. That is
+    /// not the case if a `\multicolumn` was added, removed or changed,
+    /// because `\multicolumn` must come first in its cell.
+    fn same_cell_layout(&self, old: &[Node], new: &[Node]) -> bool {
+        let layout = |src: &str, row: &[Node]| -> Vec<Option<String>> {
+            row.split(|n| n.kind == NodeKind::AlignTab)
+                .map(|cell| {
+                    // Rules such as `\hline` may come before the first cell.
+                    let first = cell.iter().find(|n| {
+                        !matches!(n.kind, NodeKind::Space | NodeKind::Comment) && !is_rule(n)
+                    })?;
+                    let command = first.as_command().filter(|c| c.name == "multicolumn")?;
+                    let format: Vec<String> = command
+                        .args
+                        .iter()
+                        .take(2)
+                        .map(|a| arg_key(src, a))
+                        .collect();
+                    Some(format.join("|"))
+                })
+                .collect()
+        };
+        layout(self.old, old) == layout(self.new, new)
+    }
+
+    /// Compares two sequences that may contain several paragraphs.
+    ///
+    /// Paragraph breaks are compared on their own. A break that only one
+    /// version has is marked as added or deleted, so that accepting or
+    /// declining all changes with latexrevise gives back the paragraphs of
+    /// that version.
+    pub fn diff_blocks(&mut self, old: &[Node], new: &[Node], cx: Context) {
+        let old_blocks = blocks(self.old, old);
+        let new_blocks = blocks(self.new, new);
+        let old_keys: Vec<&str> = old_blocks.iter().map(|b| b.key.as_str()).collect();
+        let new_keys: Vec<&str> = new_blocks.iter().map(|b| b.key.as_str()).collect();
+        let ops = diff_slices(Algorithm::Patience, &old_keys, &new_keys, self.deadline);
+
+        let mut breaks = Breaks::default();
+        for region in regions(&ops) {
+            match region {
+                Region::Equal { old, new } => {
+                    for (o, n) in old_blocks[old].iter().zip(&new_blocks[new]) {
+                        self.paragraph_break(&mut breaks, cx);
+                        self.out.raw(text_of(self.new, n.nodes));
+                        breaks.after_both(o, n);
+                    }
+                }
+                Region::Change { old, new } => {
+                    let old_blocks = &old_blocks[old];
+                    let new_blocks = &new_blocks[new];
+                    let old_leaves: Vec<Vec<&str>> = old_blocks
+                        .iter()
+                        .map(|b| leaves(self.old, b.nodes))
+                        .collect();
+                    let new_leaves: Vec<Vec<&str>> = new_blocks
+                        .iter()
+                        .map(|b| leaves(self.new, b.nodes))
+                        .collect();
+                    let deadline = self.deadline;
+                    let pairs = align(old_blocks.len(), new_blocks.len(), |i, j| {
+                        if old_blocks[i].kind == new_blocks[j].kind {
+                            key_similarity(&old_leaves[i], &new_leaves[j], deadline)
+                        } else {
+                            0.0
+                        }
+                    });
+                    for pair in pairs {
+                        match pair {
+                            Pair::Both(i, j) => {
+                                self.paragraph_break(&mut breaks, cx);
+                                self.diff_inline(old_blocks[i].nodes, new_blocks[j].nodes, cx);
+                                breaks.after_both(&old_blocks[i], &new_blocks[j]);
+                            }
+                            Pair::New(j) => self.added_block(&new_blocks[j], &mut breaks, cx),
+                            Pair::Old(i) => self.deleted_block(&old_blocks[i], &mut breaks, cx),
+                        }
+                    }
+                }
+            }
+        }
+        // The breaks after the last paragraph.
+        self.paragraph_break(&mut breaks, cx);
+    }
+
+    /// Writes the pending paragraph breaks before a paragraph that both
+    /// versions have. A break in both versions is copied; a break in only
+    /// one version is marked as added or deleted.
+    fn paragraph_break(&mut self, breaks: &mut Breaks, cx: Context) {
+        match (std::mem::take(&mut breaks.old), breaks.new.take()) {
+            (true, Some(new)) => self.raw_new(new),
+            (false, Some(new)) => {
+                self.out.begin_added(cx);
+                self.raw_new(new);
+                self.out.end_added(cx);
+            }
+            (true, None) => {
+                self.out.begin_deleted(cx);
+                self.out.raw("\n\n");
+                self.out.end_deleted(cx);
+            }
+            (false, None) => {}
+        }
+    }
+
+    /// Writes a new paragraph marked as added. The paragraph break before it
+    /// in the new version goes inside the markup.
+    fn added_block(&mut self, block: &Block, breaks: &mut Breaks, cx: Context) {
+        let before = breaks.new.take();
+        breaks.new = block.sep.map(|s| s.span.clone());
+        let atoms = atoms(block.nodes);
+        if atoms.iter().all(Atom::is_blank) {
+            // Nothing visible was added; only the break is marked.
+            if let Some(before) = before {
+                self.out.begin_added(cx);
+                self.raw_new(before);
+                self.out.end_added(cx);
+            }
+            self.out.raw(text_of(self.new, block.nodes));
+            return;
+        }
+        self.out.begin_added(cx);
+        if let Some(before) = before {
+            self.raw_new(before);
+        }
+        self.added_body(&atoms, cx);
+        self.out.end_added(cx);
+    }
+
+    /// Writes an old paragraph marked as deleted. The paragraph break before
+    /// it in the old version goes inside the markup.
+    fn deleted_block(&mut self, block: &Block, breaks: &mut Breaks, cx: Context) {
+        let before = std::mem::take(&mut breaks.old);
+        breaks.old = block.sep.is_some();
+        let atoms = atoms(block.nodes);
+        let leading = atoms.iter().take_while(|a| a.is_blank()).count();
+        let atoms = &atoms[leading..];
+        if atoms.is_empty() && !before {
+            return;
+        }
+        self.out.begin_deleted(cx);
+        if before {
+            self.out.raw("\n\n");
+        }
+        self.deleted_body(atoms, cx, true);
+        self.out.end_deleted(cx);
+    }
+    /// Compares two sequences atom by atom.
+    fn diff_inline(&mut self, old: &[Node], new: &[Node], cx: Context) {
+        let old_atoms = atoms(old);
+        let new_atoms = atoms(new);
+        let old_keys = atom_keys(self.old, &old_atoms);
+        let new_keys = atom_keys(self.new, &new_atoms);
+        let ops = diff_slices(Algorithm::Myers, &old_keys, &new_keys, self.deadline);
+        let regions = regions(&ops);
+
+        // When little is left in common, many small changes are harder to
+        // read than one deleted and one added passage.
+        let changes = regions
+            .iter()
+            .filter(|r| matches!(r, Region::Change { .. }))
+            .count();
+        if changes >= 3 && similarity(&ops, old_keys.len(), new_keys.len()) < 0.3 {
+            self.deleted_atoms(&old_atoms, cx, true);
+            self.added_atoms(&new_atoms, cx);
+            return;
+        }
+
+        // Whitespace after the last equal atom, held back because only one
+        // version has it. It goes with the change that follows.
+        let mut old_lead: Option<&Node> = None;
+        let mut new_lead: Option<&Node> = None;
+        for (i, region) in regions.iter().enumerate() {
+            match region {
+                Region::Equal { old, new } => {
+                    let pairs: Vec<(&Atom, &Atom)> = old_atoms[old.clone()]
+                        .iter()
+                        .zip(&new_atoms[new.clone()])
+                        .collect();
+                    let (Some(first), Some(last)) = (pairs.first(), pairs.last()) else {
+                        continue;
+                    };
+                    let change_follows = i + 1 < regions.len();
+                    // Unchanged source is copied in one piece, up to each
+                    // place where only one version has whitespace.
+                    let mut start = first.1.span().start;
+                    for (k, (o, n)) in pairs.iter().enumerate() {
+                        // The line break after a comment ends the comment; it is
+                        // not a space that one version has and the other lacks.
+                        let comment = o.node.kind == NodeKind::Comment;
+                        if comment || o.trail.is_some() == n.trail.is_some() {
+                            continue;
+                        }
+                        self.raw_new(start..n.node.span.end);
+                        start = n.span().end;
+                        if k + 1 == pairs.len() && change_follows {
+                            old_lead = o.trail;
+                            new_lead = n.trail;
+                        } else {
+                            self.whitespace_change(o.trail, n.trail, cx);
+                        }
+                    }
+                    self.raw_new(start..last.1.span().end.max(start));
+                }
+                Region::Change { old, new } => {
+                    let mut old_part = old_atoms[old.clone()].to_vec();
+                    let mut new_part = new_atoms[new.clone()].to_vec();
+                    // A held-back space goes with the first atom of the
+                    // change on its side. If that side has no atoms, the
+                    // space alone is marked as added or deleted.
+                    match (new_lead.take(), new_part.first_mut()) {
+                        (Some(lead), Some(first)) => first.lead = Some(lead),
+                        (Some(lead), None) => self.whitespace_change(None, Some(lead), cx),
+                        (None, _) => {}
+                    }
+                    match (old_lead.take(), old_part.first_mut()) {
+                        (Some(lead), Some(first)) => first.lead = Some(lead),
+                        (Some(lead), None) => self.whitespace_change(Some(lead), None, cx),
+                        (None, _) => {}
+                    }
+                    self.changed_atoms(&old_part, &new_part, cx);
+                }
+            }
+        }
+    }
+
+    /// Marks whitespace between two unchanged atoms that only one version
+    /// has. An added space is typeset; a deleted one is commented out, so
+    /// that the new text does not get a space it does not have.
+    fn whitespace_change(&mut self, old: Option<&Node>, new: Option<&Node>, cx: Context) {
+        match (old, new) {
+            (None, Some(space)) => {
+                self.out.begin_added(cx);
+                self.out.open_added(cx);
+                self.raw_new(space.span.clone());
+                self.out.close();
+                self.out.end_added(cx);
+            }
+            (Some(space), None) => {
+                self.out.begin_deleted(cx);
+                self.out.comment_out(space.text(self.old));
+                self.out.end_deleted(cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// Handles a run of old atoms that was replaced by a run of new atoms.
+    /// Atoms with the same shape are compared from the inside; the rest are
+    /// shown as deleted and added.
+    fn changed_atoms(&mut self, old: &[Atom], new: &[Atom], cx: Context) {
+        let old_shapes: Vec<String> = old
+            .iter()
+            .enumerate()
+            .map(|(i, a)| shape(a).unwrap_or_else(|| format!("\0old{i}")))
+            .collect();
+        let new_shapes: Vec<String> = new
+            .iter()
+            .enumerate()
+            .map(|(i, a)| shape(a).unwrap_or_else(|| format!("\0new{i}")))
+            .collect();
+        let ops = diff_slices(Algorithm::Myers, &old_shapes, &new_shapes, self.deadline);
+        for op in ops {
+            let (old_range, new_range) = (op.old_range(), op.new_range());
+            if op.tag() == DiffTag::Equal {
+                for (o, n) in old[old_range].iter().zip(&new[new_range]) {
+                    self.modified_atom(o, n, cx);
+                }
+            } else {
+                self.deleted_atoms(&old[old_range], cx, true);
+                self.added_atoms(&new[new_range], cx);
+            }
+        }
+    }
+
+    /// Compares two atoms of the same shape from the inside. Falls back to
+    /// showing them as deleted and added if their structure differs.
+    fn modified_atom(&mut self, old: &Atom, new: &Atom, cx: Context) {
+        // A space that only one version has is shown as deleted or added,
+        // which needs the atoms to be shown that way too.
+        let has_lead = old.lead.is_some() || new.lead.is_some();
+        let done = !has_lead
+            && match (&old.node.kind, &new.node.kind) {
+                (NodeKind::Command(o), NodeKind::Command(n)) => {
+                    self.modified_command(o, new.node, n, cx)
+                }
+                (NodeKind::Group(o), NodeKind::Group(n)) => match (&o.close, &n.close) {
+                    (Some(_), Some(close)) => {
+                        self.raw_new(n.open.clone());
+                        self.diff_inline(&o.body, &n.body, cx);
+                        self.raw_new(close.clone());
+                        true
+                    }
+                    _ => false,
+                },
+                (NodeKind::Env(o), NodeKind::Env(n)) => self.modified_env(o, n, cx),
+                _ => false,
+            };
+        if done {
+            match (old.trail, new.trail) {
+                (Some(_), Some(trail)) => self.raw_new(trail.span.clone()),
+                (old_trail, new_trail) => self.whitespace_change(old_trail, new_trail, cx),
+            }
+        } else {
+            self.deleted_atoms(std::slice::from_ref(old), cx, true);
+            self.added_atoms(std::slice::from_ref(new), cx);
+        }
+    }
+
+    /// Compares the text arguments of two calls of the same command. Returns
+    /// false, without writing anything, if anything else about them differs.
+    fn modified_command(
+        &mut self,
+        old: &Command,
+        new_node: &Node,
+        new: &Command,
+        cx: Context,
+    ) -> bool {
+        let Some(spec) = commands::command(&new.name) else {
+            return false;
+        };
+        let same_structure = old.name == new.name
+            && old.is_starred(self.old) == new.is_starred(self.new)
+            && old.args.len() == new.args.len()
+            && old.args.iter().zip(&new.args).all(|(o, n)| {
+                let closed = o.inner.end < o.span.end && n.inner.end < n.span.end;
+                o.slot == n.slot
+                    && o.kind == n.kind
+                    && closed
+                    && (spec.text_args.contains(&n.slot)
+                        || arg_key(self.old, o) == arg_key(self.new, n))
+            });
+        if !same_structure {
+            return false;
+        }
+
+        let mut cursor = new_node.span.start;
+        for (o, n) in old.args.iter().zip(&new.args) {
+            if spec.text_args.contains(&n.slot) {
+                self.raw_new(cursor..n.inner.start);
+                self.diff_inline(&o.body, &n.body, cx);
+                cursor = n.inner.end;
+            }
+        }
+        self.raw_new(cursor..new_node.span.end);
+        true
+    }
+
+    /// Compares two environments with the same name. Returns false, without
+    /// writing anything, if they cannot be compared from the inside.
+    fn modified_env(&mut self, old: &Env, new: &Env, cx: Context) -> bool {
+        let (Some(_), Some(end)) = (&old.end, &new.end) else {
+            return false;
+        };
+        if old.name != new.name {
+            return false;
+        }
+        match commands::environment(&new.name) {
+            EnvClass::Transparent | EnvClass::Float => {
+                // The opening of a float is outside the float, so it gets the
+                // markup of the surrounding text.
+                let outer = cx;
+                let cx = Context {
+                    float: cx.float || commands::environment(&new.name) == EnvClass::Float,
+                };
+                self.environment_begin(old, new, outer);
+                self.diff_blocks(&old.body, &new.body, cx);
+                self.raw_new(end.clone());
+                true
+            }
+            EnvClass::List => {
+                self.environment_begin(old, new, cx);
+                self.diff_list(&old.body, &new.body, cx);
+                self.raw_new(end.clone());
+                true
+            }
+            EnvClass::Tabular => {
+                let old_args: Vec<String> = old.args.iter().map(|a| arg_key(self.old, a)).collect();
+                let new_args: Vec<String> = new.args.iter().map(|a| arg_key(self.new, a)).collect();
+                if old_args != new_args {
+                    // A changed column layout: keep the new table whole.
+                    return false;
+                }
+                self.raw_new(new.begin.clone());
+                self.diff_table(&old.body, &new.body, cx);
+                self.raw_new(end.clone());
+                true
+            }
+            EnvClass::Math | EnvClass::Verbatim | EnvClass::Opaque => false,
+        }
+    }
+
+    // --- Lists -----------------------------------------------------------------
+
+    /// Compares the bodies of two lists item by item. A deleted item before
+    /// the first remaining item is commented out entirely, because text
+    /// before the first `\item` is an error in LaTeX.
+    fn diff_list(&mut self, old: &[Node], new: &[Node], cx: Context) {
+        let (old_head, old_items) = split_items(old);
+        let (new_head, new_items) = split_items(new);
+        self.diff_blocks(old_head, new_head, cx);
+
+        let old_keys: Vec<String> = old_items.iter().map(|i| seq_key(self.old, i)).collect();
+        let new_keys: Vec<String> = new_items.iter().map(|i| seq_key(self.new, i)).collect();
+        let ops = diff_slices(Algorithm::Patience, &old_keys, &new_keys, self.deadline);
+
+        let mut item_written = false;
+        for region in regions(&ops) {
+            match region {
+                Region::Equal { new, .. } => {
+                    for item in &new_items[new] {
+                        self.out.raw(text_of(self.new, item));
+                        item_written = true;
+                    }
+                }
+                Region::Change { old, new } => {
+                    let old_items = &old_items[old];
+                    let new_items = &new_items[new];
+                    let old_leaves: Vec<Vec<&str>> =
+                        old_items.iter().map(|i| leaves(self.old, i)).collect();
+                    let new_leaves: Vec<Vec<&str>> =
+                        new_items.iter().map(|i| leaves(self.new, i)).collect();
+                    let deadline = self.deadline;
+                    let pairs = align(old_items.len(), new_items.len(), |i, j| {
+                        key_similarity(&old_leaves[i], &new_leaves[j], deadline)
+                    });
+                    for pair in pairs {
+                        match pair {
+                            Pair::Both(i, j) => {
+                                self.modified_item(old_items[i], new_items[j], cx);
+                                item_written = true;
+                            }
+                            Pair::New(j) => {
+                                self.added_atoms(&atoms(new_items[j]), cx);
+                                item_written = true;
+                            }
+                            Pair::Old(i) => {
+                                self.deleted_atoms(&atoms(old_items[i]), cx, item_written);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn modified_item(&mut self, old: &[Node], new: &[Node], cx: Context) {
+        let (old_item, new_item) = (&old[0], &new[0]);
+        let compared = match (&old_item.kind, &new_item.kind) {
+            (NodeKind::Command(o), NodeKind::Command(n))
+                if node_key(self.old, old_item) != node_key(self.new, new_item) =>
+            {
+                self.modified_command(o, new_item, n, cx)
+            }
+            _ => false,
+        };
+        if !compared {
+            self.raw_new(new_item.span.clone());
+        }
+        self.diff_blocks(&old[1..], &new[1..], cx);
+    }
+
+    // --- Tables ----------------------------------------------------------------
+
+    /// Compares the bodies of two tables row by row. Markup never crosses a
+    /// cell boundary. Deleted rows are commented out, because showing them
+    /// would add rows to the new table.
+    fn diff_table(&mut self, old: &[Node], new: &[Node], cx: Context) {
+        let old_rows = split_rows(old);
+        let new_rows = split_rows(new);
+        let old_keys: Vec<String> = old_rows.iter().map(|r| row_key(self.old, r)).collect();
+        let new_keys: Vec<String> = new_rows.iter().map(|r| row_key(self.new, r)).collect();
+        let ops = diff_slices(Algorithm::Patience, &old_keys, &new_keys, self.deadline);
+
+        for region in regions(&ops) {
+            match region {
+                Region::Equal { new, .. } => {
+                    for row in &new_rows[new] {
+                        self.out.raw(text_of(self.new, row));
+                    }
+                }
+                Region::Change { old, new } => {
+                    let old_rows = &old_rows[old];
+                    let new_rows = &new_rows[new];
+                    let old_leaves: Vec<Vec<&str>> =
+                        old_rows.iter().map(|r| leaves(self.old, r)).collect();
+                    let new_leaves: Vec<Vec<&str>> =
+                        new_rows.iter().map(|r| leaves(self.new, r)).collect();
+                    let deadline = self.deadline;
+                    let pairs = align(old_rows.len(), new_rows.len(), |i, j| {
+                        if cell_count(old_rows[i]) == cell_count(new_rows[j]) {
+                            key_similarity(&old_leaves[i], &new_leaves[j], deadline)
+                        } else {
+                            0.0
+                        }
+                    });
+                    for pair in pairs {
+                        match pair {
+                            Pair::Both(i, j) if self.same_cell_layout(old_rows[i], new_rows[j]) => {
+                                self.modified_row(old_rows[i], new_rows[j], cx);
+                            }
+                            Pair::Both(i, j) => {
+                                self.deleted_atoms(&atoms(old_rows[i]), cx, false);
+                                self.added_atoms(&atoms(new_rows[j]), cx);
+                            }
+                            Pair::New(j) => self.added_atoms(&atoms(new_rows[j]), cx),
+                            Pair::Old(i) => self.deleted_atoms(&atoms(old_rows[i]), cx, false),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn modified_row(&mut self, old: &[Node], new: &[Node], cx: Context) {
+        let old_cells: Vec<&[Node]> = old.split(|n| n.kind == NodeKind::AlignTab).collect();
+        let new_cells: Vec<&[Node]> = new.split(|n| n.kind == NodeKind::AlignTab).collect();
+        let tabs = new.iter().filter(|n| n.kind == NodeKind::AlignTab);
+        let mut tabs = tabs.map(|n| n.span.clone());
+        for (k, (o, n)) in old_cells.iter().zip(&new_cells).enumerate() {
+            if k > 0 {
+                let tab = tabs.next().expect("one tab between each pair of cells");
+                self.raw_new(tab);
+            }
+            self.diff_inline(o, n, cx);
+        }
+    }
+
+    // --- Added material ----------------------------------------------------------
+
+    /// Writes new atoms marked as added.
+    fn added_atoms(&mut self, atoms: &[Atom], cx: Context) {
+        if atoms.iter().all(Atom::is_blank) {
+            if let (Some(first), Some(last)) = (atoms.first(), atoms.last()) {
+                self.raw_new(first.span().start..last.span().end);
+            }
+            return;
+        }
+        // Leading whitespace goes inside the markup but outside `\DIFadd`, so
+        // that declining the addition removes it too.
+        let leading = atoms.iter().take_while(|a| a.is_blank()).count();
+        self.out.begin_added(cx);
+        if leading > 0 {
+            self.raw_new(atoms[0].span().start..atoms[leading - 1].span().end);
+        }
+        self.added_body(&atoms[leading..], cx);
+        self.out.end_added(cx);
+    }
+
+    /// Writes new atoms with `\DIFadd` around each run of text, but without
+    /// the begin and end markers.
+    fn added_body(&mut self, atoms: &[Atom], cx: Context) {
+        let mut run: Option<Range<usize>> = None;
+        for atom in atoms {
+            if wrappable(atom.node) {
+                let span = atom.span();
+                run = Some(run.map_or(span.clone(), |r| r.start..span.end));
+                continue;
+            }
+            if let Some(run) = run.take() {
+                self.added_run(run, cx);
+            }
+            self.added_structure(atom, cx);
+        }
+        if let Some(run) = run {
+            self.added_run(run, cx);
+        }
+    }
+
+    fn added_run(&mut self, run: Range<usize>, cx: Context) {
+        let text = &self.new[run];
+        if text.trim().is_empty() {
+            self.out.raw(text);
+        } else {
+            self.out.open_added(cx);
+            self.out.raw(text);
+            self.out.close();
+        }
+    }
+
+    /// Writes a new atom that cannot go inside `\DIFadd`. Text inside it,
+    /// such as a section title, still gets marked.
+    fn added_structure(&mut self, atom: &Atom, cx: Context) {
+        let node = atom.node;
+        if let Some(lead) = atom.lead {
+            self.raw_new(lead.span.clone());
+        }
+        match &node.kind {
+            NodeKind::Command(command) if has_text_args(command) => {
+                let spec = commands::command(&command.name).expect("checked by has_text_args");
+                let mut cursor = node.span.start;
+                for arg in &command.args {
+                    if spec.text_args.contains(&arg.slot) {
+                        self.raw_new(cursor..arg.inner.start);
+                        self.added_body(&atoms(&arg.body), cx);
+                        cursor = arg.inner.end;
+                    }
+                }
+                self.raw_new(cursor..node.span.end);
+            }
+            NodeKind::Group(group) if group.close.is_some() => {
+                self.raw_new(group.open.clone());
+                self.added_body(&atoms(&group.body), cx);
+                self.raw_new(group.close.clone().expect("checked above"));
+            }
+            NodeKind::Env(env) if env.end.is_some() => {
+                let end = env.end.clone().expect("checked above");
+                match commands::environment(&env.name) {
+                    class @ (EnvClass::Transparent
+                    | EnvClass::Float
+                    | EnvClass::List
+                    | EnvClass::Tabular) => {
+                        let cx = Context {
+                            float: cx.float || class == EnvClass::Float,
+                        };
+                        self.raw_new(env.begin.clone());
+                        self.added_body(&atoms(&env.body), cx);
+                        self.raw_new(end);
+                    }
+                    EnvClass::Math => {
+                        self.raw_new(env.begin.clone());
+                        self.added_math(&env.body, cx);
+                        self.raw_new(end);
+                    }
+                    EnvClass::Verbatim | EnvClass::Opaque => self.raw_new(node.span.clone()),
+                }
+            }
+            NodeKind::DisplayMath(math) if math.close.is_some() => {
+                self.raw_new(math.open.clone());
+                self.added_math(&math.body, cx);
+                self.raw_new(math.close.clone().expect("checked above"));
+            }
+            _ => self.raw_new(node.span.clone()),
+        }
+        if let Some(trail) = atom.trail {
+            self.raw_new(trail.span.clone());
+        }
+    }
+
+    /// Writes the body of new display mathematics with the contents of each
+    /// cell in `\DIFadd`, as latexdiff does.
+    fn added_math(&mut self, body: &[Node], cx: Context) {
+        for (cell, separator) in math_cells(body) {
+            for piece in math_pieces(cell) {
+                match piece {
+                    MathPiece::Control(node) => self.raw_new(node.span.clone()),
+                    MathPiece::Text(nodes) => {
+                        let (before, text, after) = trim_spaces(nodes);
+                        self.out.raw(text_of(self.new, before));
+                        if !text.is_empty() {
+                            self.out.open_added(cx);
+                            self.out.raw(text_of(self.new, text));
+                            self.out.close();
+                        }
+                        self.out.raw(text_of(self.new, after));
+                    }
+                }
+            }
+            if let Some(separator) = separator {
+                self.raw_new(separator.span.clone());
+            }
+        }
+    }
+
+    /// Writes deleted display mathematics so that it is still shown, but
+    /// without an equation number or labels.
+    ///
+    /// The original opening and closing are commented out. In their place
+    /// goes an unnumbered environment on lines that end in `%DIFAUXCMD`,
+    /// which `latexrevise` removes. Cell contents go in `\DIFdel`.
+    fn deleted_math(&mut self, math: DeletedMath, body: &[Node], cx: Context) {
+        let DeletedMath {
+            open,
+            close,
+            unnumbered,
+            args,
+        } = math;
+        // The auxiliary line comes first: latexrevise joins a restored
+        // `%DIFDELCMD` line with the line after it, and then removes the
+        // whole line if that line ends in `%DIFAUXCMD`.
+        let args = &self.old[args];
+        self.out
+            .auxiliary_line(&format!("\\begin{{{unnumbered}}}{args}"));
+
+        // Source that is commented out takes the whitespace after it along.
+        // This keeps blank lines out of the equation, and brings back the
+        // original line breaks when the deletion is declined.
+        let mut pending = self.old[open].to_owned();
+        for (cell, separator) in math_cells(body) {
+            for piece in math_pieces(cell) {
+                match piece {
+                    MathPiece::Control(node) => pending.push_str(node.text(self.old)),
+                    MathPiece::Text(nodes) => {
+                        let (before, text, after) = trim_spaces(nodes);
+                        let (before, text, after) = (
+                            text_of(self.old, before),
+                            text_of(self.old, text),
+                            text_of(self.old, after),
+                        );
+                        if pending.is_empty() {
+                            self.out.raw(before);
+                        } else {
+                            pending.push_str(before);
+                            self.out.comment_out(&pending);
+                            pending.clear();
+                        }
+                        if text.is_empty() || self.may_show_deleted(text) {
+                            if !text.is_empty() {
+                                self.out.open_deleted(cx);
+                                self.out.raw(text);
+                                self.out.close();
+                            }
+                            self.out.raw(after);
+                        } else {
+                            pending.push_str(text);
+                            pending.push_str(after);
+                        }
+                    }
+                }
+            }
+            self.out.comment_out(&pending);
+            pending.clear();
+            if let Some(separator) = separator {
+                self.out.raw(separator.text(self.old));
+            }
+        }
+        self.out.auxiliary_line(&format!("\\end{{{unnumbered}}}"));
+        self.out.comment_out(&self.old[close]);
+    }
+
+    // --- Deleted material ----------------------------------------------------------
+
+    /// Writes old atoms marked as deleted. If `visible` is false, everything
+    /// is commented out and nothing of the old text is typeset.
+    fn deleted_atoms(&mut self, atoms: &[Atom], cx: Context, visible: bool) {
+        if atoms.iter().all(Atom::is_blank) {
+            return;
+        }
+        self.out.begin_deleted(cx);
+        if visible {
+            // Leading whitespace and comments are commented out: typeset
+            // next to the whitespace of the new version, they could form a
+            // blank line. Declining the deletion still restores them.
+            let leading = atoms.iter().take_while(|a| a.is_blank()).count();
+            if leading > 0 {
+                let span = atoms[0].span().start..atoms[leading - 1].span().end;
+                self.out.comment_out(&self.old[span]);
+            }
+            self.deleted_body(&atoms[leading..], cx, true);
+        } else {
+            let span = atoms[0].span().start..atoms[atoms.len() - 1].span().end;
+            self.out.comment_out(&self.old[span]);
+        }
+        self.out.end_deleted(cx);
+    }
+
+    fn deleted_body(&mut self, atoms: &[Atom], cx: Context, visible: bool) {
+        let mut run: Option<Range<usize>> = None;
+        for atom in atoms {
+            if visible && wrappable(atom.node) && self.may_show_deleted(atom.node.text(self.old)) {
+                let span = atom.span();
+                run = Some(run.map_or(span.clone(), |r| r.start..span.end));
+                continue;
+            }
+            if let Some(run) = run.take() {
+                self.deleted_run(run, cx);
+            }
+            self.deleted_structure(atom, cx, visible);
+        }
+        if let Some(run) = run {
+            self.deleted_run(run, cx);
+        }
+    }
+
+    fn deleted_run(&mut self, run: Range<usize>, cx: Context) {
+        let text = &self.old[run];
+        if !text.trim().is_empty() {
+            self.out.open_deleted(cx);
+            self.out.raw(text);
+            self.out.close();
+        }
+    }
+
+    /// Comments out `opening` together with the whitespace at the start of
+    /// `body`, then writes the rest of `body` as deleted text. Returns the
+    /// end of `body` in the old source.
+    ///
+    /// Taking the whitespace into the comment matters: written on its own
+    /// after a comment line, a line break would leave a blank line, which
+    /// TeX reads as a paragraph break.
+    fn deleted_inside(&mut self, opening: Range<usize>, body: &[Node], cx: Context) -> usize {
+        let body_atoms = atoms(body);
+        let leading = body_atoms
+            .iter()
+            .take_while(|a| a.node.kind == NodeKind::Space)
+            .count();
+        let opening_end = body_atoms[..leading]
+            .last()
+            .map_or(opening.end, |a| a.span().end);
+        self.out.comment_out(&self.old[opening.start..opening_end]);
+        self.deleted_body(&body_atoms[leading..], cx, true);
+        body.last().map_or(opening_end, |n| n.span.end)
+    }
+
+    /// Writes an old atom that cannot go inside `\DIFdel`. The command
+    /// itself is commented out, but text inside it is shown where that is
+    /// safe.
+    fn deleted_structure(&mut self, atom: &Atom, cx: Context, visible: bool) {
+        let node = atom.node;
+        if !visible {
+            self.out.comment_out(&self.old[atom.span()]);
+            return;
+        }
+        if let Some(lead) = atom.lead {
+            self.out.comment_out(lead.text(self.old));
+        }
+        match &node.kind {
+            NodeKind::Command(command) if has_text_args(command) => {
+                let spec = commands::command(&command.name).expect("checked by has_text_args");
+                let mut cursor = node.span.start;
+                for arg in &command.args {
+                    if spec.text_args.contains(&arg.slot) {
+                        cursor = self.deleted_inside(cursor..arg.inner.start, &arg.body, cx);
+                        cursor = cursor.max(arg.inner.end);
+                    }
+                }
+                // The whitespace after the command is kept, so that a restored
+                // `\item` does not run into the next word.
+                self.out.comment_out(&self.old[cursor..atom.span().end]);
+            }
+            NodeKind::Group(group) if group.close.is_some() => {
+                self.deleted_inside(group.open.clone(), &group.body, cx);
+                let close = group.close.clone().expect("checked above");
+                self.out
+                    .comment_out(&self.old[close.start..atom.span().end]);
+            }
+            NodeKind::Env(env)
+                if env.end.is_some()
+                    && matches!(
+                        commands::environment(&env.name),
+                        EnvClass::Transparent | EnvClass::List
+                    ) =>
+            {
+                let end = env.end.clone().expect("checked above");
+                self.deleted_inside(env.begin.clone(), &env.body, cx);
+                self.out.comment_out(&self.old[end.start..atom.span().end]);
+            }
+            NodeKind::Env(env)
+                if env.end.is_some()
+                    && commands::environment(&env.name) == EnvClass::Math
+                    && !(self.amsmath_removed && needs_amsmath(&env.name)) =>
+            {
+                let math = DeletedMath {
+                    open: env.begin.clone(),
+                    close: env.end.clone().expect("checked above").start..atom.span().end,
+                    unnumbered: unnumbered_math(&env.name),
+                    args: env.args.first().map_or(env.begin.end, |a| a.span.start)..env.begin.end,
+                };
+                self.deleted_math(math, &env.body, cx);
+            }
+            NodeKind::DisplayMath(display) if display.close.is_some() => {
+                let math = DeletedMath {
+                    open: display.open.clone(),
+                    close: display.close.clone().expect("checked above").start..atom.span().end,
+                    unnumbered: "displaymath".to_owned(),
+                    args: display.open.end..display.open.end,
+                };
+                self.deleted_math(math, &display.body, cx);
+            }
+            NodeKind::Space => {}
+            _ => self
+                .out
+                .comment_out(&self.old[node.span.start..atom.span().end]),
+        }
+    }
+}
+
+/// The parts of a deleted display equation, for [`Differ::deleted_math`].
+struct DeletedMath {
+    /// `\begin{name}` with its arguments, or `\[` or `$$`.
+    open: Range<usize>,
+    /// `\end{name}`, `\]` or `$$`, and the whitespace after it.
+    close: Range<usize>,
+    /// The environment that shows the old equation without a number.
+    unnumbered: String,
+    /// The arguments after `\begin{name}`, such as `{2}` for `alignat`.
+    args: Range<usize>,
+}
+
+/// Returns true for display environments that amsmath defines, as opposed
+/// to those that LaTeX itself has.
+fn needs_amsmath(name: &str) -> bool {
+    !matches!(name, "equation" | "eqnarray" | "eqnarray*" | "displaymath")
+}
+
+/// Returns an environment that typesets like `name` but without equation
+/// numbers.
+fn unnumbered_math(name: &str) -> String {
+    match name {
+        "equation" | "equation*" | "displaymath" => "displaymath".to_owned(),
+        _ if name.ends_with('*') => name.to_owned(),
+        _ => format!("{name}*"),
+    }
+}
+
+/// Splits the body of display mathematics into cells. Each cell comes with
+/// the `&` or `\\` that ends it, if any.
+fn math_cells(body: &[Node]) -> Vec<(&[Node], Option<&Node>)> {
+    let mut cells = Vec::new();
+    let mut start = 0;
+    for (i, node) in body.iter().enumerate() {
+        if node.kind == NodeKind::AlignTab || node.is_command("\\") {
+            cells.push((&body[start..i], Some(node)));
+            start = i + 1;
+        }
+    }
+    cells.push((&body[start..], None));
+    cells
+}
+
+/// A part of a cell of display mathematics.
+enum MathPiece<'n> {
+    /// Mathematics that can be wrapped in `\DIFadd` or `\DIFdel`.
+    Text(&'n [Node]),
+    /// A comment, or a command that must stay outside markup because it
+    /// has to come first in a row or has side effects, such as `\label`.
+    Control(&'n Node),
+}
+
+fn math_pieces(cell: &[Node]) -> Vec<MathPiece<'_>> {
+    let is_control = |node: &Node| {
+        node.kind == NodeKind::Comment
+            || node.as_command().is_some_and(|c| {
+                matches!(
+                    c.name.as_str(),
+                    "label"
+                        | "nonumber"
+                        | "notag"
+                        | "tag"
+                        | "intertext"
+                        | "shortintertext"
+                        | "hline"
+                        | "noalign"
+                        | "displaybreak"
+                        | "vspace"
+                )
+            })
+    };
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    for (i, node) in cell.iter().enumerate() {
+        if is_control(node) {
+            if start < i {
+                pieces.push(MathPiece::Text(&cell[start..i]));
+            }
+            pieces.push(MathPiece::Control(node));
+            start = i + 1;
+        }
+    }
+    if start < cell.len() {
+        pieces.push(MathPiece::Text(&cell[start..]));
+    }
+    // `\left` and `\right` must stay in the same group. If separating the
+    // control commands would split such a pair, the cell stays whole.
+    let balanced = pieces.iter().all(|piece| match piece {
+        MathPiece::Text(nodes) => {
+            let count = |name| nodes.iter().filter(|n| n.is_command(name)).count();
+            count("left") == count("right")
+        }
+        MathPiece::Control(_) => true,
+    });
+    if balanced {
+        pieces
+    } else {
+        vec![MathPiece::Text(cell)]
+    }
+}
+
+/// Returns true for a horizontal rule in a table, which comes before the
+/// cells of a row.
+fn is_rule(node: &Node) -> bool {
+    node.as_command().is_some_and(|c| {
+        matches!(
+            c.name.as_str(),
+            "hline" | "cline" | "toprule" | "midrule" | "bottomrule" | "cmidrule" | "addlinespace"
+        )
+    })
+}
+
+/// Splits `nodes` into leading whitespace, the rest, and trailing whitespace.
+fn trim_spaces(nodes: &[Node]) -> (&[Node], &[Node], &[Node]) {
+    let is_space = |n: &Node| n.kind == NodeKind::Space;
+    let start = nodes
+        .iter()
+        .position(|n| !is_space(n))
+        .unwrap_or(nodes.len());
+    let end = nodes
+        .iter()
+        .rposition(|n| !is_space(n))
+        .map_or(start, |i| i + 1);
+    (&nodes[..start], &nodes[start..end], &nodes[end..])
+}
+
+fn has_text_args(command: &Command) -> bool {
+    commands::command(&command.name).is_some_and(|spec| {
+        !spec.text_args.is_empty()
+            && command
+                .args
+                .iter()
+                .all(|a| a.kind == ArgKind::Verbatim || a.inner.end < a.span.end)
+    })
+}
+
+fn arg_key(src: &str, arg: &crate::parse::Arg) -> String {
+    match arg.kind {
+        ArgKind::Verbatim => src[arg.span.clone()].to_owned(),
+        _ => seq_key(src, &arg.body),
+    }
+}
+
+/// Splits a list body into the part before the first `\item` and the items.
+fn split_items(body: &[Node]) -> (&[Node], Vec<&[Node]>) {
+    let starts: Vec<usize> = body
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.is_command("item"))
+        .map(|(i, _)| i)
+        .collect();
+    let Some(&first) = starts.first() else {
+        return (body, Vec::new());
+    };
+    let items = starts
+        .iter()
+        .zip(starts.iter().skip(1).copied().chain([body.len()]))
+        .map(|(&start, end)| &body[start..end])
+        .collect();
+    (&body[..first], items)
+}
+
+/// Splits a table body into rows. Each row ends with its `\\`; whitespace
+/// after the `\\` belongs to the next row.
+fn split_rows(body: &[Node]) -> Vec<&[Node]> {
+    let mut rows = Vec::new();
+    let mut start = 0;
+    for (i, node) in body.iter().enumerate() {
+        if node.is_command("\\") || node.is_command("tabularnewline") {
+            rows.push(&body[start..=i]);
+            start = i + 1;
+        }
+    }
+    if start < body.len() {
+        rows.push(&body[start..]);
+    }
+    rows
+}
+
+/// Compares rows without their final `\\`, so that adding a row after the
+/// last one does not make the old last row look changed.
+fn row_key(src: &str, row: &[Node]) -> String {
+    let content = match row.last() {
+        Some(last) if last.is_command("\\") || last.is_command("tabularnewline") => {
+            &row[..row.len() - 1]
+        }
+        _ => row,
+    };
+    seq_key(src, content)
+}
+
+fn cell_count(row: &[Node]) -> usize {
+    1 + row.iter().filter(|n| n.kind == NodeKind::AlignTab).count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aligns_similar_items_and_keeps_order() {
+        let scores = [[0.9, 0.0], [0.0, 0.0]];
+        let pairs = align(2, 2, |i, j| scores[i][j]);
+        assert_eq!(pairs, vec![Pair::Both(0, 0), Pair::Old(1), Pair::New(1)]);
+    }
+
+    #[test]
+    fn unpaired_old_items_come_first() {
+        let pairs = align(1, 1, |_, _| 0.0);
+        assert_eq!(pairs, vec![Pair::Old(0), Pair::New(0)]);
+    }
+
+    #[test]
+    fn keys_ignore_comments_and_line_breaks() {
+        let a = crate::parse::parse("Some  text % note\nhere.");
+        let b = crate::parse::parse("Some text\nhere.");
+        assert_eq!(
+            seq_key("Some  text % note\nhere.", &a),
+            seq_key("Some text\nhere.", &b)
+        );
+    }
+}

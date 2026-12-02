@@ -1,0 +1,330 @@
+//! Writes the output document, including the latexdiff markup commands.
+//!
+//! The markup follows latexdiff so that its styles and `latexrevise` work on
+//! difftex output:
+//!
+//! * `\DIFaddbegin ... \DIFaddend` and `\DIFdelbegin ... \DIFdelend` surround
+//!   every change.
+//! * `\DIFadd{...}` and `\DIFdel{...}` wrap text that is shown as added or
+//!   deleted.
+//! * Deleted commands that cannot be shown are commented out on lines that
+//!   start with `%DIFDELCMD < ` and end with `%%%`.
+//! * Inside floats, the commands get an `FL` suffix, such as `\DIFaddFL`.
+
+use crate::lex::{self, TokenKind};
+
+/// How changes look in the typeset document.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Style {
+    /// Added text is blue with a wavy underline; deleted text is red and
+    /// struck out. This is latexdiff's default style. It needs the `ulem`
+    /// package.
+    #[default]
+    Underline,
+    /// Added text is blue and sans serif; deleted text is red and small.
+    /// This uses only colour and font changes, so it works in more places.
+    Cfont,
+}
+
+/// Where in the document the markup goes.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Context {
+    /// True inside a figure or table float.
+    pub float: bool,
+}
+
+/// Collects the output document.
+#[derive(Debug, Default)]
+pub struct Writer {
+    buf: String,
+    /// How much of `buf` has been checked for comments.
+    checked: usize,
+    /// Whether the last line of `buf`, up to `checked`, contains a comment.
+    comment_on_line: bool,
+}
+
+impl Writer {
+    pub fn finish(self) -> String {
+        self.buf
+    }
+
+    /// Copies source text unchanged.
+    pub fn raw(&mut self, text: &str) {
+        self.buf.push_str(text);
+    }
+
+    pub fn begin_added(&mut self, cx: Context) {
+        self.marker("DIFaddbegin", cx);
+    }
+
+    pub fn end_added(&mut self, cx: Context) {
+        self.marker("DIFaddend", cx);
+    }
+
+    pub fn begin_deleted(&mut self, cx: Context) {
+        self.marker("DIFdelbegin", cx);
+    }
+
+    pub fn end_deleted(&mut self, cx: Context) {
+        self.marker("DIFdelend", cx);
+    }
+
+    /// Writes `\DIFadd{`. The caller writes the text and then calls
+    /// [`Writer::close`].
+    pub fn open_added(&mut self, cx: Context) {
+        self.open("DIFadd", cx);
+    }
+
+    /// Writes `\DIFdel{`. The caller writes the text and then calls
+    /// [`Writer::close`].
+    pub fn open_deleted(&mut self, cx: Context) {
+        self.open("DIFdel", cx);
+    }
+
+    pub fn close(&mut self) {
+        self.buf.push('}');
+    }
+
+    /// Writes `command` on a line of its own that ends in `%DIFAUXCMD`.
+    ///
+    /// Such commands belong to neither version of the document; difftex
+    /// adds them to keep the output valid. `latexrevise` removes every line
+    /// that ends in `%DIFAUXCMD`.
+    pub fn auxiliary_line(&mut self, command: &str) {
+        // The command needs a line of its own. A `%` ends the current line
+        // without adding a space or a blank line, both in this output and
+        // after latexrevise has removed the auxiliary line.
+        //
+        // latexrevise also joins a restored `%DIFDELCMD` line with the line
+        // after it. The `%` line keeps that line from being joined with
+        // this one, which latexrevise removes.
+        let line = self.buf.rsplit('\n').next().unwrap_or("");
+        if !line.trim().is_empty() || self.buf.ends_with("%%%\n") {
+            self.buf.push_str("%\n");
+        }
+        self.buf.push_str(command);
+        self.buf.push_str("%DIFAUXCMD\n");
+    }
+
+    /// Writes `text` as `%DIFDELCMD < ` comment lines, so that TeX ignores
+    /// it but `latexrevise` can restore it.
+    pub fn comment_out(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        // Like latexdiff, the first comment line may start in the middle of
+        // a line.
+        self.leave_comment();
+        for line in text.split_inclusive('\n') {
+            // latexrevise restores everything between `%DIFDELCMD < ` and
+            // the next `%%%` plus line break. Where the original line ends
+            // with a line break, that break goes before the `%%%`, on a
+            // line of its own, so that it is restored too. A line break
+            // matters after a comment and in verbatim text.
+            self.buf.push_str("%DIFDELCMD < ");
+            self.buf.push_str(line);
+            self.buf.push_str("%%%\n");
+        }
+    }
+
+    fn marker(&mut self, name: &str, cx: Context) {
+        self.leave_comment();
+        self.buf.push('\\');
+        self.buf.push_str(name);
+        if cx.float {
+            self.buf.push_str("FL");
+        }
+        // The space ends the command name. TeX skips it, so it does not show.
+        self.buf.push(' ');
+    }
+
+    fn open(&mut self, name: &str, cx: Context) {
+        self.leave_comment();
+        self.buf.push('\\');
+        self.buf.push_str(name);
+        if cx.float {
+            self.buf.push_str("FL");
+        }
+        self.buf.push('{');
+    }
+
+    /// Starts a new line if the current line contains a comment, so that the
+    /// next command is not commented out.
+    fn leave_comment(&mut self) {
+        if self.line_has_comment() {
+            self.buf.push('\n');
+        }
+    }
+
+    /// Returns true if the last line of the output contains a comment.
+    ///
+    /// Only text written since the previous call is examined, so that the
+    /// total work stays proportional to the length of the output even when
+    /// a line is very long.
+    fn line_has_comment(&mut self) -> bool {
+        let new_text = &self.buf[self.checked..];
+        let start = match new_text.rfind('\n') {
+            Some(i) => {
+                self.comment_on_line = false;
+                self.checked + i + 1
+            }
+            None => self.checked,
+        };
+        if !self.comment_on_line {
+            self.comment_on_line = has_comment(&self.buf[start..]);
+        }
+        self.checked = self.buf.len();
+        self.comment_on_line
+    }
+}
+
+/// Returns true if `line` contains a `%` that starts a comment. An escaped
+/// `\%` or a `%` inside `\verb` or `\url` does not count.
+fn has_comment(line: &str) -> bool {
+    lex::tokenize(line)
+        .iter()
+        .any(|token| token.kind == TokenKind::Comment)
+}
+
+/// The first and last lines of the preamble extension. `latexrevise` looks
+/// for exactly these lines to remove the extension.
+const EXTENSION_BEGIN: &str = "%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
+const EXTENSION_END: &str = "%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
+
+/// Returns the definitions of the markup commands for `style`.
+///
+/// The commands are defined with `\providecommand` and
+/// `\ProvideDocumentCommand`, so definitions that the document already has
+/// take precedence. `\DIFadd` and `\DIFdel` are robust, so they also work in
+/// section titles and captions.
+pub fn preamble_extension(style: Style) -> String {
+    let (packages, add, del) = match style {
+        Style::Underline => (
+            // Loading ulem again with different options would be an error,
+            // so it is only loaded if the document has not done so.
+            "\\makeatletter\n\\@ifpackageloaded{ulem}{}{\\RequirePackage[normalem]{ulem}}\n\
+             \\makeatother\n\\RequirePackage{xcolor}\n",
+            "{\\color{blue}\\uwave{#1}}",
+            "{\\color{red}\\sout{#1}}",
+        ),
+        Style::Cfont => (
+            "\\RequirePackage{xcolor}\n",
+            "{\\color{blue}\\ifmmode\\else\\sffamily\\fi #1}",
+            "{\\color{red}\\ifmmode\\else\\scriptsize\\fi #1}",
+        ),
+    };
+    let mut text = String::from(EXTENSION_BEGIN);
+    text.push_str(match style {
+        Style::Underline => "%DIF UNDERLINE PREAMBLE (difftex)\n",
+        Style::Cfont => "%DIF CFONT PREAMBLE (difftex)\n",
+    });
+    text.push_str(packages);
+    text.push_str(&format!(
+        "\\ProvideDocumentCommand\\DIFadd{{+m}}{{{add}}}\n"
+    ));
+    text.push_str(&format!(
+        "\\ProvideDocumentCommand\\DIFdel{{+m}}{{{del}}}\n"
+    ));
+    for name in [
+        "DIFaddbegin",
+        "DIFaddend",
+        "DIFdelbegin",
+        "DIFdelend",
+        "DIFmodbegin",
+        "DIFmodend",
+        "DIFaddbeginFL",
+        "DIFaddendFL",
+        "DIFdelbeginFL",
+        "DIFdelendFL",
+    ] {
+        text.push_str(&format!("\\providecommand\\{name}{{}}\n"));
+    }
+    text.push_str("\\ProvideDocumentCommand\\DIFaddFL{+m}{\\DIFadd{#1}}\n");
+    text.push_str("\\ProvideDocumentCommand\\DIFdelFL{+m}{\\DIFdel{#1}}\n");
+    text.push_str(EXTENSION_END);
+    text
+}
+
+/// Marks the lines that differ between two preambles, the way latexdiff
+/// does. A new line gets ` %DIF > ` at its end. An old line is kept as a
+/// comment that starts with `%DIF < `.
+pub fn mark_preamble(old: &str, new: &str) -> String {
+    let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
+    let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
+    let old_keys: Vec<&str> = old_lines.iter().map(|l| l.trim_end()).collect();
+    let new_keys: Vec<&str> = new_lines.iter().map(|l| l.trim_end()).collect();
+
+    let mut text = String::with_capacity(new.len());
+    // Preambles are short, but a time limit still keeps a pathological one
+    // from stalling the whole comparison.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    let ops = similar::capture_diff_slices_deadline(
+        similar::Algorithm::Myers,
+        &old_keys,
+        &new_keys,
+        Some(deadline),
+    );
+    for op in ops {
+        for line in &old_lines[op.old_range()] {
+            if op.tag() != similar::DiffTag::Equal {
+                text.push_str("%DIF < ");
+                text.push_str(line.trim_end_matches(['\r', '\n']));
+                text.push('\n');
+            }
+        }
+        for line in &new_lines[op.new_range()] {
+            if op.tag() == similar::DiffTag::Equal || line.trim().is_empty() {
+                text.push_str(line);
+            } else {
+                text.push_str(line.trim_end_matches(['\r', '\n']));
+                text.push_str(" %DIF > \n");
+            }
+        }
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comments_out_each_line() {
+        let mut writer = Writer::default();
+        writer.raw("text");
+        writer.comment_out("\\foo{a\nb}");
+        assert_eq!(
+            writer.finish(),
+            "text%DIFDELCMD < \\foo{a\n%%%\n%DIFDELCMD < b}%%%\n"
+        );
+    }
+
+    #[test]
+    fn markers_do_not_end_up_in_a_comment() {
+        let mut writer = Writer::default();
+        writer.raw("a % note");
+        writer.begin_added(Context::default());
+        assert_eq!(writer.finish(), "a % note\n\\DIFaddbegin ");
+    }
+
+    #[test]
+    fn escaped_percent_is_not_a_comment() {
+        assert!(!has_comment("50\\% of"));
+        assert!(has_comment("50\\\\% of"));
+    }
+
+    #[test]
+    fn marks_changed_preamble_lines() {
+        let marked = mark_preamble(
+            "\\usepackage{a}\n\\usepackage{b}\n",
+            "\\usepackage{a}\n\\usepackage{c}\n",
+        );
+        assert_eq!(
+            marked,
+            "\\usepackage{a}\n%DIF < \\usepackage{b}\n\\usepackage{c} %DIF > \n"
+        );
+    }
+}

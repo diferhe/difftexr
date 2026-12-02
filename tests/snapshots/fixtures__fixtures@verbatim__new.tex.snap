@@ -1,0 +1,53 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/verbatim/new.tex
+---
+\documentclass{article}
+\usepackage{listings}
+\usepackage{url}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftex)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{\DIFadd{#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{\DIFdel{#1}}
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+Use \DIFdelbegin %DIFDELCMD < \verb|x % y| %%%
+\DIFdelend \DIFaddbegin \verb|x % z| \DIFaddend here.
+\DIFdelbegin %DIFDELCMD < \begin{verbatim}
+%%%
+%DIFDELCMD < old code { % not a comment
+%%%
+%DIFDELCMD < \end{verbatim}
+%%%
+%DIFDELCMD < \begin{lstlisting}[language=C]
+%%%
+%DIFDELCMD < int x = 1; // {
+%%%
+%DIFDELCMD < \end{lstlisting}
+%%%
+\DIFdelend \DIFaddbegin \begin{verbatim}
+new code { % not a comment
+\end{verbatim}
+\begin{lstlisting}[language=C]
+int x = 2; // {
+\end{lstlisting}
+\DIFaddend Visit \DIFdelbegin %DIFDELCMD < \url{https://example.com/a%20b}%%%
+\DIFdelend \DIFaddbegin \url{https://example.org/a%20b}\DIFaddend .
+\end{document}

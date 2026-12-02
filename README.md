@@ -1,0 +1,60 @@
+# difftex
+
+difftex compares two versions of a LaTeX document and writes a third
+document that shows what changed. It does the same job as
+[latexdiff](https://ctan.org/pkg/latexdiff) and uses the same markup, so the
+output compiles with pdflatex, XeLaTeX, LuaLaTeX, tectonic and texpresso, and
+`latexrevise` can accept or reject the changes.
+
+It is written in Rust and is much faster than latexdiff. On a 220 KB document
+with about 5% of paragraphs changed, difftex took 30 ms and latexdiff took
+133 s.
+
+## Usage
+
+```sh
+difftex old.tex new.tex -o diff.tex
+pdflatex diff.tex          # or: tectonic diff.tex
+```
+
+Options:
+
+- `-o, --output FILE`: write to `FILE` instead of standard output.
+- `--style underline|cfont`: how changes look. `underline` (the default, as in
+  latexdiff) shows added text in blue with a wavy underline and deleted text
+  in red, struck out. `cfont` uses only colour and font changes.
+
+If `new.tex` has no `\begin{document}`, difftex treats it as a fragment and
+prints a warning. The document that includes the output must then define
+the `\DIF...` commands.
+
+## How it works
+
+difftex parses both files into a tree of commands, groups and environments.
+It matches paragraphs first, then compares changed paragraphs word by word,
+and continues inside commands and environments that kept their shape. Lists,
+tables, floats and display mathematics each have their own rules, so that
+the output stays valid LaTeX:
+
+- Text that cannot be typeset safely inside markup, such as a deleted
+  `\label` or a deleted table row, is commented out on `%DIFDELCMD` lines.
+- Deleted equations are shown without a number.
+- A table whose column layout changed is shown as a new table.
+- Unchanged parts of the new document are copied byte for byte.
+
+## Development
+
+The flake provides a development shell with Rust, TeX Live and tectonic:
+
+```sh
+nix develop
+cargo test       # unit and snapshot tests
+cargo build
+DIFFTEX=target/debug/difftex bash scripts/check-fixtures.sh
+                 # compile every fixture and check latexrevise
+nix flake check  # all of the above, in the Nix sandbox
+```
+
+Each directory in `tests/fixtures/` holds an `old.tex` and a `new.tex`. The
+snapshot test stores the output in `tests/snapshots/`; review changes with
+`cargo insta review`.

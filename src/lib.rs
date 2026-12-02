@@ -1,0 +1,97 @@
+//! Compares two versions of a LaTeX document and writes a third document
+//! that shows the changes, in the same markup that latexdiff uses.
+//!
+//! ```
+//! let old = "\\documentclass{article}\n\\begin{document}\nOld text.\n\\end{document}\n";
+//! let new = "\\documentclass{article}\n\\begin{document}\nNew text.\n\\end{document}\n";
+//! let result = difftex::diff(old, new, &difftex::Options::default());
+//! assert!(result.text.contains("\\DIFdel{Old }"));
+//! assert!(result.text.contains("\\DIFadd{New }"));
+//! ```
+
+pub mod commands;
+mod diff;
+pub mod lex;
+mod markup;
+pub mod parse;
+
+pub use markup::Style;
+
+use markup::Context;
+use parse::{Env, Node, NodeKind};
+
+/// Settings for [`diff`].
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    pub style: Style,
+}
+
+/// The result of [`diff`].
+#[derive(Debug, Clone)]
+pub struct Diff {
+    /// The new document with the changes marked up.
+    pub text: String,
+    /// True if the new document has no `\begin{document}`. The markup
+    /// commands are then not defined in the output, and the document that
+    /// includes it must define them (see [`preamble_extension`]).
+    pub is_fragment: bool,
+}
+
+/// Returns the definitions of the markup commands for `style`, as they are
+/// added to the preamble of a full document.
+pub fn preamble_extension(style: Style) -> String {
+    markup::preamble_extension(style)
+}
+
+/// Compares `old` with `new` and returns `new` with the changes marked up.
+pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
+    let old_nodes = parse::parse(old);
+    let new_nodes = parse::parse(new);
+    let mut differ = diff::Differ::new(old, new);
+    let cx = Context::default();
+
+    let Some((new_start, new_env)) = find_document(&new_nodes) else {
+        differ.diff_blocks(&old_nodes, &new_nodes, cx);
+        return Diff {
+            text: differ.out.finish(),
+            is_fragment: true,
+        };
+    };
+    // If the old version is a fragment, compare its whole text with the new
+    // document body.
+    let (old_preamble, old_body) = match find_document(&old_nodes) {
+        Some((old_start, old_env)) => (&old[..old_start], old_env.body.as_slice()),
+        None => ("", old_nodes.as_slice()),
+    };
+
+    differ
+        .out
+        .raw(&markup::mark_preamble(old_preamble, &new[..new_start]));
+    differ.out.raw(&markup::preamble_extension(options.style));
+    differ.out.raw(&new[new_env.begin.clone()]);
+    let new_macros = commands::defined_commands(&new[..new_start]);
+    differ.removed_macros = commands::defined_commands(old_preamble)
+        .into_iter()
+        .filter(|name| !new_macros.contains(name))
+        .collect();
+    differ.amsmath_removed =
+        commands::loads_amsmath(old_preamble) && !commands::loads_amsmath(&new[..new_start]);
+    differ.diff_blocks(old_body, &new_env.body, cx);
+    // Copy `\end{document}` and anything after it, which TeX ignores.
+    let body_end = new_env.end.as_ref().map_or(new.len(), |end| end.start);
+    differ.out.raw(&new[body_end..]);
+
+    Diff {
+        text: differ.out.finish(),
+        is_fragment: false,
+    }
+}
+
+/// Finds the top-level `document` environment. Returns where it starts in
+/// the source, which is also where the preamble ends.
+fn find_document(nodes: &[Node]) -> Option<(usize, &Env)> {
+    nodes.iter().find_map(|node| match &node.kind {
+        NodeKind::Env(env) if env.name == "document" => Some((node.span.start, env)),
+        _ => None,
+    })
+}

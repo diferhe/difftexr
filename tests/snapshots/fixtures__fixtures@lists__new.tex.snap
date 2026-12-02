@@ -1,0 +1,43 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/lists/new.tex
+---
+\documentclass{article}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftex)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{\DIFadd{#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{\DIFdel{#1}}
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+\begin{itemize}
+  \DIFdelbegin %DIFDELCMD < \item First item to be deleted.
+%%%
+%DIFDELCMD <   %%%
+\DIFdelend \item Second item.
+  \item Third item \DIFdelbegin \DIFdel{with }\DIFdelend \DIFaddbegin \DIFadd{without }\DIFaddend a typo.
+  \DIFaddbegin \item \DIFadd{A new last item.
+}\DIFaddend \end{itemize}
+\begin{description}
+  \item[\DIFdelbegin \DIFdel{Old }\DIFdelend \DIFaddbegin \DIFadd{New }\DIFaddend label] Description text.
+\end{description}
+\begin{enumerate}
+  \item \DIFdelbegin \DIFdel{Only }\DIFdelend \DIFaddbegin \DIFadd{A replacement }\DIFaddend item\DIFdelbegin \DIFdel{, deleted}\DIFdelend .
+\end{enumerate}
+\end{document}

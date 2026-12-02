@@ -1,0 +1,35 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/preamble/new.tex
+---
+\documentclass{article}
+\usepackage{amsmath}
+%DIF < \newcommand{\old}{OLD}
+\usepackage{xcolor} %DIF > 
+\newcommand{\new}{NEW} %DIF > 
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftex)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{\DIFadd{#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{\DIFdel{#1}}
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+Text with \DIFdelbegin %DIFDELCMD < \old%%%
+\DIFdelend \DIFaddbegin \new\DIFaddend .
+\end{document}

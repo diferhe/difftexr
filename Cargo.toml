@@ -1,0 +1,22 @@
+[package]
+name = "difftex"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Fast, structure-aware diff for LaTeX documents, compatible with latexdiff markup"
+readme = "README.md"
+keywords = ["latex", "diff", "latexdiff", "tex"]
+categories = ["command-line-utilities", "text-processing"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+similar = "3"
+
+[dev-dependencies]
+insta = { version = "1", features = ["glob"] }
+proptest = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

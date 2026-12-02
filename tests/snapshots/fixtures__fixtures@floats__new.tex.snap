@@ -1,0 +1,51 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/floats/new.tex
+---
+\documentclass{article}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftex)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{\DIFadd{#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{\DIFdel{#1}}
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+\begin{figure}[ht]
+  \centering
+  \DIFdelbeginFL %DIFDELCMD < \rule{2cm}{1cm}
+%%%
+%DIFDELCMD <   %%%
+\DIFdelendFL \DIFaddbeginFL \rule{3cm}{1cm}
+  \DIFaddendFL \caption{\DIFdelbeginFL \DIFdelFL{An old }\DIFdelendFL \DIFaddbeginFL \DIFaddFL{A new }\DIFaddendFL caption.}
+  \label{fig:a}
+\end{figure}
+\DIFdelbegin %DIFDELCMD < \begin{table}[h]
+%%%
+%DIFDELCMD <   \caption{A table that is removed.}
+%%%
+%DIFDELCMD <   \begin{tabular}{l} x \\ \end{tabular}
+%%%
+%DIFDELCMD < \end{table}
+%%%
+\DIFdelend Text.
+\DIFaddbegin \begin{figure}[b]
+  \centering
+  \caption{\DIFaddFL{A figure that was added.}}
+\end{figure}
+\DIFaddend \end{document}

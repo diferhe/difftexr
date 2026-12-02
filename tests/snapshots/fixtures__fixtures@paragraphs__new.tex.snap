@@ -1,0 +1,61 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/paragraphs/new.tex
+---
+\documentclass{article}
+\usepackage{amsmath}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftex)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{\DIFadd{#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{\DIFdel{#1}}
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+a\DIFdelbegin 
+
+\DIFdel{X}\DIFdelend \DIFdelbegin 
+
+\DIFdel{Y}\DIFdelend 
+
+b a\DIFaddbegin \DIFadd{ }\DIFaddend $x$ b
+
+Comment%hi
+\DIFdelbegin 
+
+\DIFdel{next }%
+\begin{displaymath}%DIFAUXCMD
+%DIFDELCMD < \[%%%
+%DIFDELCMD < \left(x\label{x}\right)%%%
+%
+\end{displaymath}%DIFAUXCMD
+%DIFDELCMD < \]
+%%%
+\DIFdel{A}\DIFdelend \DIFaddbegin 
+
+\DIFadd{next }\[\DIFadd{y}\]
+\raisebox%hi
+{1pt}{x}\DIFaddend 
+
+\begin{tabular}{ll}\DIFdelbegin %DIFDELCMD < \hline\multicolumn{1}{c}{a}&b\\%%%
+\DIFdelend \DIFaddbegin \hline\multicolumn{1}{l}{\DIFadd{a}}&\DIFadd{b}\\\DIFaddend \end{tabular}\DIFdelbegin %DIFDELCMD < 
+%%%
+\DIFdelend \DIFaddbegin 
+
+
+\DIFaddend \end{document}

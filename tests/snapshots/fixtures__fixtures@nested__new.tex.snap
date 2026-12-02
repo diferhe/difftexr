@@ -1,0 +1,45 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/nested/new.tex
+---
+\documentclass{article}
+\usepackage{hyperref}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftex)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{\DIFadd{#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{\DIFdel{#1}}
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+\begin{abstract}
+This is the \DIFaddbegin \DIFadd{new }\DIFaddend abstract. It has two paragraphs.
+
+The second one ends here\DIFaddbegin \DIFadd{, later}\DIFaddend .
+\end{abstract}
+\begin{center}
+  {\bfseries Bold heading}\\
+  See \href{https://example.com}{the \DIFdelbegin \DIFdel{old }\DIFdelend \DIFaddbegin \DIFadd{new }\DIFaddend site}.
+\end{center}
+\DIFdelbegin %DIFDELCMD < \begin{quote}
+%%%
+%DIFDELCMD <   %%%
+\DIFdel{A quote that will be removed, with \textbf{bold} words.
+}%DIFDELCMD < \end{quote}
+%%%
+\DIFdelend \end{document}

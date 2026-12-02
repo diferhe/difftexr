@@ -1,0 +1,36 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/sections/new.tex
+---
+\documentclass{article}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftex)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{\DIFadd{#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{\DIFdel{#1}}
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+\tableofcontents
+\section{Introduction\DIFaddbegin \DIFadd{ and motivation}\DIFaddend }
+Some text.
+\section[Short]{A long title about \DIFaddbegin \DIFadd{our }\DIFaddend methods}
+More text.\footnote{\DIFdelbegin \DIFdel{An old }\DIFdelend \DIFaddbegin \DIFadd{A new }\DIFaddend footnote.}
+\subsection{\DIFdelbegin \DIFdel{Removed }\DIFdelend \DIFaddbegin \DIFadd{Added }\DIFaddend subsection}
+\DIFdelbegin \DIFdel{Gone}\DIFdelend \DIFaddbegin \DIFadd{New}\DIFaddend .
+\end{document}
