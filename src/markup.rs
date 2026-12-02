@@ -68,6 +68,22 @@ impl Writer {
         self.buf.push_str(text);
     }
 
+    /// Records that what is written next, until the next copy of the new
+    /// version, belongs at byte `source` of the new version. Deleted text
+    /// uses this to point at the place where it was removed.
+    pub fn point(&mut self, source: usize) {
+        self.anchors.push(Anchor {
+            output: self.buf.len(),
+            source,
+            len: 0,
+        });
+    }
+
+    /// Returns the end of the last piece of the new version written so far.
+    pub fn source_end(&self) -> usize {
+        self.anchors.last().map_or(0, |a| a.source + a.len)
+    }
+
     /// Writes text of the new version that starts at byte `source` there.
     pub fn copy(&mut self, text: &str, source: usize) {
         if !text.is_empty() {

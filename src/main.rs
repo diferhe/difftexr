@@ -13,7 +13,7 @@ use clap::{Parser, ValueEnum};
 use difftex::project::{self, Disk, Files, Flattened, GitRevision};
 use difftex::synctex::{self, LineMap};
 use flate2::Compression;
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use notify_debouncer_full::new_debouncer;
 use notify_debouncer_full::notify::RecursiveMode;
@@ -247,6 +247,12 @@ fn compare(cli: &Cli, old: &Version, new: &Version) -> Result<Comparison> {
         )),
         _ => None,
     };
+    if cli.output.is_some() && line_map.is_none() {
+        eprintln!(
+            "difftex: note: no line map for SyncTeX is written, because the new \
+             version comes from git and not from files you can edit"
+        );
+    }
     Ok(Comparison {
         text: result.text,
         sources,
@@ -257,21 +263,32 @@ fn compare(cli: &Cli, old: &Version, new: &Version) -> Result<Comparison> {
 /// Writes the result and, next to it, the line map for `difftex synctex`.
 fn write_result(output: &Path, comparison: &Comparison) -> Result<()> {
     write_atomically(output, comparison.text.as_bytes())?;
-    if let Some(map) = &comparison.line_map {
-        write_atomically(&map_path(output), map.to_text().as_bytes())?;
+    let map_file = map_path(output);
+    match &comparison.line_map {
+        Some(map) => write_atomically(&map_file, map.to_text().as_bytes())?,
+        // A map from an earlier run would point at the wrong lines.
+        None => {
+            if map_file.exists() {
+                fs::remove_file(&map_file)
+                    .with_context(|| format!("cannot remove {}", map_file.display()))?;
+            }
+        }
     }
     Ok(())
 }
 
-/// Returns where the line map for `file` goes: the same directory and name
-/// without extensions, with `.difftex-map`. So `diff.tex` and
-/// `diff.synctex.gz` share `diff.difftex-map`.
+/// Returns where the line map for `file` goes: the same directory and name,
+/// with `.tex`, `.synctex` or `.synctex.gz` replaced by `.difftex-map`. So
+/// `paper.v2.tex` and `paper.v2.synctex.gz` share `paper.v2.difftex-map`.
 fn map_path(file: &Path) -> PathBuf {
     let name = file
         .file_name()
-        .map(|n| n.to_string_lossy())
+        .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let stem = name.split('.').next().unwrap_or(&name);
+    let stem = [".synctex.gz", ".synctex", ".tex"]
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .unwrap_or(&name);
     file.with_file_name(format!("{stem}.difftex-map"))
 }
 
@@ -293,7 +310,8 @@ fn rewrite_synctex(file: &Path, map: Option<&Path>) -> Result<()> {
     let compressed = bytes.starts_with(&[0x1f, 0x8b]);
     let text = if compressed {
         let mut text = String::new();
-        GzDecoder::new(bytes.as_slice())
+        // A gzip file may consist of several parts; all of them are read.
+        MultiGzDecoder::new(bytes.as_slice())
             .read_to_string(&mut text)
             .with_context(|| format!("cannot decompress {}", file.display()))?;
         text
@@ -343,7 +361,7 @@ fn watch(cli: &Cli, old: &Version, new: &Version, output: &Path) -> Result<()> {
         .flat_map(|v| v.disk_paths([&v.main]))
         .collect();
     let mut sources: HashSet<PathBuf> = main_files.iter().map(|p| canonical(p)).collect();
-    let mut last_written: Option<String> = None;
+    let mut last_written: Option<(String, Option<LineMap>)> = None;
 
     loop {
         let started = Instant::now();
@@ -355,14 +373,19 @@ fn watch(cli: &Cli, old: &Version, new: &Version, output: &Path) -> Result<()> {
                     .chain(&main_files)
                     .map(|p| canonical(p))
                     .collect();
-                if last_written.as_deref() != Some(comparison.text.as_str()) {
+                // The map can change while the text stays the same, for
+                // example when an included file is renamed.
+                let unchanged = last_written.as_ref().is_some_and(|(text, map)| {
+                    *text == comparison.text && *map == comparison.line_map
+                });
+                if !unchanged {
                     write_result(output, &comparison)?;
                     eprintln!(
                         "difftex: wrote {} in {} ms",
                         output.display(),
                         started.elapsed().as_millis()
                     );
-                    last_written = Some(comparison.text);
+                    last_written = Some((comparison.text, comparison.line_map));
                 }
             }
             Err(error) => eprintln!("difftex: {error:#}"),

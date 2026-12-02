@@ -56,9 +56,10 @@ pub struct Diff {
 
 impl Diff {
     /// Returns the position in the new version that the byte at `output`
-    /// in [`Diff::text`] comes from. Markup and deleted text map to the
-    /// end of the last piece of the new version before them, which is where
-    /// the change happened.
+    /// in [`Diff::text`] comes from. Deleted text maps to the place where it
+    /// was removed: the start of the new text that replaced it, or of the
+    /// text that follows. Other markup maps to the end of the last piece of
+    /// the new version before it.
     pub fn source_position(&self, output: usize) -> usize {
         let index = self.anchors.partition_point(|a| a.output <= output);
         match index.checked_sub(1).map(|i| self.anchors[i]) {

@@ -121,6 +121,11 @@ fn atoms(nodes: &[Node]) -> Vec<Atom<'_>> {
     atoms
 }
 
+/// Returns where a run of nodes starts in its source.
+fn start_of(nodes: &[Node]) -> Option<usize> {
+    nodes.first().map(|n| n.span.start)
+}
+
 /// Paragraph-sized pieces of a node sequence.
 struct Block<'n> {
     nodes: &'n [Node],
@@ -129,6 +134,13 @@ struct Block<'n> {
     key: String,
     /// Blocks are only paired with blocks of the same kind.
     kind: String,
+}
+
+impl Block<'_> {
+    /// Where the block, or else its paragraph break, starts in its source.
+    fn start(&self) -> Option<usize> {
+        start_of(self.nodes).or(self.sep.map(|s| s.span.start))
+    }
 }
 
 /// The paragraph breaks after the last paragraph written so far, which are
@@ -536,6 +548,29 @@ impl<'a> Differ<'a> {
         self.out.copy(&self.new[range], start);
     }
 
+    /// Returns, for each new item of a changed region and for the end of the
+    /// region, the place in the new version where deleted items before it
+    /// belong. `starts` gives where each new item starts, and `following`
+    /// where the item after the region starts.
+    fn deletion_places(
+        &self,
+        starts: impl Iterator<Item = Option<usize>>,
+        following: Option<usize>,
+    ) -> Vec<usize> {
+        let mut places: Vec<Option<usize>> = starts.collect();
+        places.push(following);
+        // An item without a known start takes the start of the item after it.
+        let mut next = self.out.source_end();
+        let mut resolved = vec![0; places.len()];
+        for (i, place) in places.iter().enumerate().rev() {
+            if let Some(place) = place {
+                next = *place;
+            }
+            resolved[i] = next;
+        }
+        resolved
+    }
+
     /// Writes the source of a run of nodes of the new version.
     fn copy_nodes(&mut self, nodes: &[Node]) {
         if let (Some(first), Some(last)) = (nodes.first(), nodes.last()) {
@@ -743,8 +778,9 @@ impl<'a> Differ<'a> {
                     }
                 }
                 Region::Change { old, new } => {
+                    let all_new_blocks = &new_blocks;
                     let old_blocks = &old_blocks[old];
-                    let new_blocks = &new_blocks[new];
+                    let new_blocks = &new_blocks[new.clone()];
                     let old_leaves: Vec<Vec<&str>> = old_blocks
                         .iter()
                         .map(|b| leaves(self.old, b.nodes))
@@ -761,15 +797,26 @@ impl<'a> Differ<'a> {
                             0.0
                         }
                     });
+                    let following = all_new_blocks.get(new.end).and_then(Block::start);
+                    let places =
+                        self.deletion_places(new_blocks.iter().map(Block::start), following);
+                    let mut next_new = 0;
                     for pair in pairs {
                         match pair {
                             Pair::Both(i, j) => {
                                 self.paragraph_break(&mut breaks, cx);
                                 self.diff_inline(old_blocks[i].nodes, new_blocks[j].nodes, cx);
                                 breaks.after_both(&old_blocks[i], &new_blocks[j]);
+                                next_new = j + 1;
                             }
-                            Pair::New(j) => self.added_block(&new_blocks[j], &mut breaks, cx),
-                            Pair::Old(i) => self.deleted_block(&old_blocks[i], &mut breaks, cx),
+                            Pair::New(j) => {
+                                self.added_block(&new_blocks[j], &mut breaks, cx);
+                                next_new = j + 1;
+                            }
+                            Pair::Old(i) => {
+                                self.out.point(places[next_new]);
+                                self.deleted_block(&old_blocks[i], &mut breaks, cx);
+                            }
                         }
                     }
                 }
@@ -914,6 +961,13 @@ impl<'a> Differ<'a> {
                         (Some(lead), None) => self.whitespace_change(Some(lead), None, cx),
                         (None, _) => {}
                     }
+                    // Deleted text belongs where the new text of this change
+                    // starts, or where the next unchanged text starts.
+                    let place = new_atoms[new.start..]
+                        .first()
+                        .map(|a| a.node.span.start)
+                        .unwrap_or_else(|| self.out.source_end());
+                    self.out.point(place);
                     self.changed_atoms(&old_part, &new_part, cx);
                 }
             }
@@ -1110,8 +1164,9 @@ impl<'a> Differ<'a> {
                     }
                 }
                 Region::Change { old, new } => {
+                    let all_new_items = &new_items;
                     let old_items = &old_items[old];
-                    let new_items = &new_items[new];
+                    let new_items = &new_items[new.clone()];
                     let old_leaves: Vec<Vec<&str>> =
                         old_items.iter().map(|i| leaves(self.old, i)).collect();
                     let new_leaves: Vec<Vec<&str>> =
@@ -1120,17 +1175,24 @@ impl<'a> Differ<'a> {
                     let pairs = align(old_items.len(), new_items.len(), |i, j| {
                         key_similarity(&old_leaves[i], &new_leaves[j], deadline)
                     });
+                    let following = all_new_items.get(new.end).and_then(|i| start_of(i));
+                    let places =
+                        self.deletion_places(new_items.iter().map(|i| start_of(i)), following);
+                    let mut next_new = 0;
                     for pair in pairs {
                         match pair {
                             Pair::Both(i, j) => {
                                 self.modified_item(old_items[i], new_items[j], cx);
                                 item_written = true;
+                                next_new = j + 1;
                             }
                             Pair::New(j) => {
                                 self.added_atoms(&atoms(new_items[j]), cx);
                                 item_written = true;
+                                next_new = j + 1;
                             }
                             Pair::Old(i) => {
+                                self.out.point(places[next_new]);
                                 self.deleted_atoms(&atoms(old_items[i]), cx, item_written);
                             }
                         }
@@ -1176,8 +1238,9 @@ impl<'a> Differ<'a> {
                     }
                 }
                 Region::Change { old, new } => {
+                    let all_new_rows = &new_rows;
                     let old_rows = &old_rows[old];
-                    let new_rows = &new_rows[new];
+                    let new_rows = &new_rows[new.clone()];
                     let old_leaves: Vec<Vec<&str>> =
                         old_rows.iter().map(|r| leaves(self.old, r)).collect();
                     let new_leaves: Vec<Vec<&str>> =
@@ -1190,17 +1253,30 @@ impl<'a> Differ<'a> {
                             0.0
                         }
                     });
+                    let following = all_new_rows.get(new.end).and_then(|r| start_of(r));
+                    let places =
+                        self.deletion_places(new_rows.iter().map(|r| start_of(r)), following);
+                    let mut next_new = 0;
                     for pair in pairs {
                         match pair {
                             Pair::Both(i, j) if self.same_cell_layout(old_rows[i], new_rows[j]) => {
                                 self.modified_row(old_rows[i], new_rows[j], cx);
+                                next_new = j + 1;
                             }
                             Pair::Both(i, j) => {
+                                self.out.point(places[j]);
                                 self.deleted_atoms(&atoms(old_rows[i]), cx, false);
                                 self.added_atoms(&atoms(new_rows[j]), cx);
+                                next_new = j + 1;
                             }
-                            Pair::New(j) => self.added_atoms(&atoms(new_rows[j]), cx),
-                            Pair::Old(i) => self.deleted_atoms(&atoms(old_rows[i]), cx, false),
+                            Pair::New(j) => {
+                                self.added_atoms(&atoms(new_rows[j]), cx);
+                                next_new = j + 1;
+                            }
+                            Pair::Old(i) => {
+                                self.out.point(places[next_new]);
+                                self.deleted_atoms(&atoms(old_rows[i]), cx, false);
+                            }
                         }
                     }
                 }

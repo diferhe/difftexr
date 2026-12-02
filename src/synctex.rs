@@ -118,13 +118,21 @@ impl LineMap {
 /// have different lengths.
 pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, String> {
     let generated = canonical(&map.output);
+    let files: Vec<PathBuf> = map.files.iter().map(|f| canonical(f)).collect();
     let mut inputs: HashMap<u64, bool> = HashMap::new();
+    // Tags that an earlier run already declared for the files in the map.
+    // Reusing them makes a second run change nothing.
+    let mut existing: HashMap<usize, u64> = HashMap::new();
     let mut highest_tag = 0;
     for line in synctex.lines() {
         if let Some((tag, path)) = input_line(line) {
             highest_tag = highest_tag.max(tag);
-            let is_generated = !path.is_empty() && canonical(&base.join(path)) == generated;
+            let path = canonical(&base.join(path));
+            let is_generated = !path.as_os_str().is_empty() && path == generated;
             inputs.insert(tag, is_generated);
+            if let Some(file) = files.iter().position(|f| *f == path) {
+                existing.entry(file).or_insert(tag);
+            }
         }
     }
     if !inputs.values().any(|&is_generated| is_generated) {
@@ -133,7 +141,10 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
             generated.display()
         ));
     }
-    let new_tag = |file: usize| highest_tag + 1 + file as u64;
+    let new_tag = |file: usize| match existing.get(&file) {
+        Some(&tag) => tag,
+        None => highest_tag + 1 + file as u64,
+    };
 
     let mut out = String::with_capacity(synctex.len());
     let mut last_count_line = 0;
@@ -145,7 +156,9 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
         // ones, so that they are declared before any record uses them.
         if !added_inputs && body.starts_with("Output:") {
             for (i, file) in map.files.iter().enumerate() {
-                let _ = writeln!(out, "Input:{}:{}", new_tag(i), file.display());
+                if !existing.contains_key(&i) {
+                    let _ = writeln!(out, "Input:{}:{}", new_tag(i), file.display());
+                }
             }
             added_inputs = true;
         }
@@ -247,6 +260,20 @@ mod tests {
         assert!(rewritten[first..].starts_with(&format!("!{first}\n")));
         let second = rewritten[first + 1..].find("!").unwrap() + first + 1;
         assert!(rewritten[second..].starts_with(&format!("!{}", second - first)));
+    }
+
+    #[test]
+    fn a_second_run_changes_nothing() {
+        let synctex = "SyncTeX Version:1\n\
+            Input:1:/work/diff.tex\n\
+            Output:pdf\n\
+            Content:\n\
+            !40\n\
+            (1,3:10,20:30,0,0\n\
+            !19\n";
+        let once = rewrite(synctex, &map(), Path::new("/")).unwrap();
+        let twice = rewrite(&once, &map(), Path::new("/")).unwrap();
+        assert_eq!(once, twice);
     }
 
     #[test]

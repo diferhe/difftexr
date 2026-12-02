@@ -271,3 +271,54 @@ fn writes_a_line_map_next_to_the_output() {
     assert_eq!(line_of("added paragraph"), ("intro.tex".into(), 3));
     assert_eq!(line_of("\\end{document}"), ("main.tex".into(), 4));
 }
+
+#[test]
+fn deleted_text_maps_to_where_it_was_removed() {
+    let dir = TempDir::new();
+    let main =
+        "\\documentclass{article}\n\\begin{document}\nBefore.\n\n\\input{b}\n\\end{document}\n";
+    dir.write("old/main.tex", main);
+    dir.write("old/b.tex", "Completely old paragraph.\n");
+    dir.write("new/main.tex", main);
+    dir.write("new/b.tex", "Entirely different words.\n");
+    stdout(&difftex(
+        &dir.0,
+        &[
+            "--flatten",
+            "old/main.tex",
+            "new/main.tex",
+            "-o",
+            "paper.v2.tex",
+        ],
+    ));
+
+    // Dots in the name are kept; only `.tex` is replaced.
+    let map_file = dir.0.join("paper.v2.difftex-map");
+    let map = difftex::synctex::LineMap::parse(&fs::read_to_string(&map_file).unwrap()).unwrap();
+    let output = fs::read_to_string(dir.0.join("paper.v2.tex")).unwrap();
+    let index = output
+        .lines()
+        .position(|l| l.contains("\\DIFdel{Completely"))
+        .unwrap();
+    let (file, line) = map.lines[index];
+    assert_eq!(map.files[file].file_name().unwrap(), "b.tex");
+    assert_eq!(line, 1);
+
+    // A run without a map removes the old one.
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "one"]);
+    stdout(&difftex(
+        &dir.0,
+        &[
+            "--git",
+            "HEAD",
+            "--to",
+            "HEAD",
+            "new/main.tex",
+            "-o",
+            "paper.v2.tex",
+        ],
+    ));
+    assert!(!map_file.exists());
+}
