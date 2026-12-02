@@ -15,8 +15,9 @@ pub mod lex;
 mod markup;
 pub mod parse;
 pub mod project;
+pub mod synctex;
 
-pub use markup::Style;
+pub use markup::{Anchor, Style};
 
 use markup::Context;
 use parse::{Env, Node, NodeKind};
@@ -49,6 +50,22 @@ pub struct Diff {
     /// commands are then not defined in the output, and the document that
     /// includes it must define them (see [`preamble_extension`]).
     pub is_fragment: bool,
+    /// The pieces of `text` that were copied from the new version, in order.
+    pub anchors: Vec<Anchor>,
+}
+
+impl Diff {
+    /// Returns the position in the new version that the byte at `output`
+    /// in [`Diff::text`] comes from. Markup and deleted text map to the
+    /// end of the last piece of the new version before them, which is where
+    /// the change happened.
+    pub fn source_position(&self, output: usize) -> usize {
+        let index = self.anchors.partition_point(|a| a.output <= output);
+        match index.checked_sub(1).map(|i| self.anchors[i]) {
+            Some(anchor) => anchor.source + (output - anchor.output).min(anchor.len),
+            None => 0,
+        }
+    }
 }
 
 /// Returns the definitions of the markup commands for `style`, as they are
@@ -68,9 +85,11 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
 
     let Some((new_start, new_env)) = find_document(&new_nodes) else {
         differ.diff_blocks(&old_nodes, &new_nodes, cx);
+        let (text, anchors) = differ.out.finish();
         return Diff {
-            text: differ.out.finish(),
+            text,
             is_fragment: true,
+            anchors,
         };
     };
     // If the old version is a fragment, compare its whole text with the new
@@ -80,11 +99,11 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
         None => ("", old_nodes.as_slice()),
     };
 
+    markup::mark_preamble(old_preamble, &new[..new_start], &mut differ.out);
+    differ.out.raw(&markup::preamble_extension(options.style));
     differ
         .out
-        .raw(&markup::mark_preamble(old_preamble, &new[..new_start]));
-    differ.out.raw(&markup::preamble_extension(options.style));
-    differ.out.raw(&new[new_env.begin.clone()]);
+        .copy(&new[new_env.begin.clone()], new_env.begin.start);
     let new_macros = commands::defined_commands(&new[..new_start]);
     differ.removed_macros = commands::defined_commands(old_preamble)
         .into_iter()
@@ -100,11 +119,13 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
     differ.diff_blocks(old_body, &new_env.body, cx);
     // Copy `\end{document}` and anything after it, which TeX ignores.
     let body_end = new_env.end.as_ref().map_or(new.len(), |end| end.start);
-    differ.out.raw(&new[body_end..]);
+    differ.out.copy(&new[body_end..], body_end);
 
+    let (text, anchors) = differ.out.finish();
     Diff {
-        text: differ.out.finish(),
+        text,
         is_fragment: false,
+        anchors,
     }
 }
 

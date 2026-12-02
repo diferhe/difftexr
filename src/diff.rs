@@ -530,8 +530,25 @@ impl<'a> Differ<'a> {
         }
     }
 
+    /// Writes source of the new version.
     fn raw_new(&mut self, range: Range<usize>) {
-        self.out.raw(&self.new[range]);
+        let start = range.start;
+        self.out.copy(&self.new[range], start);
+    }
+
+    /// Writes the source of a run of nodes of the new version.
+    fn copy_nodes(&mut self, nodes: &[Node]) {
+        if let (Some(first), Some(last)) = (nodes.first(), nodes.last()) {
+            self.raw_new(first.span.start..last.span.end);
+        }
+    }
+
+    /// Writes source of either version.
+    fn write_source(&mut self, side: Side, range: Range<usize>) {
+        match side {
+            Side::New => self.raw_new(range),
+            Side::Old => self.out.raw(&self.old[range]),
+        }
     }
 
     fn source(&self, side: Side) -> &'a str {
@@ -605,12 +622,12 @@ impl<'a> Differ<'a> {
         if src[start..end].trim().is_empty() {
             // Added whitespace is kept; deleted whitespace is dropped.
             if side == Side::New {
-                self.out.raw(&src[start..end]);
+                self.raw_new(start..end);
             }
             return;
         }
-        let colour_only =
-            |atom: &Atom| self.underline_style && !cx.float && is_colour_only(atom.node);
+        let underline = self.underline_style;
+        let colour_only = move |atom: &Atom| underline && !cx.float && is_colour_only(atom.node);
         let mut i = 0;
         while i < atoms.len() {
             let only = colour_only(&atoms[i]);
@@ -619,10 +636,10 @@ impl<'a> Differ<'a> {
                 .take_while(|a| colour_only(a) == only)
                 .count();
             let part = &atoms[i..i + len];
-            let text = &src[part[0].span().start..part[len - 1].span().end];
-            if text.trim().is_empty() {
+            let range = part[0].span().start..part[len - 1].span().end;
+            if src[range.clone()].trim().is_empty() {
                 if side == Side::New {
-                    self.out.raw(text);
+                    self.raw_new(range);
                 }
             } else {
                 let cx = Context {
@@ -632,7 +649,7 @@ impl<'a> Differ<'a> {
                     Side::Old => self.out.open_deleted(cx),
                     Side::New => self.out.open_added(cx),
                 }
-                self.out.raw(text);
+                self.write_source(side, range);
                 self.out.close();
             }
             i += len;
@@ -721,7 +738,7 @@ impl<'a> Differ<'a> {
                 Region::Equal { old, new } => {
                     for (o, n) in old_blocks[old].iter().zip(&new_blocks[new]) {
                         self.paragraph_break(&mut breaks, cx);
-                        self.out.raw(text_of(self.new, n.nodes));
+                        self.copy_nodes(n.nodes);
                         breaks.after_both(o, n);
                     }
                 }
@@ -795,7 +812,7 @@ impl<'a> Differ<'a> {
                 self.raw_new(before);
                 self.out.end_added(cx);
             }
-            self.out.raw(text_of(self.new, block.nodes));
+            self.copy_nodes(block.nodes);
             return;
         }
         self.out.begin_added(cx);
@@ -1088,7 +1105,7 @@ impl<'a> Differ<'a> {
             match region {
                 Region::Equal { new, .. } => {
                     for item in &new_items[new] {
-                        self.out.raw(text_of(self.new, item));
+                        self.copy_nodes(item);
                         item_written = true;
                     }
                 }
@@ -1155,7 +1172,7 @@ impl<'a> Differ<'a> {
             match region {
                 Region::Equal { new, .. } => {
                     for row in &new_rows[new] {
-                        self.out.raw(text_of(self.new, row));
+                        self.copy_nodes(row);
                     }
                 }
                 Region::Change { old, new } => {
@@ -1309,13 +1326,13 @@ impl<'a> Differ<'a> {
                     MathPiece::Control(node) => self.raw_new(node.span.clone()),
                     MathPiece::Text(nodes) => {
                         let (before, text, after) = trim_spaces(nodes);
-                        self.out.raw(text_of(self.new, before));
+                        self.copy_nodes(before);
                         if !text.is_empty() {
                             self.out.open_added(cx);
-                            self.out.raw(text_of(self.new, text));
+                            self.copy_nodes(text);
                             self.out.close();
                         }
-                        self.out.raw(text_of(self.new, after));
+                        self.copy_nodes(after);
                     }
                 }
             }

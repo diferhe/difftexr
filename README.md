@@ -46,6 +46,25 @@ If `new.tex` has no `\begin{document}`, difftex treats it as a fragment and
 prints a warning. The document that includes the output must then define
 the `\DIF...` commands.
 
+## SyncTeX
+
+SyncTeX lets a PDF viewer jump from a place in the PDF to the line of the
+source that produced it, and back. For a marked-up PDF, that source would be
+the generated `diff.tex`. `difftex synctex` changes this so that the viewer
+jumps to and from the files you edit instead, even with `--flatten`:
+
+```sh
+difftex --git HEAD --flatten main.tex -o diff.tex   # also writes diff.difftex-map
+pdflatex -synctex=1 diff.tex                        # or: tectonic --synctex diff.tex
+difftex synctex diff.synctex.gz
+```
+
+Then open `diff.pdf` in a viewer with SyncTeX support, such as zathura,
+Okular, Skim or Sioyek, and set it up for your editor as usual. Clicking
+added or unchanged text leads to its line; clicking deleted text leads to
+the place where it was removed. `difftex synctex` must run again after each
+compilation, because compiling replaces the SyncTeX file.
+
 ## Live preview
 
 `--watch` keeps difftex running. Each time one of the files it read changes
@@ -61,7 +80,7 @@ To compile the result whenever it changes, run a file watcher next to it,
 for example [watchexec](https://github.com/watchexec/watchexec):
 
 ```sh
-watchexec --watch diff.tex -- tectonic diff.tex
+watchexec --watch diff.tex -- sh -c 'tectonic --synctex diff.tex && difftex synctex diff.synctex.gz'
 ```
 
 For [texpresso](https://github.com/let-def/texpresso), whose documentation

@@ -16,3 +16,25 @@ fn fixtures() {
         insta::assert_snapshot!(result.text);
     });
 }
+
+/// Every anchor must point at text that is the same in the output and in
+/// the new version; SyncTeX positions are traced back through them.
+#[test]
+fn anchors_point_at_identical_text() {
+    insta::glob!("fixtures/*/new.tex", |new_path| {
+        let dir = new_path.parent().expect("fixture files sit in a directory");
+        let old = fs::read_to_string(dir.join("old.tex")).unwrap();
+        let new = fs::read_to_string(new_path).unwrap();
+        let result = difftex::diff(&old, &new, &difftex::Options::default());
+        let mut previous_end = 0;
+        for anchor in &result.anchors {
+            assert!(anchor.output >= previous_end, "anchors overlap in {dir:?}");
+            previous_end = anchor.output + anchor.len;
+            assert_eq!(
+                result.text[anchor.output..previous_end],
+                new[anchor.source..anchor.source + anchor.len],
+                "anchor {anchor:?} in {dir:?}"
+            );
+        }
+    });
+}

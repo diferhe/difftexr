@@ -238,3 +238,36 @@ fn explains_that_submodules_cannot_be_read_from_git() {
     let message = String::from_utf8_lossy(&output.stderr);
     assert!(message.contains("submodule"), "{message}");
 }
+
+#[test]
+fn writes_a_line_map_next_to_the_output() {
+    let dir = TempDir::new();
+    dir.write("old/main.tex", MAIN);
+    dir.write("old/ch/intro.tex", "Old words.\n");
+    dir.write("new/main.tex", MAIN);
+    dir.write("new/ch/intro.tex", "Same start.\n\nAn added paragraph.\n");
+    stdout(&difftex(
+        &dir.0,
+        &[
+            "--flatten",
+            "old/main.tex",
+            "new/main.tex",
+            "-o",
+            "diff.tex",
+        ],
+    ));
+
+    let output = fs::read_to_string(dir.0.join("diff.tex")).unwrap();
+    let map = difftex::synctex::LineMap::parse(
+        &fs::read_to_string(dir.0.join("diff.difftex-map")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(map.lines.len(), output.lines().count());
+    let line_of = |needle: &str| {
+        let index = output.lines().position(|l| l.contains(needle)).unwrap();
+        let (file, line) = map.lines[index];
+        (map.files[file].file_name().unwrap().to_owned(), line)
+    };
+    assert_eq!(line_of("added paragraph"), ("intro.tex".into(), 3));
+    assert_eq!(line_of("\\end{document}"), ("main.tex".into(), 4));
+}

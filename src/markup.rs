@@ -33,10 +33,22 @@ pub struct Context {
     pub float: bool,
 }
 
+/// A piece of the output that is a copy of the new version's source. The
+/// anchors let a position in the output be traced back to the source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Anchor {
+    /// Where the piece starts in the output.
+    pub output: usize,
+    /// Where it starts in the new version.
+    pub source: usize,
+    pub len: usize,
+}
+
 /// Collects the output document.
 #[derive(Debug, Default)]
 pub struct Writer {
     buf: String,
+    anchors: Vec<Anchor>,
     /// How much of `buf` has been checked for comments.
     checked: usize,
     /// Whether the last line of `buf`, up to `checked`, contains a comment.
@@ -44,12 +56,27 @@ pub struct Writer {
 }
 
 impl Writer {
-    pub fn finish(self) -> String {
-        self.buf
+    /// Returns the output and the anchors that trace it back to the new
+    /// version.
+    pub fn finish(self) -> (String, Vec<Anchor>) {
+        (self.buf, self.anchors)
     }
 
-    /// Copies source text unchanged.
+    /// Writes text that is not part of the new version: markup, or text
+    /// of the old version.
     pub fn raw(&mut self, text: &str) {
+        self.buf.push_str(text);
+    }
+
+    /// Writes text of the new version that starts at byte `source` there.
+    pub fn copy(&mut self, text: &str, source: usize) {
+        if !text.is_empty() {
+            self.anchors.push(Anchor {
+                output: self.buf.len(),
+                source,
+                len: text.len(),
+            });
+        }
         self.buf.push_str(text);
     }
 
@@ -268,16 +295,22 @@ pub fn preamble_extension(style: Style) -> String {
     text
 }
 
-/// Marks the lines that differ between two preambles, the way latexdiff
-/// does. A new line gets ` %DIF > ` at its end. An old line is kept as a
-/// comment that starts with `%DIF < `.
-pub fn mark_preamble(old: &str, new: &str) -> String {
+/// Writes the new preamble with the lines that differ from the old one
+/// marked the way latexdiff marks them. A new line gets ` %DIF > ` at its
+/// end. An old line is kept as a comment that starts with `%DIF < `.
+pub fn mark_preamble(old: &str, new: &str, out: &mut Writer) {
     let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
     let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
     let old_keys: Vec<&str> = old_lines.iter().map(|l| l.trim_end()).collect();
     let new_keys: Vec<&str> = new_lines.iter().map(|l| l.trim_end()).collect();
+    // Where each new line starts in `new`.
+    let mut new_starts = Vec::with_capacity(new_lines.len());
+    let mut offset = 0;
+    for line in &new_lines {
+        new_starts.push(offset);
+        offset += line.len();
+    }
 
-    let mut text = String::with_capacity(new.len());
     // Preambles are short, but a time limit still keeps a pathological one
     // from stalling the whole comparison.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
@@ -288,26 +321,26 @@ pub fn mark_preamble(old: &str, new: &str) -> String {
         Some(deadline),
     );
     for op in ops {
-        for line in &old_lines[op.old_range()] {
-            if op.tag() != similar::DiffTag::Equal {
-                text.push_str("%DIF < ");
-                text.push_str(line.trim_end_matches(['\r', '\n']));
-                text.push('\n');
+        if op.tag() != similar::DiffTag::Equal {
+            for line in &old_lines[op.old_range()] {
+                out.raw("%DIF < ");
+                out.raw(line.trim_end_matches(['\r', '\n']));
+                out.raw("\n");
             }
         }
-        for line in &new_lines[op.new_range()] {
+        for i in op.new_range() {
+            let line = new_lines[i];
             if op.tag() == similar::DiffTag::Equal || line.trim().is_empty() {
-                text.push_str(line);
+                out.copy(line, new_starts[i]);
             } else {
-                text.push_str(line.trim_end_matches(['\r', '\n']));
-                text.push_str(" %DIF > \n");
+                out.copy(line.trim_end_matches(['\r', '\n']), new_starts[i]);
+                out.raw(" %DIF > \n");
             }
         }
     }
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
+    if !new.is_empty() && !new.ends_with('\n') {
+        out.raw("\n");
     }
-    text
 }
 
 #[cfg(test)]
@@ -320,7 +353,7 @@ mod tests {
         writer.raw("text");
         writer.comment_out("\\foo{a\nb}");
         assert_eq!(
-            writer.finish(),
+            writer.finish().0,
             "text%DIFDELCMD < \\foo{a\n%%%\n%DIFDELCMD < b}%%%\n"
         );
     }
@@ -330,7 +363,7 @@ mod tests {
         let mut writer = Writer::default();
         writer.raw("a % note");
         writer.begin_added(Context::default());
-        assert_eq!(writer.finish(), "a % note\n\\DIFaddbegin ");
+        assert_eq!(writer.finish().0, "a % note\n\\DIFaddbegin ");
     }
 
     #[test]
@@ -341,10 +374,13 @@ mod tests {
 
     #[test]
     fn marks_changed_preamble_lines() {
-        let marked = mark_preamble(
+        let mut writer = Writer::default();
+        mark_preamble(
             "\\usepackage{a}\n\\usepackage{b}\n",
             "\\usepackage{a}\n\\usepackage{c}\n",
+            &mut writer,
         );
+        let (marked, _) = writer.finish();
         assert_eq!(
             marked,
             "\\usepackage{a}\n%DIF < \\usepackage{b}\n\\usepackage{c} %DIF > \n"

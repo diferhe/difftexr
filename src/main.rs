@@ -2,15 +2,19 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, ValueEnum};
 use difftex::project::{self, Disk, Files, Flattened, GitRevision};
+use difftex::synctex::{self, LineMap};
+use flate2::Compression;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
 use notify_debouncer_full::new_debouncer;
 use notify_debouncer_full::notify::RecursiveMode;
 
@@ -22,8 +26,14 @@ use notify_debouncer_full::notify::RecursiveMode;
 /// uses latexdiff's markup, so latexdiff's styles and latexrevise work with
 /// it. It is tested with pdflatex.
 #[derive(Debug, Parser)]
-#[command(version)]
+#[command(
+    version,
+    args_conflicts_with_subcommands = true,
+    subcommand_negates_reqs = true
+)]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Tool>,
     /// The old and the new file, or with --git, only the main file.
     #[arg(required = true, num_args = 1..=2, value_name = "FILES")]
     files: Vec<PathBuf>,
@@ -53,6 +63,23 @@ struct Cli {
     /// out deleted ones.
     #[arg(long)]
     no_citation_markup: bool,
+}
+
+#[derive(Debug, clap::Subcommand)]
+enum Tool {
+    /// Make the SyncTeX file of a compiled result point at the files you
+    /// edit, so that a PDF viewer jumps between them and the marked-up PDF.
+    ///
+    /// Run it after each compilation of the output of `difftex -o`.
+    Synctex {
+        /// The SyncTeX file, such as diff.synctex.gz.
+        file: PathBuf,
+        /// The line map that `difftex -o` wrote next to its output. By
+        /// default it is next to the SyncTeX file, with the same name and the
+        /// extension .difftex-map.
+        #[arg(long)]
+        map: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -150,6 +177,9 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: &Cli) -> Result<()> {
+    if let Some(Tool::Synctex { file, map }) = &cli.command {
+        return rewrite_synctex(file, map.as_deref());
+    }
     let (old, new) = match (&cli.git, cli.files.as_slice()) {
         (None, [old, new]) => (Version::on_disk(old), Version::on_disk(new)),
         (Some(revision), [main]) => {
@@ -172,7 +202,7 @@ fn run(cli: &Cli) -> Result<()> {
     }
     let comparison = compare(cli, &old, &new)?;
     match &cli.output {
-        Some(path) => write_atomically(path, &comparison.text),
+        Some(path) => write_result(path, &comparison),
         None => io::stdout()
             .lock()
             .write_all(comparison.text.as_bytes())
@@ -185,6 +215,9 @@ struct Comparison {
     text: String,
     /// The files on the disk that the comparison read.
     sources: Vec<PathBuf>,
+    /// Where each line of `text` comes from, if the new version is on the
+    /// disk and there is an output file.
+    line_map: Option<LineMap>,
 }
 
 fn compare(cli: &Cli, old: &Version, new: &Version) -> Result<Comparison> {
@@ -204,15 +237,85 @@ fn compare(cli: &Cli, old: &Version, new: &Version) -> Result<Comparison> {
     }
     let mut sources = old.disk_paths(&old_document.files);
     sources.extend(new.disk_paths(&new_document.files));
+    let new_files = new.disk_paths(&new_document.files);
+    let line_map = match (&cli.output, new_files.is_empty()) {
+        (Some(output), false) => Some(LineMap::new(
+            &result,
+            &new_document,
+            absolute(output),
+            new_files.iter().map(|f| absolute(f)).collect(),
+        )),
+        _ => None,
+    };
     Ok(Comparison {
         text: result.text,
         sources,
+        line_map,
     })
+}
+
+/// Writes the result and, next to it, the line map for `difftex synctex`.
+fn write_result(output: &Path, comparison: &Comparison) -> Result<()> {
+    write_atomically(output, comparison.text.as_bytes())?;
+    if let Some(map) = &comparison.line_map {
+        write_atomically(&map_path(output), map.to_text().as_bytes())?;
+    }
+    Ok(())
+}
+
+/// Returns where the line map for `file` goes: the same directory and name
+/// without extensions, with `.difftex-map`. So `diff.tex` and
+/// `diff.synctex.gz` share `diff.difftex-map`.
+fn map_path(file: &Path) -> PathBuf {
+    let name = file
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    let stem = name.split('.').next().unwrap_or(&name);
+    file.with_file_name(format!("{stem}.difftex-map"))
+}
+
+fn absolute(path: &Path) -> PathBuf {
+    fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_owned())
+}
+
+/// Rewrites a SyncTeX file, compressed or not, so that it points at the
+/// files of the new version.
+fn rewrite_synctex(file: &Path, map: Option<&Path>) -> Result<()> {
+    let map_file = map.map_or_else(|| map_path(file), Path::to_owned);
+    let map_text = fs::read_to_string(&map_file)
+        .with_context(|| format!("cannot read the line map {}", map_file.display()))?;
+    let map = LineMap::parse(&map_text).map_err(|e| anyhow!("{}: {e}", map_file.display()))?;
+
+    let bytes = fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
+    let compressed = bytes.starts_with(&[0x1f, 0x8b]);
+    let text = if compressed {
+        let mut text = String::new();
+        GzDecoder::new(bytes.as_slice())
+            .read_to_string(&mut text)
+            .with_context(|| format!("cannot decompress {}", file.display()))?;
+        text
+    } else {
+        String::from_utf8(bytes).with_context(|| format!("{} is not text", file.display()))?
+    };
+
+    let rewritten = synctex::rewrite(&text, &map, &directory_of(file))
+        .map_err(|e| anyhow!("{}: {e}", file.display()))?;
+    let bytes = if compressed {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(rewritten.as_bytes())?;
+        encoder.finish()?
+    } else {
+        rewritten.into_bytes()
+    };
+    write_atomically(file, &bytes)
 }
 
 /// Writes `text` to a temporary file next to `path` and then renames it, so
 /// that a program reading `path` never sees a half-written file.
-fn write_atomically(path: &Path, text: &str) -> Result<()> {
+fn write_atomically(path: &Path, text: &[u8]) -> Result<()> {
     let name = path
         .file_name()
         .context("the output path has no file name")?;
@@ -253,7 +356,7 @@ fn watch(cli: &Cli, old: &Version, new: &Version, output: &Path) -> Result<()> {
                     .map(|p| canonical(p))
                     .collect();
                 if last_written.as_deref() != Some(comparison.text.as_str()) {
-                    write_atomically(output, &comparison.text)?;
+                    write_result(output, &comparison)?;
                     eprintln!(
                         "difftex: wrote {} in {} ms",
                         output.display(),

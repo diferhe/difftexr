@@ -241,6 +241,82 @@ pub struct Flattened {
     /// Problems that did not stop the flattening, such as a missing file.
     /// The command that names such a file is left as it is.
     pub warnings: Vec<String>,
+    /// The pieces of `text` that were copied from the files, in order.
+    origins: Vec<Origin>,
+    /// The start of each line of each file in `files`.
+    line_starts: Vec<Vec<usize>>,
+}
+
+/// A piece of the flattened text that is a copy of part of one file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Origin {
+    /// Where the piece starts in the flattened text.
+    output: usize,
+    /// The index of the file in [`Flattened::files`].
+    file: usize,
+    /// Where the piece starts in that file.
+    source: usize,
+    len: usize,
+}
+
+impl Flattened {
+    /// Returns the file (as an index into [`Flattened::files`]) and the line
+    /// number, counted from 1, that the byte at `offset` of the text comes
+    /// from. Text that difftex added, such as the `\clearpage` of an
+    /// `\include`, maps to the end of the copied text before it.
+    pub fn locate(&self, offset: usize) -> (usize, usize) {
+        let index = self.origins.partition_point(|o| o.output <= offset);
+        let Some(origin) = index.checked_sub(1).map(|i| self.origins[i]) else {
+            return (0, 1);
+        };
+        let source = origin.source + (offset - origin.output).min(origin.len);
+        let starts = &self.line_starts[origin.file];
+        (origin.file, starts.partition_point(|&s| s <= source).max(1))
+    }
+}
+
+/// Flattened text together with where its pieces came from.
+#[derive(Debug, Default)]
+struct Piece {
+    text: String,
+    origins: Vec<Origin>,
+}
+
+impl Piece {
+    /// Appends `text`, which starts at byte `source` of file `file`.
+    fn copy(&mut self, text: &str, file: usize, source: usize) {
+        if !text.is_empty() {
+            self.origins.push(Origin {
+                output: self.text.len(),
+                file,
+                source,
+                len: text.len(),
+            });
+        }
+        self.text.push_str(text);
+    }
+
+    /// Appends text that is in none of the files.
+    fn raw(&mut self, text: &str) {
+        self.text.push_str(text);
+    }
+
+    fn append(&mut self, other: Piece) {
+        let shift = self.text.len();
+        self.origins
+            .extend(other.origins.into_iter().map(|o| Origin {
+                output: o.output + shift,
+                ..o
+            }));
+        self.text.push_str(&other.text);
+    }
+}
+
+/// Returns the start of each line of `text`.
+fn line_starts(text: &str) -> Vec<usize> {
+    std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect()
 }
 
 /// Reads the main file and, if `inline` is set, replaces `\input`,
@@ -251,16 +327,21 @@ pub fn read(files: &dyn Files, main: &Path, inline: bool) -> io::Result<Flattene
         files,
         result: Flattened {
             files: vec![main.to_owned()],
+            line_starts: vec![line_starts(&text)],
             ..Flattened::default()
         },
         stack: vec![tidy(main)],
         include_only: None,
     };
-    flattener.result.text = if inline {
-        flattener.expand(&text, Path::new(""))
+    let piece = if inline {
+        flattener.expand(&text, Path::new(""), 0)
     } else {
-        text
+        let mut piece = Piece::default();
+        piece.copy(&text, 0, 0);
+        piece
     };
+    flattener.result.text = piece.text;
+    flattener.result.origins = piece.origins;
     Ok(flattener.result)
 }
 
@@ -300,37 +381,44 @@ enum Inclusion {
 impl Flattener<'_> {
     /// Returns `text` with its inclusions replaced by the included files.
     /// `base` is the directory that names in `text` are relative to.
-    fn expand(&mut self, text: &str, base: &Path) -> String {
-        let mut out = String::with_capacity(text.len());
+    /// `file` is the index of the file that holds `text`.
+    fn expand(&mut self, text: &str, base: &Path, file: usize) -> Piece {
+        self.expand_at(text, base, file, 0)
+    }
+
+    /// Like [`Flattener::expand`] for part of a file: `text` starts at byte
+    /// `offset` of file `file`.
+    fn expand_at(&mut self, text: &str, base: &Path, file: usize, offset: usize) -> Piece {
+        let mut out = Piece::default();
         let mut cursor = 0;
         for (span, found) in find(text) {
-            out.push_str(&text[cursor..span.start]);
+            out.copy(&text[cursor..span.start], file, offset + cursor);
             cursor = span.end;
             match found {
                 Found::IncludeOnly(names) => {
                     let names = names.iter().map(|n| without_tex(n).to_owned()).collect();
                     self.include_only = Some(names);
-                    out.push_str(&text[span]);
+                    out.copy(&text[span.clone()], file, offset + span.start);
                 }
                 Found::EndInput if self.stack.len() > 1 => {
                     // TeX still reads the rest of the line, then stops
                     // reading the file.
                     let line_end = text[cursor..].find('\n').map_or(text.len(), |i| cursor + i);
-                    out.push_str(&text[cursor..line_end]);
+                    out.copy(&text[cursor..line_end], file, offset + cursor);
                     return out;
                 }
-                Found::EndInput => out.push_str(&text[span]),
+                Found::EndInput => out.copy(&text[span.clone()], file, offset + span.start),
                 Found::Inclusion { kind, name } => {
                     let rest_of_line = text[span.end..].split('\n').next().unwrap_or("");
                     let line_ends = rest_of_line.trim().is_empty();
                     match self.included(kind, &name, base, line_ends) {
-                        Some(contents) => out.push_str(&contents),
-                        None => out.push_str(&text[span]),
+                        Some(contents) => out.append(contents),
+                        None => out.copy(&text[span.clone()], file, offset + span.start),
                     }
                 }
             }
         }
-        out.push_str(&text[cursor..]);
+        out.copy(&text[cursor..], file, offset + cursor);
         out
     }
 
@@ -343,7 +431,7 @@ impl Flattener<'_> {
         name: &str,
         base: &Path,
         line_ends: bool,
-    ) -> Option<String> {
+    ) -> Option<Piece> {
         if kind == Inclusion::Import {
             self.warn(format!(
                 "\\import and similar commands are not inlined ({name})"
@@ -358,7 +446,9 @@ impl Flattener<'_> {
         {
             // LaTeX starts a new page for a file that \includeonly leaves
             // out. The braces end the command name before a following letter.
-            return Some("\\clearpage{}".to_owned());
+            let mut piece = Piece::default();
+            piece.raw("\\clearpage{}");
+            return Some(piece);
         }
         if self.stack.len() >= MAX_DEPTH {
             self.warn(format!("{name} is nested too deeply; it is not inlined"));
@@ -373,24 +463,42 @@ impl Flattener<'_> {
             ));
             return None;
         }
-        if !self.result.files.contains(&path) {
-            self.result.files.push(path.clone());
-        }
+        let file = match self.result.files.iter().position(|f| *f == path) {
+            Some(index) => index,
+            None => {
+                self.result.files.push(path.clone());
+                self.result.line_starts.push(line_starts(&text));
+                self.result.files.len() - 1
+            }
+        };
         // With the subfiles package, names inside a subfile are relative to
         // the subfile's directory.
-        let (text, base) = match kind {
+        let (body, base) = match kind {
             Inclusion::Subfile => (
                 document_body(&text),
                 path.parent().map_or_else(PathBuf::new, Path::to_owned),
             ),
             _ => (text.as_str(), base.to_owned()),
         };
+        let body_offset = body.as_ptr() as usize - text.as_ptr() as usize;
         self.stack.push(path);
-        let contents = self.expand(text, &base);
+        let mut contents = self.expand_at(body, &base, file, body_offset);
         self.stack.pop();
-        let contents = end_of_file(&contents, line_ends);
+        contents.text = end_of_file(&contents.text, line_ends);
+        // The end of the text may have lost a line break.
+        let end = contents.text.len();
+        contents.origins.retain(|o| o.output < end);
+        for origin in &mut contents.origins {
+            origin.len = origin.len.min(end - origin.output);
+        }
         Some(match kind {
-            Inclusion::Include => format!("\\clearpage\n{contents}\\clearpage{{}}"),
+            Inclusion::Include => {
+                let mut piece = Piece::default();
+                piece.raw("\\clearpage\n");
+                piece.append(contents);
+                piece.raw("\\clearpage{}");
+                piece
+            }
             _ => contents,
         })
     }
@@ -625,6 +733,21 @@ mod tests {
 
     fn text(files: &[(&str, &str)]) -> String {
         flatten(files).text
+    }
+
+    #[test]
+    fn locates_lines_in_the_original_files() {
+        let result = flatten(&[
+            ("main.tex", "a\nb \\input{ch/x}\nc\n"),
+            ("ch/x.tex", "x1\nx2\n"),
+        ]);
+        let line_of = |needle: &str| {
+            let (file, line) = result.locate(result.text.find(needle).unwrap());
+            (result.files[file].to_str().unwrap().to_owned(), line)
+        };
+        assert_eq!(line_of("a"), ("main.tex".to_owned(), 1));
+        assert_eq!(line_of("x2"), ("ch/x.tex".to_owned(), 2));
+        assert_eq!(line_of("c"), ("main.tex".to_owned(), 3));
     }
 
     #[test]
