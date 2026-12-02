@@ -253,8 +253,18 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             old: old_root,
             args,
         }) => {
-            let root =
-                proxy::root_argument(args).context("texpresso's arguments name no document")?;
+            // Without a document, as in `texpresso -capabilities`, which the
+            // VS Code extension runs to learn what texpresso supports, there is
+            // nothing to compare, and texpresso runs unchanged.
+            let Some(root) = proxy::root_argument(args) else {
+                let status = std::process::Command::new(texpresso)
+                    .args(args)
+                    .status()
+                    .with_context(|| format!("cannot start {texpresso}"))?;
+                return Ok(ExitCode::from(
+                    u8::try_from(status.code().unwrap_or(1)).unwrap_or(1),
+                ));
+            };
             // Like texpresso, resolve symbolic links in the whole root path, so
             // that the old version comes from the file that texpresso compiles.
             let root = fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));

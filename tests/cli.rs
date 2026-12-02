@@ -489,3 +489,28 @@ fn texpresso_proxy_can_compare_the_root_with_a_file() {
     assert!(sent.contains("\\\\DIFdel{Old }"), "{sent}");
     assert!(sent.contains("\\\\DIFadd{New }"), "{sent}");
 }
+
+#[test]
+fn texpresso_proxy_runs_texpresso_unchanged_without_a_document() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new();
+    dir.write(
+        "echo-texpresso",
+        "#!/bin/sh\necho \"capabilities for $*\"\nexit 3\n",
+    );
+    let fake = dir.0.join("echo-texpresso");
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = difftexr(
+        &dir.0,
+        &[
+            "texpresso",
+            "--texpresso",
+            fake.to_str().unwrap(),
+            "--",
+            "-capabilities",
+        ],
+    );
+    assert_eq!(output.stdout, b"capabilities for -capabilities\n");
+    assert_eq!(output.status.code(), Some(3));
+}
