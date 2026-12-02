@@ -39,6 +39,7 @@
           packages = [
             pkgs.cargo-insta
             pkgs.clippy
+            pkgs.nixfmt
             pkgs.rust-analyzer
             pkgs.rustfmt
             pkgs.tectonic

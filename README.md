@@ -17,8 +17,21 @@ difftex old.tex new.tex -o diff.tex
 pdflatex diff.tex          # or: tectonic diff.tex
 ```
 
+To compare against a git revision, give the main file and the revision.
+The new version is the file as it is now, or the revision given with `--to`:
+
+```sh
+difftex --git HEAD~3 --flatten main.tex -o diff.tex
+difftex --git v1.0 --to v2.0 --flatten main.tex -o diff.tex
+```
+
 Options:
 
+- `--flatten`: inline the files included with `\input`, `\include` and
+  `\subfile`, for both versions, before comparing. Paths are relative to the
+  directory of the main file, as in LaTeX, and `\includeonly` is respected.
+  With `--git`, every included file is read from the revision too.
+- `--git REVISION`, `--to REVISION`: see above.
 - `-o, --output FILE`: write to `FILE` instead of standard output.
 - `--style underline|cfont`: how changes look. `underline` (the default, as in
   latexdiff) shows added text in blue with a wavy underline and deleted text

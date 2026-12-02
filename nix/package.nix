@@ -1,4 +1,8 @@
-{ lib, rustPlatform }:
+{
+  git,
+  lib,
+  rustPlatform,
+}:
 
 let
   manifest = (lib.importTOML ../Cargo.toml).package;
@@ -18,6 +22,9 @@ rustPlatform.buildRustPackage {
   };
 
   cargoLock.lockFile = ../Cargo.lock;
+
+  # The command-line tests build small git repositories.
+  nativeCheckInputs = [ git ];
 
   meta = {
     inherit (manifest) description;

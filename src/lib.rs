@@ -14,6 +14,7 @@ mod diff;
 pub mod lex;
 mod markup;
 pub mod parse;
+pub mod project;
 
 pub use markup::Style;
 
