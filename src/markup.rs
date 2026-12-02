@@ -239,8 +239,23 @@ pub fn preamble_extension(style: Style) -> String {
     ] {
         text.push_str(&format!("\\providecommand\\{name}{{}}\n"));
     }
-    text.push_str("\\ProvideDocumentCommand\\DIFaddFL{+m}{\\DIFadd{#1}}\n");
-    text.push_str("\\ProvideDocumentCommand\\DIFdelFL{+m}{\\DIFdel{#1}}\n");
+    // In floats and around citations, changes are shown by colour only:
+    // `ulem` cannot process floats' contents or citation commands.
+    text.push_str("\\ProvideDocumentCommand\\DIFaddFL{+m}{{\\color{blue}#1}}\n");
+    text.push_str("\\ProvideDocumentCommand\\DIFdelFL{+m}{{\\color{red}#1}}\n");
+    // With hyperref, section titles also go into the PDF bookmarks, which
+    // can only hold plain text. There the markup shows the new text only.
+    text.push_str(concat!(
+        "\\makeatletter\n",
+        "\\AtBeginDocument{\\@ifpackageloaded{hyperref}{\\pdfstringdefDisableCommands{%\n",
+        "  \\let\\DIFadd\\@firstofone\\let\\DIFaddFL\\@firstofone\n",
+        "  \\let\\DIFdel\\@gobble\\let\\DIFdelFL\\@gobble\n",
+        "  \\let\\DIFaddbegin\\@empty\\let\\DIFaddend\\@empty\n",
+        "  \\let\\DIFdelbegin\\@empty\\let\\DIFdelend\\@empty\n",
+        "  \\let\\DIFaddbeginFL\\@empty\\let\\DIFaddendFL\\@empty\n",
+        "  \\let\\DIFdelbeginFL\\@empty\\let\\DIFdelendFL\\@empty}}{}}\n",
+        "\\makeatother\n",
+    ));
     text.push_str(EXTENSION_END);
     text
 }

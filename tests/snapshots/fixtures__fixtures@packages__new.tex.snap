@@ -25,8 +25,17 @@ input_file: tests/fixtures/packages/new.tex
 \providecommand\DIFaddendFL{}
 \providecommand\DIFdelbeginFL{}
 \providecommand\DIFdelendFL{}
-\ProvideDocumentCommand\DIFaddFL{+m}{\DIFadd{#1}}
-\ProvideDocumentCommand\DIFdelFL{+m}{\DIFdel{#1}}
+\ProvideDocumentCommand\DIFaddFL{+m}{{\color{blue}#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\color{red}#1}}
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
+  \let\DIFdel\@gobble\let\DIFdelFL\@gobble
+  \let\DIFaddbegin\@empty\let\DIFaddend\@empty
+  \let\DIFdelbegin\@empty\let\DIFdelend\@empty
+  \let\DIFaddbeginFL\@empty\let\DIFaddendFL\@empty
+  \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
+\makeatother
 %DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
 \begin{document}
 Text \DIFdelbegin %DIFDELCMD < $\gone$ %%%

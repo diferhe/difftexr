@@ -23,6 +23,11 @@ Options:
 - `--style underline|cfont`: how changes look. `underline` (the default, as in
   latexdiff) shows added text in blue with a wavy underline and deleted text
   in red, struck out. `cfont` uses only colour and font changes.
+- `--no-citation-markup`: leave citations out of the markup. By default a
+  changed citation such as `\cite{a}` → `\cite{b}` is marked as a whole.
+  In the `underline` style, citations, cross references from `cleveref` and
+  the contents of floats are marked by colour only, because the `ulem`
+  package that draws the lines cannot handle them.
 
 If `new.tex` has no `\begin{document}`, difftex treats it as a fragment and
 prints a warning. The document that includes the output must then define

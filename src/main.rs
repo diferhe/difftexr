@@ -25,6 +25,10 @@ struct Cli {
     /// How changes look in the typeset document.
     #[arg(long, value_enum, default_value_t = StyleArg::Underline)]
     style: StyleArg,
+    /// Do not mark changed citations; leave added ones unmarked and comment
+    /// out deleted ones.
+    #[arg(long)]
+    no_citation_markup: bool,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -60,6 +64,7 @@ fn run(cli: Cli) -> Result<()> {
     let new = read(&cli.new)?;
     let options = difftex::Options {
         style: cli.style.into(),
+        citation_markup: !cli.no_citation_markup,
     };
     let result = difftex::diff(&old, &new, &options);
 

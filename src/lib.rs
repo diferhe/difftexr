@@ -21,9 +21,22 @@ use markup::Context;
 use parse::{Env, Node, NodeKind};
 
 /// Settings for [`diff`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Options {
     pub style: Style,
+    /// Mark changed citations and similar commands as a whole. If false,
+    /// they stay outside markup: an added citation is not highlighted and a
+    /// deleted one is commented out.
+    pub citation_markup: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            style: Style::default(),
+            citation_markup: true,
+        }
+    }
 }
 
 /// The result of [`diff`].
@@ -48,6 +61,8 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
     let old_nodes = parse::parse(old);
     let new_nodes = parse::parse(new);
     let mut differ = diff::Differ::new(old, new);
+    differ.citation_markup = options.citation_markup;
+    differ.underline_style = options.style == Style::Underline;
     let cx = Context::default();
 
     let Some((new_start, new_env)) = find_document(&new_nodes) else {

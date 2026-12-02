@@ -17,6 +17,10 @@ use crate::lex::{self, TokenKind};
 pub enum Safety {
     /// The command typesets text and works inside a markup argument.
     Safe,
+    /// The command typesets text, but the `ulem` package, which draws the
+    /// underlines and strike-outs, cannot process it. It works inside markup
+    /// that only changes the colour. Citations are like this.
+    ColourOnly,
     /// The command must stay outside markup. When it is added it is kept as
     /// is; when it is deleted it is commented out.
     Unsafe,
@@ -50,7 +54,8 @@ const SECTION: Spec = spec("om", &[1], Safety::Unsafe);
 const UNSAFE_PLAIN: Spec = spec("", &[], Safety::Unsafe);
 const UNSAFE_ONE: Spec = spec("m", &[], Safety::Unsafe);
 const UNSAFE_OPTIONAL: Spec = spec("o", &[], Safety::Unsafe);
-const CITE: Spec = spec("oom", &[], Safety::Unsafe);
+const CITE: Spec = spec("oom", &[], Safety::ColourOnly);
+const COLOUR_ONLY_ONE: Spec = spec("m", &[], Safety::ColourOnly);
 
 /// Looks up the specification of `\name`. Returns `None` for commands that
 /// difftex does not know.
@@ -73,7 +78,15 @@ pub fn command(name: &str) -> Option<Spec> {
         | "enquote" => SAFE_TEXT,
 
         // Cross references.
-        "ref" | "eqref" | "pageref" | "autoref" | "cref" | "Cref" | "vref" | "nameref" => SAFE_REF,
+        "ref" | "eqref" | "pageref" | "autoref" | "vref" | "nameref" => SAFE_REF,
+        "cref" | "Cref" | "cpageref" | "Cpageref" | "labelcref" | "namecref" | "nameCref" => {
+            COLOUR_ONLY_ONE
+        }
+        "crefrange" | "Crefrange" => spec("mm", &[], Safety::ColourOnly),
+
+        // Quantities and units from siunitx.
+        "SI" | "qty" => spec("omm", &[], Safety::ColourOnly),
+        "si" | "unit" | "num" | "ang" => spec("om", &[], Safety::ColourOnly),
 
         // Sectioning commands: `[short title]{title}`.
         "part" | "chapter" | "section" | "subsection" | "subsubsection" | "paragraph"
@@ -90,11 +103,16 @@ pub fn command(name: &str) -> Option<Spec> {
         "item" => spec("o", &[0], Safety::Unsafe),
         "bibitem" => spec("om", &[], Safety::Unsafe),
 
-        // Citations stay outside markup for now. Wrapping them safely
-        // depends on the citation package.
+        // Citations. A whole call is marked as one unit: changing the keys
+        // inside one call would change how the citation package sorts and
+        // compresses them.
         "cite" | "citep" | "citet" | "citealp" | "citealt" | "citeauthor" | "citeyear"
-        | "parencite" | "textcite" | "autocite" | "footcite" | "fullcite" | "nocite" | "Citet"
-        | "Citep" | "Parencite" | "Textcite" | "Autocite" => CITE,
+        | "parencite" | "textcite" | "autocite" | "fullcite" | "Citet" | "Citep" | "Parencite"
+        | "Textcite" | "Autocite" => CITE,
+        // These add a bibliography entry or a footnote, which must not
+        // happen inside a box or for deleted text.
+        "nocite" => UNSAFE_ONE,
+        "footcite" => spec("oom", &[], Safety::Unsafe),
 
         "label" | "input" | "include" | "vspace" | "hspace" | "cline" | "bibliography"
         | "bibliographystyle" | "index" | "glossary" | "addbibresource" | "pagestyle"

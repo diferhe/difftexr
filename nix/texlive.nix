@@ -4,10 +4,13 @@
 
 texliveSmall.withPackages (
   ps: with ps; [
+    biblatex
     booktabs
+    cleveref
     enumitem
     latexdiff
     listings
+    natbib
     ulem
     xcolor
   ]

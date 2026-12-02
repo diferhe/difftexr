@@ -55,6 +55,12 @@ pub struct Differ<'a> {
     /// Deleted text that uses them is commented out instead of shown,
     /// because the output has the new preamble.
     pub removed_macros: HashSet<String>,
+    /// Commands such as citations may go inside markup
+    /// (see [`Safety::ColourOnly`]).
+    pub citation_markup: bool,
+    /// The markup style underlines with `ulem`, so colour-only commands need
+    /// their own markup.
+    pub underline_style: bool,
     /// The old preamble loads amsmath and the new one does not. Deleted
     /// equations that need amsmath are then commented out.
     pub amsmath_removed: bool,
@@ -294,25 +300,19 @@ fn shape(atom: &Atom) -> Option<String> {
     }
 }
 
-/// Returns true if the node can go inside `\DIFadd{...}` or `\DIFdel{...}`.
-fn wrappable(node: &Node) -> bool {
-    match &node.kind {
-        NodeKind::Word
-        | NodeKind::Other
-        | NodeKind::Space
-        | NodeKind::Symbol
-        | NodeKind::InlineMath => true,
-        NodeKind::Command(command) => {
-            commands::command(&command.name).is_some_and(|spec| spec.safety == Safety::Safe)
-                && command.args.iter().all(|arg| {
-                    arg.kind != ArgKind::Verbatim
-                        && arg.inner.end < arg.span.end
-                        && arg.body.iter().all(wrappable)
-                })
-        }
-        NodeKind::Group(group) => group.close.is_some() && group.body.iter().all(wrappable),
-        _ => false,
-    }
+/// Returns true for a command that only works inside markup that changes
+/// nothing but the colour (see [`Safety::ColourOnly`]).
+fn is_colour_only(node: &Node) -> bool {
+    node.as_command()
+        .and_then(|c| commands::command(&c.name))
+        .is_some_and(|spec| spec.safety == Safety::ColourOnly)
+}
+
+/// Which version of the document a piece of source comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Old,
+    New,
 }
 
 // --- Sequence alignment helpers ----------------------------------------------
@@ -513,12 +513,111 @@ impl<'a> Differ<'a> {
             out: Writer::default(),
             deadline: Instant::now() + DOCUMENT_TIME_LIMIT,
             removed_macros: HashSet::new(),
+            citation_markup: true,
+            underline_style: true,
             amsmath_removed: false,
         }
     }
 
     fn raw_new(&mut self, range: Range<usize>) {
         self.out.raw(&self.new[range]);
+    }
+
+    fn source(&self, side: Side) -> &'a str {
+        match side {
+            Side::Old => self.old,
+            Side::New => self.new,
+        }
+    }
+
+    /// Returns true if the node can go inside `\DIFadd{...}` or
+    /// `\DIFdel{...}`.
+    fn wrappable(&self, node: &Node) -> bool {
+        self.wrappable_at(node, true)
+    }
+
+    /// Like [`Differ::wrappable`]. `top` is false for nodes inside an
+    /// argument or group, where a colour-only command cannot get its own
+    /// markup.
+    fn wrappable_at(&self, node: &Node, top: bool) -> bool {
+        match &node.kind {
+            NodeKind::Word
+            | NodeKind::Other
+            | NodeKind::Space
+            | NodeKind::Symbol
+            | NodeKind::InlineMath => true,
+            NodeKind::Command(command) => {
+                let allowed =
+                    commands::command(&command.name).is_some_and(|spec| match spec.safety {
+                        Safety::Safe => true,
+                        Safety::ColourOnly => {
+                            self.citation_markup && (top || !self.underline_style)
+                        }
+                        Safety::Unsafe => false,
+                    });
+                allowed
+                    && command.args.iter().all(|arg| {
+                        arg.kind != ArgKind::Verbatim
+                            && arg.inner.end < arg.span.end
+                            && arg.body.iter().all(|n| self.wrappable_at(n, false))
+                    })
+            }
+            NodeKind::Group(group) => {
+                group.close.is_some() && group.body.iter().all(|n| self.wrappable_at(n, false))
+            }
+            _ => false,
+        }
+    }
+
+    /// Writes a run of wrappable atoms inside `\DIFadd` (new side) or
+    /// `\DIFdel` (old side).
+    ///
+    /// The underline style draws its lines with `ulem`, which cannot process
+    /// commands such as citations. Those commands get `\DIFaddFL` or
+    /// `\DIFdelFL` instead, which that style defines with colour only.
+    /// `latexrevise` knows these commands, so the result can still be
+    /// accepted or declined.
+    fn wrapped_run(&mut self, atoms: &[Atom], side: Side, cx: Context) {
+        let src = self.source(side);
+        let (Some(first), Some(last)) = (atoms.first(), atoms.last()) else {
+            return;
+        };
+        let (start, end) = (first.span().start, last.span().end);
+        if src[start..end].trim().is_empty() {
+            // Added whitespace is kept; deleted whitespace is dropped.
+            if side == Side::New {
+                self.out.raw(&src[start..end]);
+            }
+            return;
+        }
+        let colour_only =
+            |atom: &Atom| self.underline_style && !cx.float && is_colour_only(atom.node);
+        let mut i = 0;
+        while i < atoms.len() {
+            let only = colour_only(&atoms[i]);
+            let len = atoms[i..]
+                .iter()
+                .take_while(|a| colour_only(a) == only)
+                .count();
+            let part = &atoms[i..i + len];
+            let text = &src[part[0].span().start..part[len - 1].span().end];
+            if text.trim().is_empty() {
+                if side == Side::New {
+                    self.out.raw(text);
+                }
+            } else {
+                let cx = Context {
+                    float: cx.float || only,
+                };
+                match side {
+                    Side::Old => self.out.open_deleted(cx),
+                    Side::New => self.out.open_added(cx),
+                }
+                self.out.raw(text);
+                self.out.close();
+            }
+            i += len;
+        }
     }
 
     /// Returns true if deleted source can be typeset inside `\DIFdel`. This
@@ -1103,32 +1202,16 @@ impl<'a> Differ<'a> {
     /// Writes new atoms with `\DIFadd` around each run of text, but without
     /// the begin and end markers.
     fn added_body(&mut self, atoms: &[Atom], cx: Context) {
-        let mut run: Option<Range<usize>> = None;
-        for atom in atoms {
-            if wrappable(atom.node) {
-                let span = atom.span();
-                run = Some(run.map_or(span.clone(), |r| r.start..span.end));
+        let mut run_start = 0;
+        for (i, atom) in atoms.iter().enumerate() {
+            if self.wrappable(atom.node) {
                 continue;
             }
-            if let Some(run) = run.take() {
-                self.added_run(run, cx);
-            }
+            self.wrapped_run(&atoms[run_start..i], Side::New, cx);
             self.added_structure(atom, cx);
+            run_start = i + 1;
         }
-        if let Some(run) = run {
-            self.added_run(run, cx);
-        }
-    }
-
-    fn added_run(&mut self, run: Range<usize>, cx: Context) {
-        let text = &self.new[run];
-        if text.trim().is_empty() {
-            self.out.raw(text);
-        } else {
-            self.out.open_added(cx);
-            self.out.raw(text);
-            self.out.close();
-        }
+        self.wrapped_run(&atoms[run_start..], Side::New, cx);
     }
 
     /// Writes a new atom that cannot go inside `\DIFadd`. Text inside it,
@@ -1308,30 +1391,19 @@ impl<'a> Differ<'a> {
     }
 
     fn deleted_body(&mut self, atoms: &[Atom], cx: Context, visible: bool) {
-        let mut run: Option<Range<usize>> = None;
-        for atom in atoms {
-            if visible && wrappable(atom.node) && self.may_show_deleted(atom.node.text(self.old)) {
-                let span = atom.span();
-                run = Some(run.map_or(span.clone(), |r| r.start..span.end));
+        let mut run_start = 0;
+        for (i, atom) in atoms.iter().enumerate() {
+            let shown = visible
+                && self.wrappable(atom.node)
+                && self.may_show_deleted(atom.node.text(self.old));
+            if shown {
                 continue;
             }
-            if let Some(run) = run.take() {
-                self.deleted_run(run, cx);
-            }
+            self.wrapped_run(&atoms[run_start..i], Side::Old, cx);
             self.deleted_structure(atom, cx, visible);
+            run_start = i + 1;
         }
-        if let Some(run) = run {
-            self.deleted_run(run, cx);
-        }
-    }
-
-    fn deleted_run(&mut self, run: Range<usize>, cx: Context) {
-        let text = &self.old[run];
-        if !text.trim().is_empty() {
-            self.out.open_deleted(cx);
-            self.out.raw(text);
-            self.out.close();
-        }
+        self.wrapped_run(&atoms[run_start..], Side::Old, cx);
     }
 
     /// Comments out `opening` together with the whitespace at the start of
