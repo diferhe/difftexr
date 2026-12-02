@@ -126,3 +126,56 @@ fn reports_bad_arguments() {
     let message = String::from_utf8_lossy(&output.stderr);
     assert!(message.contains("--git"), "{message}");
 }
+
+/// Waits up to ten seconds for `check` to return true.
+fn wait_for(mut check: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if check() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
+}
+
+#[test]
+fn watch_updates_the_output_when_an_included_file_changes() {
+    let dir = TempDir::new();
+    dir.write("old/main.tex", MAIN);
+    dir.write("old/ch/intro.tex", "Old words.\n");
+    dir.write("new/main.tex", MAIN);
+    dir.write("new/ch/intro.tex", "New words.\n");
+    let output = dir.0.join("diff.tex");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_difftex"))
+        .current_dir(&dir.0)
+        .args([
+            "--watch",
+            "--flatten",
+            "old/main.tex",
+            "new/main.tex",
+            "-o",
+            "diff.tex",
+        ])
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let read = || fs::read_to_string(&output).unwrap_or_default();
+    let first = wait_for(|| read().contains("\\DIFadd{New }"));
+
+    dir.write("new/ch/intro.tex", "Newer words.\n");
+    let second = wait_for(|| read().contains("\\DIFadd{Newer }"));
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    assert!(first, "the first result was not written");
+    assert!(second, "the result was not updated: {}", read());
+}
+
+#[test]
+fn watch_needs_an_output_file() {
+    let dir = TempDir::new();
+    let output = difftex(&dir.0, &["--watch", "a.tex", "b.tex"]);
+    assert!(!output.status.success());
+}

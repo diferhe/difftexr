@@ -46,6 +46,36 @@ If `new.tex` has no `\begin{document}`, difftex treats it as a fragment and
 prints a warning. The document that includes the output must then define
 the `\DIF...` commands.
 
+## Live preview
+
+`--watch` keeps difftex running. Each time one of the files it read changes
+on the disk, it compares again and replaces the output file, but only if the
+result changed. The output is written to a temporary file first and then
+renamed, so a viewer never sees half a file. `--watch` needs `-o`.
+
+```sh
+difftex --watch --git HEAD --flatten main.tex -o diff.tex
+```
+
+To compile the result whenever it changes, run a file watcher next to it,
+for example [watchexec](https://github.com/watchexec/watchexec):
+
+```sh
+watchexec --watch diff.tex -- tectonic diff.tex
+```
+
+For [texpresso](https://github.com/let-def/texpresso), whose documentation
+does not say that it notices changes on the disk by itself, its editor
+protocol has a `(rescan)` command that reloads changed files. Sending it on
+each change should work, though this has not been tested yet:
+
+```sh
+watchexec --postpone --watch diff.tex -- echo '(rescan)' | texpresso diff.tex
+```
+
+A proxy that updates the diff while you type in an editor with texpresso is
+planned.
+
 ## How it works
 
 difftex parses both files into a tree of commands, groups and environments.
