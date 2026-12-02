@@ -65,7 +65,42 @@ added or unchanged text leads to its line; clicking deleted text leads to
 the place where it was removed. `difftex synctex` must run again after each
 compilation, because compiling replaces the SyncTeX file.
 
-## Live preview
+## Live preview with texpresso
+
+[texpresso](https://github.com/let-def/texpresso) renders a LaTeX
+document while you type in your editor. `difftex texpresso` sits between the
+editor and texpresso, so that texpresso renders the changes against a git
+revision instead:
+
+```sh
+difftex texpresso --git HEAD~1 -- main.tex    # in place of: texpresso main.tex
+```
+
+Everything after `--` goes to texpresso. difftex gives texpresso a marked-up
+version of each `.tex` file of the document: the text in the editor, or on
+the disk for files that the editor has not opened, compared with the same
+file in the git revision. It updates the marked-up version after each edit.
+Line numbers in SyncTeX messages are translated in both directions, so a
+click in the rendered page leads to the right line of the file you edit, and
+forward search from the editor finds the right place in the page.
+
+Editor plugins usually start texpresso themselves. For them, the Nix package
+also installs `difftex-texpresso`, which takes exactly texpresso's
+arguments. Set it as the plugin's texpresso program, and choose the revision
+and style with environment variables:
+
+| Variable            | Meaning                               | Default     |
+| ------------------- | ------------------------------------- | ----------- |
+| `DIFFTEX_GIT`       | the git revision to compare with      | `HEAD`      |
+| `DIFFTEX_STYLE`     | `underline` or `cfont`                | `underline` |
+| `DIFFTEX_TEXPRESSO` | the texpresso program to start        | `texpresso` |
+
+Messages in texpresso's log, such as the line of a TeX error, refer to the
+marked-up text, not to the file you edit.
+
+## Live preview with other viewers
+
+
 
 `--watch` keeps difftex running. Each time one of the files it read changes
 on the disk, it compares again and replaces the output file, but only if the

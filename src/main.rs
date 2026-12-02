@@ -1,6 +1,7 @@
 //! Command-line interface for difftex.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -11,6 +12,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, ValueEnum};
 use difftex::project::{self, Disk, Files, Flattened, GitRevision};
+use difftex::proxy;
 use difftex::synctex::{self, LineMap};
 use flate2::Compression;
 use flate2::read::MultiGzDecoder;
@@ -79,6 +81,32 @@ enum Tool {
         /// extension .difftex-map.
         #[arg(long)]
         map: Option<PathBuf>,
+    },
+    /// Run texpresso so that it shows the changes against a git revision
+    /// while you edit.
+    ///
+    /// Use it in place of texpresso: the editor talks to difftex, which
+    /// starts texpresso with the arguments after `--`. Started under the name
+    /// `difftex-texpresso`, difftex takes texpresso's arguments directly, so
+    /// that an editor can use it as its texpresso program.
+    Texpresso {
+        /// The git revision to compare with.
+        #[arg(
+            long,
+            value_name = "REVISION",
+            env = "DIFFTEX_GIT",
+            default_value = "HEAD"
+        )]
+        git: String,
+        /// How changes look in the rendered document.
+        #[arg(long, value_enum, env = "DIFFTEX_STYLE", default_value_t = StyleArg::Underline)]
+        style: StyleArg,
+        /// The texpresso program to run.
+        #[arg(long, env = "DIFFTEX_TEXPRESSO", default_value = "texpresso")]
+        texpresso: String,
+        /// texpresso's arguments, ending with the root document.
+        #[arg(last = true, required = true)]
+        args: Vec<String>,
     },
 }
 
@@ -167,8 +195,19 @@ fn file_name(path: &Path) -> PathBuf {
 }
 
 fn main() -> ExitCode {
-    match run(&Cli::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
+    let mut args: Vec<OsString> = std::env::args_os().collect();
+    // Under the name `difftex-texpresso`, all arguments are texpresso's.
+    let called_as_texpresso = args
+        .first()
+        .and_then(|program| Path::new(program).file_name())
+        .is_some_and(|name| name == "difftex-texpresso");
+    if called_as_texpresso {
+        let rest = args.split_off(1);
+        args.extend(["texpresso".into(), "--".into()]);
+        args.extend(rest);
+    }
+    match run(&Cli::parse_from(args)) {
+        Ok(code) => code,
         Err(error) => {
             eprintln!("difftex: {error:#}");
             ExitCode::FAILURE
@@ -176,9 +215,30 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: &Cli) -> Result<()> {
-    if let Some(Tool::Synctex { file, map }) = &cli.command {
-        return rewrite_synctex(file, map.as_deref());
+fn run(cli: &Cli) -> Result<ExitCode> {
+    match &cli.command {
+        Some(Tool::Synctex { file, map }) => {
+            rewrite_synctex(file, map.as_deref())?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some(Tool::Texpresso {
+            git,
+            style,
+            texpresso,
+            args,
+        }) => {
+            let root =
+                proxy::root_argument(args).context("texpresso's arguments name no document")?;
+            let old = GitRevision::open(&directory_of(Path::new(root)), git)
+                .with_context(|| format!("cannot open git revision {git}"))?;
+            let options = difftex::Options {
+                style: (*style).into(),
+                citation_markup: true,
+            };
+            let code = proxy::run(texpresso, args, Box::new(old), options)?;
+            return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
+        }
+        None => {}
     }
     let (old, new) = match (&cli.git, cli.files.as_slice()) {
         (None, [old, new]) => (Version::on_disk(old), Version::on_disk(new)),
@@ -198,16 +258,18 @@ fn run(cli: &Cli) -> Result<()> {
             .output
             .as_deref()
             .expect("clap requires --output with --watch");
-        return watch(cli, &old, &new, output);
+        watch(cli, &old, &new, output)?;
+        return Ok(ExitCode::SUCCESS);
     }
     let comparison = compare(cli, &old, &new)?;
     match &cli.output {
-        Some(path) => write_result(path, &comparison),
+        Some(path) => write_result(path, &comparison)?,
         None => io::stdout()
             .lock()
             .write_all(comparison.text.as_bytes())
-            .context("cannot write to standard output"),
+            .context("cannot write to standard output")?,
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// The result of comparing the two versions once.

@@ -15,6 +15,7 @@ pub mod lex;
 mod markup;
 pub mod parse;
 pub mod project;
+pub mod proxy;
 pub mod synctex;
 
 pub use markup::{Anchor, Style};

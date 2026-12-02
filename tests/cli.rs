@@ -322,3 +322,75 @@ fn deleted_text_maps_to_where_it_was_removed() {
     ));
     assert!(!map_file.exists());
 }
+
+/// A stand-in for texpresso: it logs every message it gets and answers a
+/// forward search with a click at the same line of the marked-up text.
+const FAKE_TEXPRESSO: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$FAKE_LOG"
+  case "$line" in
+    "(synctex-forward "*)
+      printf '%s\n' "$line" | sed 's/^(synctex-forward \(.*\) \([0-9]*\))$/(synctex \1 \2 1)/' ;;
+  esac
+done
+"#;
+
+#[test]
+fn texpresso_proxy_marks_up_files_and_translates_synctex() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new();
+    let main = "\\documentclass{article}\n\\begin{document}\nFirst.\n\\end{document}\n";
+    dir.write("main.tex", main);
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "one"]);
+    dir.write(
+        "main.tex",
+        &main.replace("First.\n", "First.\n\nAn added paragraph.\n"),
+    );
+    dir.write("fake-texpresso", FAKE_TEXPRESSO);
+    let fake = dir.0.join("fake-texpresso");
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let log = dir.0.join("log");
+
+    let mut proxy = Command::new(env!("CARGO_BIN_EXE_difftex"))
+        .current_dir(&dir.0)
+        .args([
+            "texpresso",
+            "--texpresso",
+            fake.to_str().unwrap(),
+            "--",
+            "main.tex",
+        ])
+        .env("FAKE_LOG", &log)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let main_path = fs::canonicalize(dir.0.join("main.tex")).unwrap();
+    let main_path = main_path.to_str().unwrap();
+    let mut input = proxy.stdin.take().unwrap();
+    writeln!(input, "(synctex-forward \"{main_path}\" 5)").unwrap();
+    input.flush().unwrap();
+
+    let mut reply = String::new();
+    BufReader::new(proxy.stdout.take().unwrap())
+        .read_line(&mut reply)
+        .unwrap();
+    drop(input);
+    proxy.wait().unwrap();
+
+    // Line 5 went to texpresso as a line of the marked-up text and came
+    // back as line 5 of main.tex.
+    assert_eq!(reply.trim_end(), format!("(synctex \"{main_path}\" 5 0)"));
+    let sent = fs::read_to_string(&log).unwrap();
+    assert!(sent.starts_with("(open "), "{sent}");
+    assert!(sent.contains("\\\\DIFadd{An added paragraph."), "{sent}");
+    let forward = sent
+        .lines()
+        .find(|l| l.starts_with("(synctex-forward"))
+        .unwrap();
+    assert_ne!(forward, format!("(synctex-forward \"{main_path}\" 5)"));
+}
