@@ -53,7 +53,7 @@ Same words here.
 
 Inline \DIFdelbegin %DIFDELCMD < $\stepcounter{section}x$ %%%
 \DIFdel{and }%DIFDELCMD < $\gone$ %%%
-\DIFdelend \DIFaddbegin \DIFadd{$y$ }\DIFaddend math.
+\DIFdelend \DIFaddbegin \DIFaddFL{$y$ }\DIFaddend math.
 \DIFdelbegin %
 \begin{displaymath}%DIFAUXCMD
 %DIFDELCMD < \[ %%%

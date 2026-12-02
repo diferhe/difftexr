@@ -16,6 +16,9 @@ pub enum Value {
     /// A bare word such as `open`, `t` or `nil`. In JSON these are strings,
     /// `true`, `false` or `null`.
     Symbol(String),
+    /// A JSON object, with its members in order. Only the JSON format has
+    /// these.
+    Object(Vec<(String, Value)>),
 }
 
 /// The two ways texpresso writes messages.
@@ -42,6 +45,22 @@ impl Value {
         match self {
             Value::List(items) if !items.is_empty() => &items[1..],
             _ => &[],
+        }
+    }
+
+    /// Returns the member `key` of an object.
+    pub fn member(&self, key: &str) -> Option<&Value> {
+        match self {
+            Value::Object(members) => members.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    /// Returns the member `key` of an object for changing it.
+    pub fn member_mut(&mut self, key: &str) -> Option<&mut Value> {
+        match self {
+            Value::Object(members) => members.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
         }
     }
 
@@ -102,6 +121,15 @@ pub fn print(value: &Value, format: Format) -> String {
 
 fn print_sexp(value: &Value, out: &mut String) {
     match value {
+        // S-expressions have no objects. This form only matters for
+        // messages that came in as JSON, which are printed as JSON.
+        Value::Object(members) => {
+            let pairs = members
+                .iter()
+                .map(|(k, v)| Value::List(vec![Value::Str(k.clone()), v.clone()]))
+                .collect();
+            print_sexp(&Value::List(pairs), out);
+        }
         Value::List(items) => {
             out.push('(');
             for (i, item) in items.iter().enumerate() {
@@ -138,6 +166,18 @@ fn print_sexp(value: &Value, out: &mut String) {
 
 fn print_json(value: &Value, out: &mut String) {
     match value {
+        Value::Object(members) => {
+            out.push('{');
+            for (i, (key, member)) in members.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                print_json(&Value::Str(key.clone()), out);
+                out.push(':');
+                print_json(member, out);
+            }
+            out.push('}');
+        }
         Value::List(items) => {
             out.push('[');
             for (i, item) in items.iter().enumerate() {
@@ -352,11 +392,46 @@ impl Parser<'_> {
                     }
                 }
             }
+            '{' => {
+                self.chars.next();
+                let mut members = Vec::new();
+                self.skip_space();
+                if let Some(&(_, '}')) = self.chars.peek() {
+                    self.chars.next();
+                    return Ok(Value::Object(members));
+                }
+                // Members separated by commas, then the closing brace.
+                loop {
+                    self.skip_space();
+                    let key = match self.chars.peek() {
+                        Some(&(_, '"')) => match self.string()? {
+                            Value::Str(key) => key,
+                            _ => unreachable!("string() returns strings"),
+                        },
+                        Some(&(i, _)) => return Err(format!("expected a key at byte {i}")),
+                        None => return Err(ended()),
+                    };
+                    self.skip_space();
+                    match self.chars.next() {
+                        Some((_, ':')) => {}
+                        Some((i, _)) => return Err(format!("expected : at byte {i}")),
+                        None => return Err(ended()),
+                    }
+                    members.push((key, self.json()?));
+                    self.skip_space();
+                    match self.chars.next() {
+                        Some((_, ',')) => {}
+                        Some((_, '}')) => return Ok(Value::Object(members)),
+                        Some((i, _)) => return Err(format!("expected , or }} at byte {i}")),
+                        None => return Err(ended()),
+                    }
+                }
+            }
             '"' => self.string(),
             _ => {
                 let mut end = start;
                 while let Some(&(i, c)) = self.chars.peek() {
-                    if c.is_whitespace() || matches!(c, ',' | ']' | '[') {
+                    if c.is_whitespace() || matches!(c, ',' | ']' | '[' | '}' | '{' | ':') {
                         break;
                     }
                     end = i + c.len_utf8();
@@ -452,6 +527,20 @@ mod tests {
     fn rejects_malformed_json_instead_of_looping() {
         assert!(parse("[,]", Format::Json).is_err());
         assert!(parse("[1,,2]", Format::Json).is_err());
+    }
+
+    #[test]
+    fn round_trips_json_objects() {
+        let line = r#"["preview-inverse-result",3,1,2,0,{"file":"/a/b.tex","line":12,"column":-1,"word":"x"}]"#;
+        let value = parse(line, Format::Json).unwrap();
+        let location = &value.args()[4];
+        assert_eq!(location.member("line"), Some(&Value::Int(12)));
+        assert_eq!(
+            location.member("file").and_then(Value::as_str),
+            Some("/a/b.tex")
+        );
+        assert_eq!(print(&value, Format::Json).replace(", ", ","), line);
+        assert!(parse(r#"[{"a" 1}]"#, Format::Json).is_err());
     }
 
     #[test]

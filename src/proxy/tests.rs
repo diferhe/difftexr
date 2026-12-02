@@ -152,7 +152,7 @@ fn translates_synctex_lines_in_both_directions() {
     assert_eq!(
         to_editor,
         vec![Message::ToEditor(sexp(&format!(
-            "(synctex \"{name}\" 5 0)"
+            "(synctex \"{name}\" 5 -1)"
         )))]
     );
 
@@ -241,14 +241,17 @@ fn reads_disk_files_again_on_rescan_and_closes_deleted_ones() {
     let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
     session.start();
     std::fs::write(project.dir.join("ch.tex"), "x changed\n").unwrap();
-    session.from_editor(sexp("(rescan)"));
-    let messages = session.flush();
+    // The new marked-up text goes to texpresso before the rescan itself.
+    let messages = session.from_editor(sexp("(rescan)"));
+    assert_eq!(
+        messages.last(),
+        Some(&Message::ToTexpresso(sexp("(rescan)")))
+    );
     let chapter = opened(&messages, &project.path("ch.tex")).unwrap();
     assert!(chapter.contains("\\DIFadd{changed"), "{chapter}");
 
     std::fs::remove_file(project.dir.join("ch.tex")).unwrap();
-    session.from_editor(sexp("(rescan)"));
-    let messages = session.flush();
+    let messages = session.from_editor(sexp("(rescan)"));
     let close = sexp(&format!("(close \"{}\")", project.path("ch.tex")));
     assert!(
         messages.contains(&Message::ToTexpresso(close)),
@@ -350,6 +353,7 @@ fn sends_pending_text_before_a_forward_search() {
         .iter()
         .map(|m| match m {
             Message::ToTexpresso(v) | Message::ToEditor(v) => v.verb().unwrap().to_owned(),
+            other => panic!("unexpected {other:?}"),
         })
         .collect();
     assert_eq!(verbs, ["open", "synctex-forward"]);
@@ -366,4 +370,71 @@ fn checks_the_number_of_arguments_like_texpresso() {
         vec![Message::ToTexpresso(short)]
     );
     assert!(session.flush().is_empty());
+}
+
+fn json(line: &str) -> Value {
+    wire::parse(line, Format::Json).unwrap()
+}
+
+#[test]
+fn translates_the_searches_of_the_headless_preview() {
+    let new_main = MAIN.replace("Old words.\n", "Old words.\n\nAn added paragraph.\n");
+    let project = Project::new(&[("main.tex", &new_main), ("ch.tex", "x\n")]);
+    let old = Memory(
+        [("main.tex", MAIN), ("ch.tex", "x\n")]
+            .iter()
+            .map(|(n, t)| (PathBuf::from(n), (*t).to_owned()))
+            .collect(),
+    );
+    let mut session = Session::new(
+        &project.dir.join("main.tex"),
+        Box::new(old),
+        Options::default(),
+        Format::Json,
+    );
+    let messages = session.start();
+    let name = project.path("main.tex");
+    let marked = opened(&messages, &name).unwrap();
+    let marked_line = marked
+        .lines()
+        .position(|l| l.contains("added paragraph"))
+        .unwrap()
+        + 1;
+
+    let search = json(&format!(
+        r#"["preview-search-precise", 7, "{name}", 5, 3, 9, "added"]"#
+    ));
+    let sent = session.from_editor(search);
+    assert_eq!(
+        sent,
+        vec![Message::ToTexpresso(json(&format!(
+            r#"["preview-search-precise", 7, "{name}", {marked_line}, 3, 0, "added"]"#
+        )))]
+    );
+
+    let result = json(&format!(
+        r#"["preview-inverse-result", 7, 2, 3, 0, {{"file": "{name}", "line": {marked_line}, "column": 4, "word": "added"}}]"#
+    ));
+    let to_editor = session.from_texpresso(result);
+    assert_eq!(
+        to_editor,
+        vec![Message::ToEditor(json(&format!(
+            r#"["preview-inverse-result", 7, 2, 3, 0, {{"file": "{name}", "line": 5, "column": -1, "word": "added"}}]"#
+        )))]
+    );
+}
+
+#[test]
+fn sends_pending_text_before_other_editor_messages() {
+    let project = Project::new(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    session.start();
+    let name = project.path("ch.tex");
+    session.from_editor(sexp(&format!("(open \"{name}\" \"y\\n\")")));
+    let messages = session.from_editor(sexp("(preview-barrier 4)"));
+    assert!(opened(&messages, &name).is_some());
+    assert_eq!(
+        messages.last(),
+        Some(&Message::ToTexpresso(sexp("(preview-barrier 4)")))
+    );
 }

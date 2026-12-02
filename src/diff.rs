@@ -320,12 +320,17 @@ fn shape(atom: &Atom) -> Option<String> {
     }
 }
 
-/// Returns true for a command that only works inside markup that changes
-/// nothing but the colour (see [`Safety::ColourOnly`]).
+/// Returns true for a node that only works inside markup that changes
+/// nothing but the colour: a command such as a citation (see
+/// [`Safety::ColourOnly`]), or inline mathematics. `ulem` processes its
+/// argument token by token, which breaks commands that look ahead for their
+/// arguments, such as `\cos` from the physics package.
 fn is_colour_only(node: &Node) -> bool {
-    node.as_command()
-        .and_then(|c| commands::command(&c.name))
-        .is_some_and(|spec| spec.safety == Safety::ColourOnly)
+    node.kind == NodeKind::InlineMath
+        || node
+            .as_command()
+            .and_then(|c| commands::command(&c.name))
+            .is_some_and(|spec| spec.safety == Safety::ColourOnly)
 }
 
 /// Which version of the document a piece of source comes from.

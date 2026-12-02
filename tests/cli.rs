@@ -384,7 +384,7 @@ fn texpresso_proxy_marks_up_files_and_translates_synctex() {
 
     // Line 5 went to texpresso as a line of the marked-up text and came
     // back as line 5 of main.tex.
-    assert_eq!(reply.trim_end(), format!("(synctex \"{main_path}\" 5 0)"));
+    assert_eq!(reply.trim_end(), format!("(synctex \"{main_path}\" 5 -1)"));
     let sent = fs::read_to_string(&log).unwrap();
     assert!(sent.starts_with("(open "), "{sent}");
     assert!(sent.contains("\\\\DIFadd{An added paragraph."), "{sent}");
@@ -452,4 +452,40 @@ fn texpresso_proxy_delivers_last_edits_and_ends_texpresso_when_the_editor_leaves
     assert!(ended, "the proxy did not end texpresso and stop");
     let sent = fs::read_to_string(&log).unwrap();
     assert!(sent.contains("typed at the last moment"), "{sent}");
+}
+
+#[test]
+fn texpresso_proxy_can_compare_the_root_with_a_file() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new();
+    let main = "\\documentclass{article}\n\\begin{document}\nNew words.\n\\end{document}\n";
+    dir.write("main.tex", main);
+    dir.write("old.tex", &main.replace("New", "Old"));
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "one"]);
+    dir.write("fake-texpresso", FAKE_TEXPRESSO);
+    let fake = dir.0.join("fake-texpresso");
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let log = dir.0.join("log");
+
+    let mut proxy = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .args(["texpresso", "--texpresso", fake.to_str().unwrap()])
+        .args(["--old", "old.tex", "--", "main.tex"])
+        .env("FAKE_LOG", &log)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = proxy.stdin.take().unwrap();
+    input.flush().unwrap();
+    drop(input);
+    proxy.wait().unwrap();
+
+    let sent = fs::read_to_string(&log).unwrap();
+    assert!(sent.contains("\\\\DIFdel{Old }"), "{sent}");
+    assert!(sent.contains("\\\\DIFadd{New }"), "{sent}");
 }

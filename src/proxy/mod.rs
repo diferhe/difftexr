@@ -39,6 +39,11 @@ use wire::{Format, Value};
 pub enum Message {
     ToTexpresso(Value),
     ToEditor(Value),
+    /// A line that is passed on to texpresso exactly as it came.
+    RawToTexpresso(String),
+    /// Bytes that are passed on to the editor exactly as they came, such as
+    /// an image of the headless preview.
+    RawToEditor(Vec<u8>),
 }
 
 /// The state of the proxy.
@@ -130,6 +135,15 @@ impl Session {
     /// Handles a message from the editor.
     pub fn from_editor(&mut self, message: Value) -> Vec<Message> {
         let verb = message.verb().unwrap_or("").to_owned();
+        // Forward searches name a file and a line of the text as it is
+        // now. `preview-search` and `preview-search-precise` come from the
+        // headless preview of the texpresso fork for VS Code.
+        match verb.as_str() {
+            "synctex-forward" => return self.forward_search(message, 0, None),
+            "preview-search" => return self.forward_search(message, 1, None),
+            "preview-search-precise" => return self.forward_search(message, 1, Some(4)),
+            _ => {}
+        }
         let args = message.args();
         let named = args
             .first()
@@ -190,29 +204,53 @@ impl Session {
                 self.dirty.insert(source);
                 Vec::new()
             }
-            "synctex-forward" if args.len() == 2 && self.files.contains_key(&source) => {
-                // The line refers to the text as it is now, so texpresso must
-                // have its marked-up version before the search.
-                let mut messages = self.flush();
-                let line = args[1].as_int().unwrap_or(1).max(1) as usize;
-                let tracked = &self.files[&source];
-                let marked_line = tracked.marked_line(line);
-                let target = tracked
-                    .latest_name
-                    .clone()
-                    .unwrap_or_else(|| self.wire_name(&source));
-                messages.push(Message::ToTexpresso(Value::message(
-                    "synctex-forward",
-                    vec![Value::Str(target), Value::Int(marked_line as i64)],
-                    self.format,
-                )));
-                messages
-            }
             _ => self.pass_editor_message(&verb, message),
         }
     }
 
+    /// Translates a forward search. The file name is argument `path`, the
+    /// line the argument after it, and `column`, if given, the argument that
+    /// holds a column, which no longer applies in the marked-up text.
+    fn forward_search(
+        &mut self,
+        message: Value,
+        path: usize,
+        column: Option<usize>,
+    ) -> Vec<Message> {
+        // The line refers to the text as it is now, so texpresso must have
+        // its marked-up version before the search.
+        let mut messages = self.flush();
+        let Value::List(mut items) = message else {
+            messages.push(Message::ToTexpresso(message));
+            return messages;
+        };
+        // `items[0]` is the verb, so argument `i` is `items[i + 1]`.
+        let source = items
+            .get(path + 1)
+            .and_then(Value::as_str)
+            .and_then(|name| self.source_of(name))
+            .filter(|source| self.files.contains_key(source));
+        let line = items.get(path + 2).and_then(Value::as_int);
+        if let (Some(source), Some(line)) = (source, line) {
+            let tracked = &self.files[&source];
+            let target = tracked
+                .latest_name
+                .clone()
+                .unwrap_or_else(|| self.wire_name(&source));
+            items[path + 1] = Value::Str(target);
+            items[path + 2] = Value::Int(tracked.marked_line(line.max(1) as usize) as i64);
+            if let Some(slot) = column.and_then(|c| items.get_mut(c + 1)) {
+                *slot = Value::Int(0);
+            }
+        }
+        messages.push(Message::ToTexpresso(Value::List(items)));
+        messages
+    }
+
     /// Passes on a message from the editor that the proxy does not change.
+    /// texpresso first gets the marked-up text of any pending edits, so that
+    /// a message such as a preview barrier, which marks a point in the
+    /// sequence of edits, arrives after them.
     fn pass_editor_message(&mut self, verb: &str, message: Value) -> Vec<Message> {
         if verb == "rescan" {
             // texpresso does not check the disk for files that it has from
@@ -225,7 +263,9 @@ impl Session {
                 .collect();
             self.dirty.extend(on_disk);
         }
-        vec![Message::ToTexpresso(message)]
+        let mut messages = self.flush();
+        messages.push(Message::ToTexpresso(message));
+        messages
     }
 
     /// Handles a message from texpresso.
@@ -243,18 +283,55 @@ impl Session {
                         let tracked = &self.files[&source];
                         let real_line = tracked.real_line(line.max(1) as usize);
                         let name = tracked.editor_name.clone().unwrap_or(name);
+                        // The column refers to the marked-up line, so it is
+                        // reported as unknown (-1). Further fields, such as
+                        // the clicked word that the texpresso fork adds, are
+                        // kept.
+                        let mut fields = vec![
+                            Value::Str(name),
+                            Value::Int(real_line as i64),
+                            Value::Int(-1),
+                        ];
+                        fields.extend(args.iter().skip(3).cloned());
                         vec![Message::ToEditor(Value::message(
                             "synctex",
-                            vec![
-                                Value::Str(name),
-                                Value::Int(real_line as i64),
-                                Value::Int(0),
-                            ],
+                            fields,
                             self.format,
                         ))]
                     }
                     _ => vec![Message::ToEditor(message)],
                 }
+            }
+            // The answer to an inverse search of the headless preview:
+            // `[verb, id, revision, sequence, page, location]`, where the
+            // location is an object with `file`, `line`, `column` and `word`.
+            Some("preview-inverse-result") => {
+                let Value::List(mut items) = message else {
+                    return vec![Message::ToEditor(message)];
+                };
+                let translated = items.get(5).and_then(|location| {
+                    let name = location.member("file")?.as_str()?;
+                    let line = location.member("line")?.as_int()?;
+                    let source = self.source_of(name)?;
+                    let tracked = self.files.get(&source)?;
+                    let name = tracked
+                        .editor_name
+                        .clone()
+                        .unwrap_or_else(|| name.to_owned());
+                    Some((name, tracked.real_line(line.max(1) as usize)))
+                });
+                if let (Some((name, line)), Some(location)) = (translated, items.get_mut(5)) {
+                    if let Some(file) = location.member_mut("file") {
+                        *file = Value::Str(name);
+                    }
+                    if let Some(slot) = location.member_mut("line") {
+                        *slot = Value::Int(line as i64);
+                    }
+                    if let Some(slot) = location.member_mut("column") {
+                        *slot = Value::Int(-1);
+                    }
+                }
+                vec![Message::ToEditor(Value::List(items))]
             }
             // texpresso read a source file, so that name needs markup too.
             Some("input-file") => {

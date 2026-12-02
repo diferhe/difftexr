@@ -39,7 +39,7 @@ input_file: tests/fixtures/packages/new.tex
 %DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
 \begin{document}
 Text \DIFdelbegin %DIFDELCMD < $\gone$ %%%
-\DIFdelend \DIFaddbegin \DIFadd{$y$ }\DIFaddend here.
+\DIFdelend \DIFaddbegin \DIFaddFL{$y$ }\DIFaddend here.
 \DIFdelbegin %DIFDELCMD < \begin{align}
 %%%
 %DIFDELCMD <   x &= 1

@@ -104,6 +104,11 @@ enum Tool {
         /// The texpresso program to run.
         #[arg(long, env = "DIFFTEXR_TEXPRESSO", default_value = "texpresso")]
         texpresso: String,
+        /// Compare the root document with this file instead of its version in
+        /// the git revision. Other files are still compared with the git
+        /// revision.
+        #[arg(long, value_name = "FILE", env = "DIFFTEXR_OLD")]
+        old: Option<PathBuf>,
         /// texpresso's arguments, ending with the root document.
         #[arg(last = true, required = true)]
         args: Vec<String>,
@@ -124,6 +129,26 @@ impl From<StyleArg> for difftexr::Style {
         match style {
             StyleArg::Underline => Self::Underline,
             StyleArg::Cfont => Self::Cfont,
+        }
+    }
+}
+
+/// The old version of a document whose root document comes from a file of
+/// its own, such as `old.tex`, and whose other files come from `rest`.
+struct OldRoot {
+    /// The root document's name, relative to the document directory.
+    root: PathBuf,
+    /// The file with the old version of the root document.
+    file: PathBuf,
+    rest: Box<dyn Files>,
+}
+
+impl Files for OldRoot {
+    fn read(&self, path: &Path) -> io::Result<String> {
+        if path == self.root {
+            fs::read_to_string(&self.file)
+        } else {
+            self.rest.read(path)
         }
     }
 }
@@ -225,6 +250,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             git,
             style,
             texpresso,
+            old: old_root,
             args,
         }) => {
             let root =
@@ -232,13 +258,25 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             // Like texpresso, resolve symbolic links in the whole root path, so
             // that the old version comes from the file that texpresso compiles.
             let root = fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
-            let old = GitRevision::open(&directory_of(&root), git)
-                .with_context(|| format!("cannot open git revision {git}"))?;
+            let git_files = GitRevision::open(&directory_of(&root), git)
+                .with_context(|| format!("cannot open git revision {git}"));
+            let old: Box<dyn Files> = match old_root {
+                // Without git, other files count as unchanged.
+                Some(path) => Box::new(OldRoot {
+                    root: file_name(&root),
+                    file: absolute(path),
+                    rest: match git_files {
+                        Ok(files) => Box::new(files),
+                        Err(_) => Box::new(Disk::new(directory_of(&root))),
+                    },
+                }),
+                None => Box::new(git_files?),
+            };
             let options = difftexr::Options {
                 style: (*style).into(),
                 citation_markup: true,
             };
-            let code = proxy::run(texpresso, args, Box::new(old), options)?;
+            let code = proxy::run(texpresso, args, old, options)?;
             return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
         }
         None => {}
