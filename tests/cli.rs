@@ -1,4 +1,4 @@
-//! Runs the difftex binary on small projects, including git repositories.
+//! Runs the difftexr binary on small projects, including git repositories.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ impl TempDir {
     fn new() -> Self {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("difftex-cli-{}-{n}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("difftexr-cli-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         Self(path)
@@ -42,8 +42,8 @@ impl Drop for TempDir {
     }
 }
 
-fn difftex(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_difftex"))
+fn difftexr(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_difftexr"))
         .current_dir(dir)
         .args(args)
         .output()
@@ -53,7 +53,7 @@ fn difftex(dir: &Path, args: &[&str]) -> Output {
 fn stdout(output: &Output) -> String {
     assert!(
         output.status.success(),
-        "difftex failed: {}",
+        "difftexr failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout.clone()).unwrap()
@@ -70,7 +70,7 @@ fn flattens_both_versions() {
     dir.write("new/main.tex", MAIN);
     dir.write("new/ch/intro.tex", "New words.\n");
 
-    let output = stdout(&difftex(
+    let output = stdout(&difftexr(
         &dir.0,
         &["--flatten", "old/main.tex", "new/main.tex"],
     ));
@@ -78,7 +78,7 @@ fn flattens_both_versions() {
     assert!(output.contains("\\DIFadd{New }"), "{output}");
 
     // Without --flatten, only the main files are compared.
-    let output = stdout(&difftex(&dir.0, &["old/main.tex", "new/main.tex"]));
+    let output = stdout(&difftexr(&dir.0, &["old/main.tex", "new/main.tex"]));
     let body = &output[output.find("\\begin{document}").unwrap()..];
     assert!(!body.contains("\\DIF"), "{output}");
 }
@@ -93,7 +93,7 @@ fn compares_a_git_revision_with_the_working_tree() {
     dir.git(&["commit", "-qm", "one"]);
     dir.write("paper/ch/intro.tex", "Second words.\n");
 
-    let output = stdout(&difftex(
+    let output = stdout(&difftexr(
         &dir.0,
         &["--git", "HEAD", "--flatten", "paper/main.tex"],
     ));
@@ -103,7 +103,7 @@ fn compares_a_git_revision_with_the_working_tree() {
     // Two revisions, run from inside the subdirectory.
     dir.git(&["commit", "-qam", "two"]);
     dir.write("paper/ch/intro.tex", "Third words.\n");
-    let output = stdout(&difftex(
+    let output = stdout(&difftexr(
         &dir.0.join("paper/ch"),
         &[
             "--git",
@@ -121,7 +121,7 @@ fn compares_a_git_revision_with_the_working_tree() {
 #[test]
 fn reports_bad_arguments() {
     let dir = TempDir::new();
-    let output = difftex(&dir.0, &["only-one.tex"]);
+    let output = difftexr(&dir.0, &["only-one.tex"]);
     assert!(!output.status.success());
     let message = String::from_utf8_lossy(&output.stderr);
     assert!(message.contains("--git"), "{message}");
@@ -148,7 +148,7 @@ fn watch_updates_the_output_when_an_included_file_changes() {
     dir.write("new/ch/intro.tex", "New words.\n");
     let output = dir.0.join("diff.tex");
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_difftex"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_difftexr"))
         .current_dir(&dir.0)
         .args([
             "--watch",
@@ -176,7 +176,7 @@ fn watch_updates_the_output_when_an_included_file_changes() {
 #[test]
 fn watch_needs_an_output_file() {
     let dir = TempDir::new();
-    let output = difftex(&dir.0, &["--watch", "a.tex", "b.tex"]);
+    let output = difftexr(&dir.0, &["--watch", "a.tex", "b.tex"]);
     assert!(!output.status.success());
 }
 
@@ -193,7 +193,7 @@ fn reads_git_revisions_of_a_directory_that_is_gone() {
     fs::remove_dir_all(dir.0.join("paper")).unwrap();
 
     // `:/first` names the newest commit whose message contains "first".
-    let output = stdout(&difftex(
+    let output = stdout(&difftexr(
         &dir.0,
         &[
             "--git",
@@ -234,7 +234,7 @@ fn explains_that_submodules_cannot_be_read_from_git() {
     dir.git(&["add", "-A"]);
     dir.git(&["commit", "-qm", "outer"]);
 
-    let output = difftex(&dir.0, &["--git", "HEAD", "--flatten", "main.tex"]);
+    let output = difftexr(&dir.0, &["--git", "HEAD", "--flatten", "main.tex"]);
     let message = String::from_utf8_lossy(&output.stderr);
     assert!(message.contains("submodule"), "{message}");
 }
@@ -246,7 +246,7 @@ fn writes_a_line_map_next_to_the_output() {
     dir.write("old/ch/intro.tex", "Old words.\n");
     dir.write("new/main.tex", MAIN);
     dir.write("new/ch/intro.tex", "Same start.\n\nAn added paragraph.\n");
-    stdout(&difftex(
+    stdout(&difftexr(
         &dir.0,
         &[
             "--flatten",
@@ -258,8 +258,8 @@ fn writes_a_line_map_next_to_the_output() {
     ));
 
     let output = fs::read_to_string(dir.0.join("diff.tex")).unwrap();
-    let map = difftex::synctex::LineMap::parse(
-        &fs::read_to_string(dir.0.join("diff.difftex-map")).unwrap(),
+    let map = difftexr::synctex::LineMap::parse(
+        &fs::read_to_string(dir.0.join("diff.difftexr-map")).unwrap(),
     )
     .unwrap();
     assert_eq!(map.lines.len(), output.lines().count());
@@ -281,7 +281,7 @@ fn deleted_text_maps_to_where_it_was_removed() {
     dir.write("old/b.tex", "Completely old paragraph.\n");
     dir.write("new/main.tex", main);
     dir.write("new/b.tex", "Entirely different words.\n");
-    stdout(&difftex(
+    stdout(&difftexr(
         &dir.0,
         &[
             "--flatten",
@@ -293,8 +293,8 @@ fn deleted_text_maps_to_where_it_was_removed() {
     ));
 
     // Dots in the name are kept, and only `.tex` is replaced.
-    let map_file = dir.0.join("paper.v2.difftex-map");
-    let map = difftex::synctex::LineMap::parse(&fs::read_to_string(&map_file).unwrap()).unwrap();
+    let map_file = dir.0.join("paper.v2.difftexr-map");
+    let map = difftexr::synctex::LineMap::parse(&fs::read_to_string(&map_file).unwrap()).unwrap();
     let output = fs::read_to_string(dir.0.join("paper.v2.tex")).unwrap();
     let index = output
         .lines()
@@ -308,7 +308,7 @@ fn deleted_text_maps_to_where_it_was_removed() {
     dir.git(&["init", "-q"]);
     dir.git(&["add", "-A"]);
     dir.git(&["commit", "-qm", "one"]);
-    stdout(&difftex(
+    stdout(&difftexr(
         &dir.0,
         &[
             "--git",
@@ -355,7 +355,7 @@ fn texpresso_proxy_marks_up_files_and_translates_synctex() {
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
     let log = dir.0.join("log");
 
-    let mut proxy = Command::new(env!("CARGO_BIN_EXE_difftex"))
+    let mut proxy = Command::new(env!("CARGO_BIN_EXE_difftexr"))
         .current_dir(&dir.0)
         .args([
             "texpresso",

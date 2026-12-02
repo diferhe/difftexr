@@ -2,7 +2,7 @@
 //! generated document.
 //!
 //! SyncTeX links positions in the PDF with lines of the files that TeX read.
-//! For a difftex result those are lines of the generated `diff.tex`. A
+//! For a difftexr result those are lines of the generated `diff.tex`. A
 //! [`LineMap`] records, for each line of `diff.tex`, the file and line of
 //! the new version it came from, and [`rewrite`] uses it to change a
 //! `.synctex` file so that a PDF viewer jumps to, and from, the original
@@ -30,7 +30,7 @@ pub struct LineMap {
 }
 
 /// The first line of a line map file.
-const HEADER: &str = "difftex line map 1";
+const HEADER: &str = "difftexr line map 1";
 
 impl LineMap {
     /// Builds the map for `diff`, the result of comparing against
@@ -77,7 +77,7 @@ impl LineMap {
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut rows = text.lines();
         if rows.next() != Some(HEADER) {
-            return Err("this is not a difftex line map".to_owned());
+            return Err("this is not a difftexr line map".to_owned());
         }
         let output = rows
             .next()

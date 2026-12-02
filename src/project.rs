@@ -158,7 +158,7 @@ impl Files for GitRevision {
                 Some(submodule) => io::Error::new(
                     io::ErrorKind::Unsupported,
                     format!(
-                        "{path} is inside the submodule {submodule}, which difftex cannot read from git"
+                        "{path} is inside the submodule {submodule}, which difftexr cannot read from git"
                     ),
                 ),
                 None => error,
@@ -262,7 +262,7 @@ struct Origin {
 impl Flattened {
     /// Returns the file (as an index into [`Flattened::files`]) and the line
     /// number, counted from 1, that the byte at `offset` of the text comes
-    /// from. Text that difftex added, such as the `\clearpage` of an
+    /// from. Text that difftexr added, such as the `\clearpage` of an
     /// `\include`, maps to the end of the copied text before it.
     pub fn locate(&self, offset: usize) -> (usize, usize) {
         let index = self.origins.partition_point(|o| o.output <= offset);

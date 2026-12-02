@@ -380,7 +380,7 @@ impl Parser<'_> {
 
     /// Takes every `[...]` argument, and every `{...}` argument if
     /// `allow_required` is set, that follows the current position. This keeps
-    /// `\foo{x}` together for commands that difftex does not know, which is
+    /// `\foo{x}` together for commands that difftexr does not know, which is
     /// what latexdiff does too. If `skip_spaces` is set, the arguments may be
     /// separated by spaces and comments.
     fn greedy_args(&mut self, allow_required: bool, skip_spaces: bool) -> Vec<Arg> {

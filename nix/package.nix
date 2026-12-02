@@ -30,15 +30,15 @@ rustPlatform.buildRustPackage {
   nativeCheckInputs = [ git ];
 
   # `--git` runs git. A git that the user has on their PATH comes first.
-  # Under the name difftex-texpresso, difftex works as a drop-in
+  # Under the name difftexr-texpresso, difftexr works as a drop-in
   # replacement for texpresso in editors.
   postInstall = ''
-    wrapProgram $out/bin/difftex --suffix PATH : ${lib.makeBinPath [ git ]}
-    ln -s difftex $out/bin/difftex-texpresso
+    wrapProgram $out/bin/difftexr --suffix PATH : ${lib.makeBinPath [ git ]}
+    ln -s difftexr $out/bin/difftexr-texpresso
   '';
 
   meta = {
     inherit (manifest) description;
-    mainProgram = "difftex";
+    mainProgram = "difftexr";
   };
 }

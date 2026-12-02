@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Checks that `difftex synctex` makes SyncTeX link the marked-up PDF with the
+# Checks that `difftexr synctex` makes SyncTeX link the marked-up PDF with the
 # files of the new version, in both directions. Uses a small project with an
 # included file.
 #
-# Needs pdflatex and synctex on the PATH. The difftex binary is taken from
-# $DIFFTEX if set, and from the PATH otherwise.
+# Needs pdflatex and synctex on the PATH. The difftexr binary is taken from
+# $DIFFTEXR if set, and from the PATH otherwise.
 
 set -euo pipefail
 
-difftex=$(realpath "$(command -v "${DIFFTEX:-difftex}")")
+difftexr=$(realpath "$(command -v "${DIFFTEXR:-difftexr}")")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
@@ -20,9 +20,9 @@ printf '%s\n' 'First paragraph of the body.' '' 'Second paragraph stays.' > old/
 printf '%s\n' 'First paragraph of the new body.' '' 'Second paragraph stays.' '' \
   'A third, added paragraph.' > new/ch/body.tex
 
-"$difftex" --flatten old/main.tex new/main.tex -o diff.tex
+"$difftexr" --flatten old/main.tex new/main.tex -o diff.tex
 pdflatex -synctex=1 -interaction=nonstopmode diff.tex > /dev/null
-"$difftex" synctex diff.synctex.gz
+"$difftexr" synctex diff.synctex.gz
 
 body=$(realpath new/ch/body.tex)
 main=$(realpath new/main.tex)

@@ -7,7 +7,7 @@ input_file: tests/fixtures/verbatim/new.tex
 \usepackage{listings}
 \usepackage{url}
 %DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
-%DIF UNDERLINE PREAMBLE (difftex)
+%DIF UNDERLINE PREAMBLE (difftexr)
 \makeatletter
 \@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
 \makeatother

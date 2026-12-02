@@ -1,4 +1,4 @@
-//! Command-line interface for difftex.
+//! Command-line interface for difftexr.
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, ValueEnum};
-use difftex::project::{self, Disk, Files, Flattened, GitRevision};
-use difftex::proxy;
-use difftex::synctex::{self, LineMap};
+use difftexr::project::{self, Disk, Files, Flattened, GitRevision};
+use difftexr::proxy;
+use difftexr::synctex::{self, LineMap};
 use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
@@ -23,8 +23,8 @@ use notify_debouncer_full::notify::RecursiveMode;
 /// Compare two versions of a LaTeX document and write a document that shows
 /// the changes.
 ///
-/// The two versions are either two files (`difftex old.tex new.tex`) or a
-/// file and a git revision (`difftex --git HEAD~1 main.tex`). The output
+/// The two versions are either two files (`difftexr old.tex new.tex`) or a
+/// file and a git revision (`difftexr --git HEAD~1 main.tex`). The output
 /// uses latexdiff's markup, so latexdiff's styles and latexrevise work with
 /// it. It is tested with pdflatex.
 #[derive(Debug, Parser)]
@@ -72,37 +72,37 @@ enum Tool {
     /// Make the SyncTeX file of a compiled result point at the files you
     /// edit, so that a PDF viewer jumps between them and the marked-up PDF.
     ///
-    /// Run it after each compilation of the output of `difftex -o`.
+    /// Run it after each compilation of the output of `difftexr -o`.
     Synctex {
         /// The SyncTeX file, such as diff.synctex.gz.
         file: PathBuf,
-        /// The line map that `difftex -o` wrote next to its output. By
+        /// The line map that `difftexr -o` wrote next to its output. By
         /// default it is next to the SyncTeX file, with the same name and the
-        /// extension .difftex-map.
+        /// extension .difftexr-map.
         #[arg(long)]
         map: Option<PathBuf>,
     },
     /// Run texpresso so that it shows the changes against a git revision
     /// while you edit.
     ///
-    /// Use it in place of texpresso: the editor talks to difftex, which
+    /// Use it in place of texpresso: the editor talks to difftexr, which
     /// starts texpresso with the arguments after `--`. Started under the name
-    /// `difftex-texpresso`, difftex takes texpresso's arguments directly, so
+    /// `difftexr-texpresso`, difftexr takes texpresso's arguments directly, so
     /// that an editor can use it as its texpresso program.
     Texpresso {
         /// The git revision to compare with.
         #[arg(
             long,
             value_name = "REVISION",
-            env = "DIFFTEX_GIT",
+            env = "DIFFTEXR_GIT",
             default_value = "HEAD"
         )]
         git: String,
         /// How changes look in the rendered document.
-        #[arg(long, value_enum, env = "DIFFTEX_STYLE", default_value_t = StyleArg::Underline)]
+        #[arg(long, value_enum, env = "DIFFTEXR_STYLE", default_value_t = StyleArg::Underline)]
         style: StyleArg,
         /// The texpresso program to run.
-        #[arg(long, env = "DIFFTEX_TEXPRESSO", default_value = "texpresso")]
+        #[arg(long, env = "DIFFTEXR_TEXPRESSO", default_value = "texpresso")]
         texpresso: String,
         /// texpresso's arguments, ending with the root document.
         #[arg(last = true, required = true)]
@@ -119,7 +119,7 @@ enum StyleArg {
     Cfont,
 }
 
-impl From<StyleArg> for difftex::Style {
+impl From<StyleArg> for difftexr::Style {
     fn from(style: StyleArg) -> Self {
         match style {
             StyleArg::Underline => Self::Underline,
@@ -167,7 +167,7 @@ impl Version {
         let result = project::read(self.files.as_ref(), &self.main, flatten)
             .with_context(|| format!("cannot read {} ({})", self.main.display(), self.label))?;
         for warning in &result.warnings {
-            eprintln!("difftex: warning: {}: {warning}", self.label);
+            eprintln!("difftexr: warning: {}: {warning}", self.label);
         }
         Ok(result)
     }
@@ -196,11 +196,11 @@ fn file_name(path: &Path) -> PathBuf {
 
 fn main() -> ExitCode {
     let mut args: Vec<OsString> = std::env::args_os().collect();
-    // Under the name `difftex-texpresso`, all arguments are texpresso's.
+    // Under the name `difftexr-texpresso`, all arguments are texpresso's.
     let called_as_texpresso = args
         .first()
         .and_then(|program| Path::new(program).file_name())
-        .is_some_and(|name| name == "difftex-texpresso");
+        .is_some_and(|name| name == "difftexr-texpresso");
     if called_as_texpresso {
         let rest = args.split_off(1);
         args.extend(["texpresso".into(), "--".into()]);
@@ -209,7 +209,7 @@ fn main() -> ExitCode {
     match run(&Cli::parse_from(args)) {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("difftex: {error:#}");
+            eprintln!("difftexr: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -231,7 +231,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 proxy::root_argument(args).context("texpresso's arguments name no document")?;
             let old = GitRevision::open(&directory_of(Path::new(root)), git)
                 .with_context(|| format!("cannot open git revision {git}"))?;
-            let options = difftex::Options {
+            let options = difftexr::Options {
                 style: (*style).into(),
                 citation_markup: true,
             };
@@ -285,14 +285,14 @@ struct Comparison {
 fn compare(cli: &Cli, old: &Version, new: &Version) -> Result<Comparison> {
     let old_document = old.load(cli.flatten)?;
     let new_document = new.load(cli.flatten)?;
-    let options = difftex::Options {
+    let options = difftexr::Options {
         style: cli.style.into(),
         citation_markup: !cli.no_citation_markup,
     };
-    let result = difftex::diff(&old_document.text, &new_document.text, &options);
+    let result = difftexr::diff(&old_document.text, &new_document.text, &options);
     if result.is_fragment {
         eprintln!(
-            "difftex: warning: {} has no \\begin{{document}}; the document that \
+            "difftexr: warning: {} has no \\begin{{document}}; the document that \
              includes the output must define the \\DIF... commands",
             new.label
         );
@@ -311,7 +311,7 @@ fn compare(cli: &Cli, old: &Version, new: &Version) -> Result<Comparison> {
     };
     if cli.output.is_some() && line_map.is_none() {
         eprintln!(
-            "difftex: note: no line map for SyncTeX is written, because the new \
+            "difftexr: note: no line map for SyncTeX is written, because the new \
              version comes from git and not from files you can edit"
         );
     }
@@ -322,7 +322,7 @@ fn compare(cli: &Cli, old: &Version, new: &Version) -> Result<Comparison> {
     })
 }
 
-/// Writes the result and, next to it, the line map for `difftex synctex`.
+/// Writes the result and, next to it, the line map for `difftexr synctex`.
 fn write_result(output: &Path, comparison: &Comparison) -> Result<()> {
     write_atomically(output, comparison.text.as_bytes())?;
     let map_file = map_path(output);
@@ -340,8 +340,8 @@ fn write_result(output: &Path, comparison: &Comparison) -> Result<()> {
 }
 
 /// Returns where the line map for `file` goes: the same directory and name,
-/// with `.tex`, `.synctex` or `.synctex.gz` replaced by `.difftex-map`. So
-/// `paper.v2.tex` and `paper.v2.synctex.gz` share `paper.v2.difftex-map`.
+/// with `.tex`, `.synctex` or `.synctex.gz` replaced by `.difftexr-map`. So
+/// `paper.v2.tex` and `paper.v2.synctex.gz` share `paper.v2.difftexr-map`.
 fn map_path(file: &Path) -> PathBuf {
     let name = file
         .file_name()
@@ -351,7 +351,7 @@ fn map_path(file: &Path) -> PathBuf {
         .iter()
         .find_map(|suffix| name.strip_suffix(suffix))
         .unwrap_or(&name);
-    file.with_file_name(format!("{stem}.difftex-map"))
+    file.with_file_name(format!("{stem}.difftexr-map"))
 }
 
 fn absolute(path: &Path) -> PathBuf {
@@ -399,7 +399,7 @@ fn write_atomically(path: &Path, text: &[u8]) -> Result<()> {
     let name = path
         .file_name()
         .context("the output path has no file name")?;
-    let temporary = path.with_file_name(format!(".{}.difftex-tmp", name.to_string_lossy()));
+    let temporary = path.with_file_name(format!(".{}.difftexr-tmp", name.to_string_lossy()));
     fs::write(&temporary, text)
         .and_then(|()| fs::rename(&temporary, path))
         .with_context(|| format!("cannot write {}", path.display()))
@@ -443,14 +443,14 @@ fn watch(cli: &Cli, old: &Version, new: &Version, output: &Path) -> Result<()> {
                 if !unchanged {
                     write_result(output, &comparison)?;
                     eprintln!(
-                        "difftex: wrote {} in {} ms",
+                        "difftexr: wrote {} in {} ms",
                         output.display(),
                         started.elapsed().as_millis()
                     );
                     last_written = Some((comparison.text, comparison.line_map));
                 }
             }
-            Err(error) => eprintln!("difftex: {error:#}"),
+            Err(error) => eprintln!("difftexr: {error:#}"),
         }
         for file in &sources {
             let directory = file
@@ -469,7 +469,7 @@ fn watch(cli: &Cli, old: &Version, new: &Version, output: &Path) -> Result<()> {
                 Ok(Ok(events)) => events,
                 Ok(Err(errors)) => {
                     for error in errors {
-                        eprintln!("difftex: watching: {error}");
+                        eprintln!("difftexr: watching: {error}");
                     }
                     continue;
                 }

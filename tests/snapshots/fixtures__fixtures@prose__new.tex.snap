@@ -5,7 +5,7 @@ input_file: tests/fixtures/prose/new.tex
 ---
 \documentclass{article}
 %DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
-%DIF UNDERLINE PREAMBLE (difftex)
+%DIF UNDERLINE PREAMBLE (difftexr)
 \makeatletter
 \@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
 \makeatother

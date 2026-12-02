@@ -18,24 +18,24 @@
     in
     {
       packages = forAllSystems (pkgs: rec {
-        difftex = pkgs.callPackage ./nix/package.nix { };
-        default = difftex;
+        difftexr = pkgs.callPackage ./nix/package.nix { };
+        default = difftexr;
       });
 
       checks = forAllSystems (
         pkgs:
         let
-          difftex = self.packages.${pkgs.stdenv.hostPlatform.system}.difftex;
+          difftexr = self.packages.${pkgs.stdenv.hostPlatform.system}.difftexr;
         in
         {
-          inherit difftex;
-          fixtures = pkgs.callPackage ./nix/check-fixtures.nix { inherit difftex; };
+          inherit difftexr;
+          fixtures = pkgs.callPackage ./nix/check-fixtures.nix { inherit difftexr; };
         }
       );
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.difftex ];
+          inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.difftexr ];
           packages = [
             pkgs.cargo-insta
             pkgs.clippy

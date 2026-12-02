@@ -6,7 +6,7 @@ input_file: tests/fixtures/tables/new.tex
 \documentclass{article}
 \usepackage{booktabs}
 %DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
-%DIF UNDERLINE PREAMBLE (difftex)
+%DIF UNDERLINE PREAMBLE (difftexr)
 \makeatletter
 \@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
 \makeatother

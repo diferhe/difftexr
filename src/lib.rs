@@ -4,7 +4,7 @@
 //! ```
 //! let old = "\\documentclass{article}\n\\begin{document}\nOld text.\n\\end{document}\n";
 //! let new = "\\documentclass{article}\n\\begin{document}\nNew text.\n\\end{document}\n";
-//! let result = difftex::diff(old, new, &difftex::Options::default());
+//! let result = difftexr::diff(old, new, &difftexr::Options::default());
 //! assert!(result.text.contains("\\DIFdel{Old }"));
 //! assert!(result.text.contains("\\DIFadd{New }"));
 //! ```

@@ -1,18 +1,18 @@
-# Runs difftex on every fixture and compiles the result with pdflatex, then
+# Runs difftexr on every fixture and compiles the result with pdflatex, then
 # checks that SyncTeX leads from the result back to the original files.
 {
   callPackage,
-  difftex,
+  difftexr,
   runCommand,
 }:
 
 let
   texlive = callPackage ./texlive.nix { };
 in
-runCommand "difftex-check-fixtures"
+runCommand "difftexr-check-fixtures"
   {
     nativeBuildInputs = [
-      difftex
+      difftexr
       texlive
     ];
   }

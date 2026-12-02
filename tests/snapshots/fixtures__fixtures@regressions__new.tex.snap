@@ -8,7 +8,7 @@ input_file: tests/fixtures/regressions/new.tex
 %DIF < \newcommand{\gone}{G}
 \newcommand{\wrap}[1]{#1}
 %DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
-%DIF UNDERLINE PREAMBLE (difftex)
+%DIF UNDERLINE PREAMBLE (difftexr)
 \makeatletter
 \@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
 \makeatother

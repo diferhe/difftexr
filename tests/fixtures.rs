@@ -1,4 +1,4 @@
-//! Snapshot tests: runs difftex on every pair in `tests/fixtures/*/` and
+//! Snapshot tests: runs difftexr on every pair in `tests/fixtures/*/` and
 //! compares the output with the stored snapshot.
 //!
 //! After an intended change in the output, review and accept the new
@@ -12,7 +12,7 @@ fn fixtures() {
         let dir = new_path.parent().expect("fixture files sit in a directory");
         let old = fs::read_to_string(dir.join("old.tex")).expect("every fixture has old.tex");
         let new = fs::read_to_string(new_path).expect("glob only yields existing files");
-        let result = difftex::diff(&old, &new, &difftex::Options::default());
+        let result = difftexr::diff(&old, &new, &difftexr::Options::default());
         insta::assert_snapshot!(result.text);
     });
 }
@@ -25,7 +25,7 @@ fn anchors_point_at_identical_text() {
         let dir = new_path.parent().expect("fixture files sit in a directory");
         let old = fs::read_to_string(dir.join("old.tex")).unwrap();
         let new = fs::read_to_string(new_path).unwrap();
-        let result = difftex::diff(&old, &new, &difftex::Options::default());
+        let result = difftexr::diff(&old, &new, &difftexr::Options::default());
         let mut previous_end = 0;
         for anchor in &result.anchors {
             assert!(anchor.output >= previous_end, "anchors overlap in {dir:?}");

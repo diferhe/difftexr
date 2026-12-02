@@ -25,7 +25,7 @@ impl Project {
     fn new(files: &[(&str, &str)]) -> Self {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("difftex-proxy-{}-{n}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("difftexr-proxy-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for (name, text) in files {
             let path = dir.join(name);

@@ -183,7 +183,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "difftex"
+name = "difftexr"
 version = "0.1.0"
 dependencies = [
  "anyhow",

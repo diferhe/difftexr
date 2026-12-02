@@ -7,7 +7,7 @@ input_file: tests/fixtures/units/new.tex
 %DIF < \usepackage[numbers]{natbib}
 \usepackage{siunitx}
 %DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
-%DIF UNDERLINE PREAMBLE (difftex)
+%DIF UNDERLINE PREAMBLE (difftexr)
 \makeatletter
 \@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
 \makeatother

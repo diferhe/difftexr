@@ -1,7 +1,7 @@
 //! Writes the output document, including the latexdiff markup commands.
 //!
 //! The markup follows latexdiff so that its styles and `latexrevise` work on
-//! difftex output:
+//! difftexr output:
 //!
 //! * `\DIFaddbegin ... \DIFaddend` and `\DIFdelbegin ... \DIFdelend` surround
 //!   every change.
@@ -131,7 +131,7 @@ impl Writer {
     /// Writes `command` on a line of its own that ends in `%DIFAUXCMD`.
     ///
     /// Such commands belong to neither version of the document. They are
-    /// added by difftex to keep the output valid. `latexrevise` removes every line
+    /// added by difftexr to keep the output valid. `latexrevise` removes every line
     /// that ends in `%DIFAUXCMD`.
     pub fn auxiliary_line(&mut self, command: &str) {
         // The command needs a line of its own. A `%` ends the current line
@@ -258,8 +258,8 @@ pub fn preamble_extension(style: Style) -> String {
     };
     let mut text = String::from(EXTENSION_BEGIN);
     text.push_str(match style {
-        Style::Underline => "%DIF UNDERLINE PREAMBLE (difftex)\n",
-        Style::Cfont => "%DIF CFONT PREAMBLE (difftex)\n",
+        Style::Underline => "%DIF UNDERLINE PREAMBLE (difftexr)\n",
+        Style::Cfont => "%DIF CFONT PREAMBLE (difftexr)\n",
     });
     text.push_str(packages);
     text.push_str(&format!(

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Checks difftex against the fixtures in the directory given as the first
+# Checks difftexr against the fixtures in the directory given as the first
 # argument (default: tests/fixtures). A fixture is either a directory with an
 # old.tex and a new.tex, or a line in roundtrip-cases.txt in that directory.
 # For each fixture it checks that:
 #
 #   1. old.tex and new.tex compile on their own,
-#   2. the output of difftex compiles, in every style,
+#   2. the output of difftexr compiles, in every style,
 #   3. latexrevise turns the output back into new.tex (accepting all changes)
 #      and into old.tex (declining all changes), and both of those compile.
 #      Comments and the amount of whitespace are ignored when comparing, but
@@ -14,13 +14,13 @@
 # Fixtures without \begin{document} are fragments, so only the comparison
 # in step 3 runs for them.
 #
-# Needs pdflatex, latexrevise and perl on the PATH. The difftex binary is
-# taken from $DIFFTEX if set, and from the PATH otherwise.
+# Needs pdflatex, latexrevise and perl on the PATH. The difftexr binary is
+# taken from $DIFFTEXR if set, and from the PATH otherwise.
 
 set -euo pipefail
 
 fixtures=$(realpath "${1:-tests/fixtures}")
-difftex=$(realpath "$(command -v "${DIFFTEX:-difftex}")")
+difftexr=$(realpath "$(command -v "${DIFFTEXR:-difftexr}")")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failures=0
@@ -72,7 +72,7 @@ check() {
   fi
 
   for style in underline cfont; do
-    "$difftex" --style "$style" old.tex new.tex -o "diff-$style.tex" 2> /dev/null
+    "$difftexr" --style "$style" old.tex new.tex -o "diff-$style.tex" 2> /dev/null
     if $full_document; then
       compile "$dir/diff-$style.tex" || fail "$name: output in $style style does not compile"
     fi

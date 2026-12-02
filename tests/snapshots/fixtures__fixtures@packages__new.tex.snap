@@ -8,7 +8,7 @@ input_file: tests/fixtures/packages/new.tex
 %DIF < \newcommand%hi
 %DIF < {\gone}{x}
 %DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
-%DIF UNDERLINE PREAMBLE (difftex)
+%DIF UNDERLINE PREAMBLE (difftexr)
 \makeatletter
 \@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
 \makeatother

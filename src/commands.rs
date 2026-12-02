@@ -1,4 +1,4 @@
-//! What difftex knows about individual LaTeX commands and environments.
+//! What difftexr knows about individual LaTeX commands and environments.
 //!
 //! Two separate questions are answered here:
 //!
@@ -6,7 +6,7 @@
 //!   parser can keep a command together with its arguments.
 //! * The *safety class* of a command: whether it can sit inside the argument
 //!   of `\DIFadd` and `\DIFdel`. This follows the role of latexdiff's
-//!   SAFECMD list. Commands that difftex does not know are treated as unsafe.
+//!   SAFECMD list. Commands that difftexr does not know are treated as unsafe.
 
 use std::collections::HashSet;
 
@@ -58,7 +58,7 @@ const CITE: Spec = spec("oom", &[], Safety::ColourOnly);
 const COLOUR_ONLY_ONE: Spec = spec("m", &[], Safety::ColourOnly);
 
 /// Looks up the specification of `\name`. Returns `None` for commands that
-/// difftex does not know.
+/// difftexr does not know.
 pub fn command(name: &str) -> Option<Spec> {
     Some(match name {
         // Symbols and logos that typeset a fixed piece of text.
@@ -262,7 +262,7 @@ pub fn has_amsmath(packages: &HashSet<String>) -> bool {
 }
 
 /// Returns the packages that define `\name`, if it comes from a package
-/// that difftex knows. The command exists if any one of them is loaded.
+/// that difftexr knows. The command exists if any one of them is loaded.
 pub fn defining_packages(name: &str) -> &'static [&'static str] {
     match name {
         "citet" | "citep" | "citealp" | "citealt" | "Citet" | "Citep" | "citeauthor"
@@ -307,7 +307,7 @@ pub fn takes_verbatim_argument(name: &str) -> bool {
     matches!(name, "url" | "path" | "href")
 }
 
-/// How difftex compares and marks up an environment.
+/// How difftexr compares and marks up an environment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvClass {
     /// The body is ordinary text and is compared like the rest of the document.
@@ -357,7 +357,7 @@ pub fn environment(name: &str) -> EnvClass {
 }
 
 /// Returns the arguments that follow `\begin{name}`, using the same letters
-/// as [`Spec::args`]. Returns `None` for environments that difftex does not
+/// as [`Spec::args`]. Returns `None` for environments that difftexr does not
 /// know. For those, the parser takes any arguments written directly after
 /// `\begin{name}`.
 pub fn environment_args(name: &str) -> Option<&'static str> {
