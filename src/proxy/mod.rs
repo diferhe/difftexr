@@ -29,7 +29,7 @@ pub use run::{root_argument, run};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
-use crate::project::{self, Disk, Files};
+use crate::project::{self, Disk, Files, directory_of, line_at, line_starts, tidy};
 use crate::{Options, diff};
 use buffer::Buffer;
 use wire::{Format, Value};
@@ -95,10 +95,7 @@ impl Session {
     fn new(root: &Path, old: Box<dyn Files>, options: Options, format: Format) -> Self {
         // texpresso resolves symbolic links in the whole root path.
         let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
-        let root_dir = match root.parent() {
-            Some(dir) if !dir.as_os_str().is_empty() => dir.to_owned(),
-            _ => PathBuf::from("."),
-        };
+        let root_dir = directory_of(&root);
         let root_name = root.file_name().map_or_else(PathBuf::new, PathBuf::from);
         Self {
             root_dir,
@@ -228,20 +225,15 @@ impl Session {
             return messages;
         };
         // `items[0]` is the verb, so argument `i` is `items[i + 1]`.
-        let source = items
+        let resolved = items
             .get(path + 1)
             .and_then(Value::as_str)
-            .and_then(|name| self.source_of(name))
-            .filter(|source| self.files.contains_key(source));
+            .and_then(|name| self.tracked_for_editor(name));
         let line = items.get(path + 2).and_then(Value::as_int);
-        if let (Some(source), Some(line)) = (source, line) {
-            let tracked = &self.files[&source];
-            let target = tracked
-                .latest_name
-                .clone()
-                .unwrap_or_else(|| self.wire_name(&source));
+        if let (Some((tracked, target)), Some(line)) = (resolved, line) {
+            let marked = tracked.marked_line(line.max(1) as usize) as i64;
             items[path + 1] = Value::Str(target);
-            items[path + 2] = Value::Int(tracked.marked_line(line.max(1) as usize) as i64);
+            items[path + 2] = Value::Int(marked);
             if let Some(slot) = column.and_then(|c| items.get_mut(c + 1)) {
                 *slot = Value::Int(0);
             }
@@ -264,17 +256,12 @@ impl Session {
             return messages;
         };
         // `items[0]` is the verb, so argument `i` is `items[i + 1]`.
-        let source = items
+        let resolved = items
             .get(2)
             .and_then(Value::as_str)
-            .and_then(|name| self.source_of(name));
-        let tracked = source.as_ref().and_then(|source| self.files.get(source));
+            .and_then(|name| self.tracked_for_editor(name));
         let offset = items.get(3).and_then(Value::as_int);
-        if let (Some(source), Some(tracked), Some(offset)) = (&source, tracked, offset) {
-            let target = tracked
-                .latest_name
-                .clone()
-                .unwrap_or_else(|| self.wire_name(source));
+        if let (Some((tracked, target)), Some(offset)) = (resolved, offset) {
             let real = tracked
                 .buffer
                 .as_ref()
@@ -331,11 +318,7 @@ impl Session {
                 let name = figure.member("file")?.as_str()?;
                 let line = figure.member("line")?.as_int()?;
                 let end = figure.member("endLine")?.as_int()?;
-                let tracked = self.files.get(&self.source_of(name)?)?;
-                let name = tracked
-                    .editor_name
-                    .clone()
-                    .unwrap_or_else(|| name.to_owned());
+                let (tracked, name) = self.tracked_for_texpresso(name)?;
                 let line = tracked.real_line(line.max(1) as usize);
                 let end = tracked.real_line((end - 1).max(1) as usize) + 1;
                 Some((name, line, end))
@@ -365,16 +348,13 @@ impl Session {
         let args = message.args();
         match message.verb() {
             Some("synctex") => {
-                let target = args
+                let translated = args
                     .first()
                     .and_then(Value::as_str)
-                    .and_then(|name| self.source_of(name).map(|source| (name.to_owned(), source)));
-                let line = args.get(1).and_then(Value::as_int);
-                match (target, line) {
-                    (Some((name, source)), Some(line)) if self.files.contains_key(&source) => {
-                        let tracked = &self.files[&source];
-                        let real_line = tracked.real_line(line.max(1) as usize);
-                        let name = tracked.editor_name.clone().unwrap_or(name);
+                    .zip(args.get(1).and_then(Value::as_int))
+                    .and_then(|(name, line)| self.translate_to_editor(name, line));
+                match translated {
+                    Some((name, real_line)) => {
                         // The column refers to the marked-up line, so it is
                         // reported as unknown (-1). Further fields, such as
                         // the clicked word that the texpresso fork adds, are
@@ -391,7 +371,7 @@ impl Session {
                             self.format,
                         ))]
                     }
-                    _ => vec![Message::ToEditor(message)],
+                    None => vec![Message::ToEditor(message)],
                 }
             }
             // The answer to an inverse search of the headless preview:
@@ -404,13 +384,7 @@ impl Session {
                 let translated = items.get(5).and_then(|location| {
                     let name = location.member("file")?.as_str()?;
                     let line = location.member("line")?.as_int()?;
-                    let source = self.source_of(name)?;
-                    let tracked = self.files.get(&source)?;
-                    let name = tracked
-                        .editor_name
-                        .clone()
-                        .unwrap_or_else(|| name.to_owned());
-                    Some((name, tracked.real_line(line.max(1) as usize)))
+                    self.translate_to_editor(name, line)
                 });
                 if let (Some((name, line)), Some(location)) = (translated, items.get_mut(5)) {
                     if let Some(file) = location.member_mut("file") {
@@ -522,9 +496,7 @@ impl Session {
         let format = self.format;
         let tracked = self.files.get_mut(source).expect("checked above");
         tracked.lines = lines;
-        tracked.line_starts = std::iter::once(0)
-            .chain(result.text.match_indices('\n').map(|(i, _)| i + 1))
-            .collect();
+        tracked.line_starts = line_starts(&result.text);
         tracked
             .names
             .iter()
@@ -583,6 +555,37 @@ impl Session {
         let is_tex = source.extension().is_some_and(|e| e == "tex");
         (is_tex || source == self.root).then_some(source)
     }
+
+    /// Looks up a tracked file named by the editor and returns its state
+    /// together with the name that texpresso uses for it.
+    fn tracked_for_editor(&self, name: &str) -> Option<(&Tracked, String)> {
+        let source = self.source_of(name)?;
+        let tracked = self.files.get(&source)?;
+        let target = tracked
+            .latest_name
+            .clone()
+            .unwrap_or_else(|| self.wire_name(&source));
+        Some((tracked, target))
+    }
+
+    /// Looks up a tracked file named by texpresso and returns its state
+    /// together with the name that the editor uses for it.
+    fn tracked_for_texpresso(&self, name: &str) -> Option<(&Tracked, String)> {
+        let source = self.source_of(name)?;
+        let tracked = self.files.get(&source)?;
+        let editor_name = tracked
+            .editor_name
+            .clone()
+            .unwrap_or_else(|| name.to_owned());
+        Some((tracked, editor_name))
+    }
+
+    /// Maps a file name and 1-based marked-up line from texpresso back to the
+    /// editor's file name and current line.
+    fn translate_to_editor(&self, name: &str, marked_line: i64) -> Option<(String, usize)> {
+        let (tracked, editor_name) = self.tracked_for_texpresso(name)?;
+        Some((editor_name, tracked.real_line(marked_line.max(1) as usize)))
+    }
 }
 
 /// Applies an edit message to `buffer`, with the arguments that texpresso
@@ -633,21 +636,12 @@ impl Tracked {
 /// Returns, for each line of the marked-up text, the line of `new` that it
 /// comes from, counted from 1.
 fn real_lines(result: &crate::Diff, new: &str) -> Vec<usize> {
-    let new_starts: Vec<usize> = std::iter::once(0)
-        .chain(new.match_indices('\n').map(|(i, _)| i + 1))
-        .collect();
-    let text = &result.text;
-    let mut lines = Vec::new();
-    let mut start = 0;
-    while start < text.len() || lines.is_empty() {
-        let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
-        let line = &text[start..end];
-        let first = start + (line.len() - line.trim_start().len());
-        let source = result.source_position(first);
-        lines.push(new_starts.partition_point(|&s| s <= source).max(1));
-        start = end + 1;
-    }
-    lines
+    let new_starts = line_starts(new);
+    result
+        .line_source_positions()
+        .into_iter()
+        .map(|source| line_at(&new_starts, source))
+        .collect()
 }
 
 /// Returns `path` relative to `base`, with `..` where `path` lies outside
@@ -669,21 +663,6 @@ fn relative_to(path: &Path, base: &Path) -> Option<PathBuf> {
         relative.push(component);
     }
     Some(relative)
-}
-
-/// Resolves `.` and `..` where possible and keeps a leading `..`.
-fn tidy(path: &Path) -> PathBuf {
-    let mut parts: Vec<Component> = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir if matches!(parts.last(), Some(Component::Normal(_))) => {
-                parts.pop();
-            }
-            _ => parts.push(component),
-        }
-    }
-    parts.iter().collect()
 }
 
 #[cfg(test)]

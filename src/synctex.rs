@@ -36,24 +36,11 @@ impl LineMap {
     /// Builds the map for `diff`, the result of comparing against
     /// `new`. `files` holds the absolute paths of `new.files`.
     pub fn new(diff: &Diff, new: &Flattened, output: PathBuf, files: Vec<PathBuf>) -> Self {
-        let text = &diff.text;
-        let mut lines = Vec::new();
-        let mut start = 0;
-        loop {
-            let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
-            // The first visible character of the line shows best where the
-            // line comes from, because leading spaces may belong to markup.
-            let line = &text[start..end];
-            let first = start + (line.len() - line.trim_start().len());
-            lines.push(new.locate(diff.source_position(first)));
-            if end == text.len() {
-                break;
-            }
-            start = end + 1;
-            if start == text.len() {
-                break;
-            }
-        }
+        let lines = diff
+            .line_source_positions()
+            .into_iter()
+            .map(|pos| new.locate(pos))
+            .collect();
         Self {
             output,
             files,

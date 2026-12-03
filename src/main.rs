@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, ValueEnum};
-use difftexr::project::{self, Disk, Files, Flattened, GitRevision};
+use difftexr::project::{self, Disk, Files, Flattened, GitRevision, directory_of};
 use difftexr::proxy;
 use difftexr::synctex::{self, LineMap};
 use flate2::Compression;
@@ -280,13 +280,6 @@ impl Version {
             Some(root) => files.into_iter().map(|file| root.join(file)).collect(),
             None => Vec::new(),
         }
-    }
-}
-
-fn directory_of(path: &Path) -> PathBuf {
-    match path.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir.to_owned(),
-        _ => PathBuf::from("."),
     }
 }
 

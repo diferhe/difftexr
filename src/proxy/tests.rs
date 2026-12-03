@@ -1,20 +1,7 @@
-use std::collections::HashMap;
-use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-
-/// The old version of the files, held in memory.
-struct Memory(HashMap<PathBuf, String>);
-
-impl Files for Memory {
-    fn read(&self, path: &Path) -> io::Result<String> {
-        self.0
-            .get(path)
-            .cloned()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-    }
-}
+use crate::project::MemoryFiles;
 
 /// A directory with the new version, removed when the test ends.
 struct Project {
@@ -47,14 +34,9 @@ impl Project {
 
     /// A session whose root document is `root`, relative to the project.
     fn session_at(&self, root: &str, old: &[(&str, &str)]) -> Session {
-        let old = Memory(
-            old.iter()
-                .map(|(name, text)| (PathBuf::from(name), (*text).to_owned()))
-                .collect(),
-        );
         Session::new(
             &self.dir.join(root),
-            Box::new(old),
+            Box::new(MemoryFiles::from_slice(old)),
             Options::default(),
             Format::Sexp,
         )
@@ -380,12 +362,7 @@ fn json(line: &str) -> Value {
 fn translates_the_searches_of_the_headless_preview() {
     let new_main = MAIN.replace("Old words.\n", "Old words.\n\nAn added paragraph.\n");
     let project = Project::new(&[("main.tex", &new_main), ("ch.tex", "x\n")]);
-    let old = Memory(
-        [("main.tex", MAIN), ("ch.tex", "x\n")]
-            .iter()
-            .map(|(n, t)| (PathBuf::from(n), (*t).to_owned()))
-            .collect(),
-    );
+    let old = MemoryFiles::from_slice(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
     let mut session = Session::new(
         &project.dir.join("main.tex"),
         Box::new(old),
@@ -445,12 +422,10 @@ fn prepares_edits_at_the_start_of_the_marked_up_line() {
     let project = Project::new(&[("main.tex", &new_main), ("ch.tex", "x\n")]);
     let mut session = Session::new(
         &project.dir.join("main.tex"),
-        Box::new(Memory(
-            [("main.tex", MAIN), ("ch.tex", "x\n")]
-                .iter()
-                .map(|(n, t)| (PathBuf::from(n), (*t).to_owned()))
-                .collect(),
-        )),
+        Box::new(MemoryFiles::from_slice(&[
+            ("main.tex", MAIN),
+            ("ch.tex", "x\n"),
+        ])),
         Options::default(),
         Format::Json,
     );
@@ -488,12 +463,10 @@ fn maps_the_figures_in_image_headers_to_the_editor_text() {
     let project = Project::new(&[("main.tex", &new_main), ("ch.tex", "x\n")]);
     let mut session = Session::new(
         &project.dir.join("main.tex"),
-        Box::new(Memory(
-            [("main.tex", MAIN), ("ch.tex", "x\n")]
-                .iter()
-                .map(|(n, t)| (PathBuf::from(n), (*t).to_owned()))
-                .collect(),
-        )),
+        Box::new(MemoryFiles::from_slice(&[
+            ("main.tex", MAIN),
+            ("ch.tex", "x\n"),
+        ])),
         Options::default(),
         Format::Json,
     );
@@ -532,5 +505,26 @@ fn included_files_know_the_text_macros_of_the_root() {
     let mut session = project.session(&[("main.tex", &main), ("ch.tex", "x\n")]);
     let messages = session.start();
     let chapter = opened(&messages, &project.path("ch.tex")).unwrap();
+    assert!(chapter.contains("\\red{\\DIFadd{new}}"), "{chapter}");
+}
+
+#[test]
+fn included_files_pick_up_external_edits_to_an_unopened_root() {
+    let project = Project::new(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    session.start();
+
+    let updated_main = MAIN.replace(
+        "\\begin{document}",
+        "\\newcommand{\\red}[1]{\\textcolor{red}{#1}}\n\\begin{document}",
+    );
+    std::fs::write(project.dir.join("main.tex"), &updated_main).unwrap();
+
+    let chapter_name = project.path("ch.tex");
+    session.handle_editor(sexp(&format!(
+        "(open \"{chapter_name}\" \"x \\\\red{{new}}\\n\")"
+    )));
+    let messages = session.flush();
+    let chapter = opened(&messages, &chapter_name).unwrap();
     assert!(chapter.contains("\\red{\\DIFadd{new}}"), "{chapter}");
 }

@@ -72,10 +72,7 @@ impl GitRevision {
                 break;
             };
             missing.push(name.to_owned());
-            existing = match existing.parent() {
-                Some(parent) if !parent.as_os_str().is_empty() => parent.to_owned(),
-                _ => PathBuf::from("."),
-            };
+            existing = directory_of(&existing);
         }
         let top = git_line(&existing, &["rev-parse", "--show-toplevel"])?;
         let mut prefix = PathBuf::from(git_line(&existing, &["rev-parse", "--show-prefix"])?);
@@ -221,9 +218,17 @@ fn normalise(path: &Path) -> Option<PathBuf> {
     Some(parts.iter().collect())
 }
 
+/// Returns the parent directory of `path`, or `.` if `path` has none.
+pub fn directory_of(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.to_owned(),
+        _ => PathBuf::from("."),
+    }
+}
+
 /// Resolves `.` and `..` where possible and keeps a leading `..`, so that
 /// two names for the same file compare equal.
-fn tidy(path: &Path) -> PathBuf {
+pub(crate) fn tidy(path: &Path) -> PathBuf {
     let mut parts: Vec<Component> = Vec::new();
     for component in path.components() {
         match component {
@@ -275,8 +280,7 @@ impl Flattened {
             return (0, 1);
         };
         let source = origin.source + (offset - origin.output).min(origin.len);
-        let starts = &self.line_starts[origin.file];
-        (origin.file, starts.partition_point(|&s| s <= source).max(1))
+        (origin.file, line_at(&self.line_starts[origin.file], source))
     }
 }
 
@@ -318,10 +322,16 @@ impl Piece {
 }
 
 /// Returns the start of each line of `text`.
-fn line_starts(text: &str) -> Vec<usize> {
+pub(crate) fn line_starts(text: &str) -> Vec<usize> {
     std::iter::once(0)
         .chain(text.match_indices('\n').map(|(i, _)| i + 1))
         .collect()
+}
+
+/// Returns the 1-based line number that contains byte `offset`, using line
+/// starts produced by [`line_starts`].
+pub(crate) fn line_at(starts: &[usize], offset: usize) -> usize {
+    starts.partition_point(|&s| s <= offset).max(1)
 }
 
 /// Reads the main file and, if `inline` is set, replaces `\input`,
@@ -709,30 +719,38 @@ fn document_body(text: &str) -> &str {
         .unwrap_or(text)
 }
 
+/// Files held in memory, for unit tests across modules.
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashMap;
+pub(crate) struct MemoryFiles(std::collections::HashMap<PathBuf, String>);
 
-    /// Files held in memory, for tests.
-    struct Memory(HashMap<PathBuf, String>);
-
-    impl Files for Memory {
-        fn read(&self, path: &Path) -> io::Result<String> {
-            self.0
-                .get(path)
-                .cloned()
-                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-        }
-    }
-
-    fn flatten(files: &[(&str, &str)]) -> Flattened {
-        let memory = Memory(
+#[cfg(test)]
+impl MemoryFiles {
+    pub(crate) fn from_slice(files: &[(&str, &str)]) -> Self {
+        Self(
             files
                 .iter()
                 .map(|(path, text)| (PathBuf::from(path), (*text).to_owned()))
                 .collect(),
-        );
+        )
+    }
+}
+
+#[cfg(test)]
+impl Files for MemoryFiles {
+    fn read(&self, path: &Path) -> io::Result<String> {
+        self.0
+            .get(path)
+            .cloned()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flatten(files: &[(&str, &str)]) -> Flattened {
+        let memory = MemoryFiles::from_slice(files);
         read(&memory, Path::new("main.tex"), true).unwrap()
     }
 

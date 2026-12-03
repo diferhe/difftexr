@@ -124,6 +124,23 @@ impl Diff {
             None => 0,
         }
     }
+
+    /// Returns, for each line of [`Diff::text`], the byte position in the new
+    /// version that the first visible character of the line comes from.
+    /// Leading spaces are skipped because they may belong to markup.
+    pub(crate) fn line_source_positions(&self) -> Vec<usize> {
+        let text = &self.text;
+        let mut positions = Vec::new();
+        let mut start = 0;
+        while start < text.len() || positions.is_empty() {
+            let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
+            let line = &text[start..end];
+            let first = start + (line.len() - line.trim_start().len());
+            positions.push(self.source_position(first));
+            start = end + 1;
+        }
+        positions
+    }
 }
 
 /// Returns the definitions of the markup commands for the style and math
