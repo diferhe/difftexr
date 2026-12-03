@@ -5,10 +5,11 @@
 //! After an intended change in the output, review and accept the new
 //! snapshots with `cargo insta review`.
 
+use std::fmt::Write as _;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use difftexr::{CitationMarkup, MathMarkup, Options};
+use difftexr::{CitationMarkup, MathMarkup, Options, Style};
 
 fn read_pair(new_path: &Path) -> (String, String) {
     let dir = new_path.parent().expect("fixture files sit in a directory");
@@ -138,4 +139,140 @@ fn key_citation_fixtures_take_the_key_path() {
         let text = difftexr::diff(&old, &new, &fixture_options(new_path, MathMarkup::Whole)).text;
         assert!(text.contains("\\DIFcitekeys{"), "{new_path:?}");
     });
+}
+
+/// Decodes one body from `roundtrip-cases.txt` into the document that
+/// `scripts/check-fixtures.sh` builds. That script expands the body with
+/// `printf %b`, which interprets every backslash escape. The cases only use
+/// `\n` and `\\` today, so this helper decodes just those two. Its decoding
+/// must stay in step with `printf %b` if a case ever uses another escape.
+fn decode_short_case(raw: &str) -> String {
+    let mut body = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            body.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => body.push('\n'),
+            Some('\\') => body.push('\\'),
+            other => panic!("unsupported backslash escape {other:?} in {raw:?}"),
+        }
+    }
+    format!(
+        "\\documentclass{{article}}\n\\usepackage{{amsmath}}\n\\begin{{document}}\n{body}\n\\end{{document}}\n"
+    )
+}
+
+/// Renders the output text and every `(output, source, len)` anchor triple for
+/// all directory fixtures and all short cases in `roundtrip-cases.txt`, across
+/// both math modes and both styles.
+fn render_baseline() -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut dirs: Vec<(String, PathBuf)> = fs::read_dir(&root)
+        .expect("tests/fixtures directory exists")
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            path.is_dir().then(|| {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                (name, path.join("new.tex"))
+            })
+        })
+        .collect();
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let math_modes = [(MathMarkup::Whole, "whole"), (MathMarkup::Fine, "fine")];
+    let styles = [(Style::Underline, "underline"), (Style::Cfont, "cfont")];
+    let mut out = String::new();
+
+    let mut append_record = |name: &str, old: &str, new: &str, base: Options| {
+        for (math_markup, math_label) in math_modes {
+            for (style, style_label) in styles {
+                let options = Options {
+                    style,
+                    math_markup,
+                    ..base.clone()
+                };
+                let result = difftexr::diff(old, new, &options);
+                let _ = writeln!(
+                    out,
+                    "=== fixture={name} math={math_label} style={style_label} bytes={} anchors={} ===",
+                    result.text.len(),
+                    result.anchors.len()
+                );
+                out.push_str(&result.text);
+                if !result.text.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str("--- anchors ---\n");
+                for anchor in &result.anchors {
+                    let _ = writeln!(
+                        out,
+                        "({}, {}, {})",
+                        anchor.output, anchor.source, anchor.len
+                    );
+                }
+                out.push_str("=== end ===\n");
+            }
+        }
+    };
+
+    for (name, new_path) in &dirs {
+        let (old, new) = read_pair(new_path);
+        let base = fixture_options(new_path, MathMarkup::Whole);
+        append_record(name, &old, &new, base);
+    }
+
+    let cases_text =
+        fs::read_to_string(root.join("roundtrip-cases.txt")).expect("roundtrip-cases.txt exists");
+    let mut number = 0usize;
+    for line in cases_text.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        number += 1;
+        let (old_raw, new_raw) = line
+            .split_once('|')
+            .expect("each short case separates old and new with |");
+        let old = decode_short_case(old_raw);
+        let new = decode_short_case(new_raw);
+        append_record(&format!("case-{number}"), &old, &new, Options::default());
+    }
+    out
+}
+
+/// Compares the full fixture and anchor output with the file named in
+/// `DIFFTEXR_BASELINE`, or writes that file when `DIFFTEXR_UPDATE_BASELINE=1`.
+#[test]
+#[ignore]
+fn baseline_text_and_anchors() {
+    let path = PathBuf::from(
+        std::env::var("DIFFTEXR_BASELINE").expect("set DIFFTEXR_BASELINE to a file path"),
+    );
+    let actual = render_baseline();
+    if std::env::var("DIFFTEXR_UPDATE_BASELINE").as_deref() == Ok("1") {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create baseline parent directory");
+        }
+        fs::write(&path, actual).expect("write baseline file");
+        return;
+    }
+    let expected = fs::read_to_string(&path).expect("read baseline file");
+    if actual != expected {
+        let line = actual
+            .lines()
+            .zip(expected.lines())
+            .enumerate()
+            .find(|(_, (a, e))| a != e)
+            .map(|(i, (a, e))| format!("line {}: actual {a:?} != expected {e:?}", i + 1))
+            .unwrap_or_else(|| {
+                format!(
+                    "length differs: actual {} bytes vs expected {} bytes",
+                    actual.len(),
+                    expected.len()
+                )
+            });
+        panic!("baseline mismatch at {line}");
+    }
 }
