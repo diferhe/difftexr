@@ -1,0 +1,58 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/citations-keys-natbib/new.tex
+---
+\documentclass{article}
+\usepackage[numbers,sort&compress]{natbib}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftexr)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\RequirePackage{cancel}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{\ifmmode\begingroup\color{blue}#1\endgroup\else{\color{blue}#1}\fi}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\color{red}\ifmmode\cancel{#1}\else #1\fi}}
+\ProvideDocumentCommand\DIFcitekeys{+m+m}{#1}
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFcitekeys\@secondoftwo}}{}}
+\makeatother
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
+  \let\DIFdel\@gobble\let\DIFdelFL\@gobble
+  \let\DIFaddbegin\@empty\let\DIFaddend\@empty
+  \let\DIFdelbegin\@empty\let\DIFdelend\@empty
+  \let\DIFaddbeginFL\@empty\let\DIFaddendFL\@empty
+  \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
+\makeatother
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+Earlier work \DIFdelbegin %DIFDELCMD < \citep{alpha,beta,gamma} %%%
+\DIFdelend %
+\DIFcitekeys{\citep{alpha}\DIFdelFL{\citep{beta}}\citep{gamma}\DIFaddFL{\citep{delta}} }{%DIFAUXCMD
+\DIFaddbegin \DIFaddFL{\citep{alpha,gamma,delta} }\DIFaddend %
+}%DIFAUXCMD
+showed this.
+As \DIFdelbegin \DIFdelFL{\citet{beta} }\DIFdelend \DIFaddbegin \DIFaddFL{\citet{beta,delta} }\DIFaddend noted, it works.
+\begin{thebibliography}{9}
+\bibitem[Alpha(2020)]{alpha} A. Alpha, First paper.
+\bibitem[Beta(2021)]{beta} B. Beta, Second paper.
+\bibitem[Gamma(2022)]{gamma} C. Gamma, Third paper.
+\bibitem[Delta(2023)]{delta} D. Delta, Fourth paper.
+\end{thebibliography}
+\end{document}

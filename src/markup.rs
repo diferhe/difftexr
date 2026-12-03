@@ -271,7 +271,7 @@ const EXTENSION_END: &str = "%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
 /// `\ProvideDocumentCommand`, so definitions that the document already has
 /// take precedence. `\DIFadd` and `\DIFdel` are robust, so they also work in
 /// section titles and captions.
-pub fn preamble_extension(style: Style, math: MathMarkup) -> String {
+pub fn preamble_extension(style: Style, math: MathMarkup, citation_keys: bool) -> String {
     let (packages, add, del) = match style {
         Style::Underline => (
             // Loading ulem again with different options would be an error,
@@ -344,6 +344,19 @@ pub fn preamble_extension(style: Style, math: MathMarkup) -> String {
              {\\ifmmode{\\color{red}\\cancel{#1}}\\else\\DIFdel{#1}\\fi}\n",
         ),
     });
+    // Per-key citation markup: \DIFcitekeys typesets the citation split by
+    // key (its first argument) and drops the real new citation (its second),
+    // which is only there for latexrevise. In bookmarks it gives the new
+    // citation.
+    if citation_keys {
+        text.push_str(concat!(
+            "\\ProvideDocumentCommand\\DIFcitekeys{+m+m}{#1}\n",
+            "\\makeatletter\n",
+            "\\AtBeginDocument{\\@ifpackageloaded{hyperref}{\\pdfstringdefDisableCommands{%\n",
+            "  \\let\\DIFcitekeys\\@secondoftwo}}{}}\n",
+            "\\makeatother\n",
+        ));
+    }
     // With hyperref, section titles also go into the PDF bookmarks, which
     // can only hold plain text. There the markup shows the new text only.
     text.push_str(concat!(

@@ -73,6 +73,9 @@ pub struct Differ<'a> {
     /// In the new version, `\autocite` puts citations in footnotes, so a
     /// deleted one is commented out.
     pub autocite_footnotes: bool,
+    /// Changed citations are marked key by key
+    /// (see [`crate::CitationMarkup::Keys`]).
+    pub citation_keys: bool,
     /// Changes inside equations are marked term by term
     /// (see [`crate::MathMarkup::Fine`]).
     pub fine_math: bool,
@@ -330,6 +333,45 @@ fn push_node_key(src: &str, node: &Node, key: &mut String) {
 /// Returns a label for atoms that can be compared from the inside when they
 /// change: commands with text arguments, groups, and environments with text
 /// inside. Atoms with the same label are compared recursively.
+/// Returns true for the citation commands that are marked key by key in
+/// [`crate::CitationMarkup::Keys`]. Others, such as `\citet` or `\autocite`,
+/// do not split cleanly by key: they print authors with separators, or make
+/// footnotes.
+fn is_key_citation(name: &str) -> bool {
+    matches!(name, "cite" | "citep" | "parencite")
+}
+
+/// The shape of a citation that may be compared key by key.
+fn citation_shape(atom: &Atom) -> Option<String> {
+    atom.node
+        .as_command()
+        .filter(|c| is_key_citation(&c.name))
+        .map(|c| format!("cite:{}", c.name))
+}
+
+/// Returns the keys of a citation that has only its braced key argument,
+/// with plain keys and no duplicates. Returns `None` for anything else, such
+/// as a citation with a note, natbib's `*key`, or a macro among the keys.
+fn citation_keys(src: &str, command: &Command) -> Option<Vec<String>> {
+    let [arg] = command.args.as_slice() else {
+        return None;
+    };
+    if arg.kind != ArgKind::Required || arg.inner.end >= arg.span.end {
+        return None;
+    }
+    let keys: Vec<String> = src[arg.inner.clone()]
+        .split(',')
+        .map(|k| k.trim().to_owned())
+        .collect();
+    let plain = |k: &String| {
+        !k.is_empty()
+            && k.chars()
+                .all(|c| c.is_ascii_alphanumeric() || ":-_./+".contains(c))
+    };
+    let unique: HashSet<&String> = keys.iter().collect();
+    (keys.iter().all(plain) && unique.len() == keys.len()).then_some(keys)
+}
+
 fn shape(atom: &Atom, fine_math: bool, macros: &TextMacros) -> Option<String> {
     if fine_math {
         // In fine mode, two versions of an equation are compared term by
@@ -595,6 +637,7 @@ impl<'a> Differ<'a> {
             removed_packages: HashSet::new(),
             autocite_footnotes: false,
             fine_math: false,
+            citation_keys: false,
             text_macros: TextMacros::default(),
         }
     }
@@ -1073,16 +1116,25 @@ impl<'a> Differ<'a> {
     /// are shown as deleted and added.
     fn changed_atoms(&mut self, old: &[Atom], new: &[Atom], cx: Context) {
         let fine = self.fine_math;
+        let keys = self.citation_keys;
         let macros = &self.text_macros;
         let old_shapes: Vec<String> = old
             .iter()
             .enumerate()
-            .map(|(i, a)| shape(a, fine, macros).unwrap_or_else(|| format!("\0old{i}")))
+            .map(|(i, a)| {
+                shape(a, fine, macros)
+                    .or_else(|| keys.then(|| citation_shape(a)).flatten())
+                    .unwrap_or_else(|| format!("\0old{i}"))
+            })
             .collect();
         let new_shapes: Vec<String> = new
             .iter()
             .enumerate()
-            .map(|(i, a)| shape(a, fine, macros).unwrap_or_else(|| format!("\0new{i}")))
+            .map(|(i, a)| {
+                shape(a, fine, macros)
+                    .or_else(|| keys.then(|| citation_shape(a)).flatten())
+                    .unwrap_or_else(|| format!("\0new{i}"))
+            })
             .collect();
         let ops = diff_slices(Algorithm::Myers, &old_shapes, &new_shapes, self.deadline);
         for op in ops {
@@ -1104,6 +1156,9 @@ impl<'a> Differ<'a> {
         // A space that only one version has is shown as deleted or added,
         // which needs the atoms to be shown that way too.
         let has_lead = old.lead.is_some() || new.lead.is_some();
+        if self.citation_keys && !has_lead && self.modified_citation(old, new, cx) {
+            return;
+        }
         let done = !has_lead
             && match (&old.node.kind, &new.node.kind) {
                 (NodeKind::Command(o), NodeKind::Command(n)) => {
@@ -1248,6 +1303,84 @@ impl<'a> Differ<'a> {
             }
             EnvClass::Math | EnvClass::Verbatim | EnvClass::Opaque => false,
         }
+    }
+
+    // --- Citations key by key ---------------------------------------------------
+
+    /// Writes a changed citation key by key (see
+    /// [`crate::CitationMarkup::Keys`]). Returns false, without writing
+    /// anything, if the pair cannot be marked that way. It is then shown
+    /// whole.
+    ///
+    /// For `\cite{a,b} ` → `\cite{a,c} ` the output is:
+    ///
+    /// ```tex
+    /// \DIFdelbegin %DIFDELCMD < \cite{a,b} %%%
+    /// \DIFdelend %
+    /// \DIFcitekeys{\cite{a}\DIFdelFL{\cite{b}}\DIFaddFL{\cite{c}} }{%DIFAUXCMD
+    /// \DIFaddbegin \DIFaddFL{\cite{a,c} }\DIFaddend %
+    /// }%DIFAUXCMD
+    /// ```
+    ///
+    /// The old citation is commented out in the deleted region and the new
+    /// one is live in the added region, so latexrevise gives back each
+    /// version. `\DIFcitekeys` typesets its first argument, the citation
+    /// split by key, and drops the second. The lines that only hold the
+    /// wrapper end in `%DIFAUXCMD`, so latexrevise removes them in both
+    /// modes. The space after the citation goes with each version.
+    fn modified_citation(&mut self, old: &Atom, new: &Atom, cx: Context) -> bool {
+        let (Some(o), Some(n)) = (old.node.as_command(), new.node.as_command()) else {
+            return false;
+        };
+        if !is_key_citation(&n.name)
+            || o.name != n.name
+            || o.is_starred(self.old) != n.is_starred(self.new)
+            || !self.may_show_deleted(old.node.text(self.old))
+        {
+            return false;
+        }
+        let (Some(old_keys), Some(new_keys)) =
+            (citation_keys(self.old, o), citation_keys(self.new, n))
+        else {
+            return false;
+        };
+
+        let head = &self.new[n.head.clone()];
+        let cite = |keys: &[String]| format!("{head}{{{}}}", keys.join(","));
+        let mut display = String::new();
+        let ops = diff_slices(Algorithm::Myers, &old_keys, &new_keys, self.deadline);
+        for op in &ops {
+            let (old_range, new_range) = (op.old_range(), op.new_range());
+            if op.tag() == DiffTag::Equal {
+                display.push_str(&cite(&new_keys[new_range]));
+                continue;
+            }
+            if !old_range.is_empty() {
+                display.push_str(&format!("\\DIFdelFL{{{}}}", cite(&old_keys[old_range])));
+            }
+            if !new_range.is_empty() {
+                display.push_str(&format!("\\DIFaddFL{{{}}}", cite(&new_keys[new_range])));
+            }
+        }
+        // The display copy sits on one line, so a line break after the
+        // citation becomes a space there.
+        if new.trail.is_some() {
+            display.push(' ');
+        }
+
+        let wrapper = Context { float: true };
+        self.out.begin_deleted(cx);
+        self.out.comment_out(&self.old[old.span()]);
+        self.out.end_deleted(cx);
+        self.out
+            .auxiliary_line(&format!("\\DIFcitekeys{{{display}}}{{"));
+        self.out.begin_added(cx);
+        self.out.open_added(wrapper);
+        self.raw_new(new.span());
+        self.out.close();
+        self.out.end_added(cx);
+        self.out.auxiliary_line("}");
+        true
     }
 
     // --- Fine markup inside mathematics -------------------------------------------
@@ -2103,6 +2236,70 @@ mod tests {
         assert!(result.text.starts_with("\\abstract{"), "{}", result.text);
         assert!(result.text.contains("\\DIFdel{Old }"), "{}", result.text);
         assert!(result.text.contains("\\DIFadd{New }"), "{}", result.text);
+    }
+
+    fn keys(old: &str, new: &str) -> String {
+        let options = crate::Options {
+            citation_markup: crate::CitationMarkup::Keys,
+            ..crate::Options::default()
+        };
+        crate::diff(old, new, &options).text
+    }
+
+    #[test]
+    fn marks_citations_key_by_key() {
+        let out = keys("See \\cite{a,b} and.\n", "See \\cite{a,c} and.\n");
+        assert!(
+            out.contains(
+                "\\DIFcitekeys{\\cite{a}\\DIFdelFL{\\cite{b}}\\DIFaddFL{\\cite{c}} }{%DIFAUXCMD\n"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("%DIFDELCMD < \\cite{a,b} %%%"), "{out}");
+        assert!(
+            out.contains("\\DIFaddFL{\\cite{a,c} }\\DIFaddend %\n}%DIFAUXCMD"),
+            "{out}"
+        );
+        // Only added, only deleted, reordered.
+        let out = keys("\\citep{a}.\n", "\\citep{a,b}.\n");
+        assert!(out.contains("{\\citep{a}\\DIFaddFL{\\citep{b}}}"), "{out}");
+        let out = keys("\\parencite{a,b}.\n", "\\parencite{b}.\n");
+        assert!(
+            out.contains("{\\DIFdelFL{\\parencite{a}}\\parencite{b}}"),
+            "{out}"
+        );
+        let out = keys("\\cite{a,b}.\n", "\\cite{b,a}.\n");
+        assert!(out.contains("\\DIFcitekeys{"), "{out}");
+        // Inside a section title and a footnote, and before `~` or punctuation.
+        let out = keys("\\section{On \\cite{a}}\n", "\\section{On \\cite{b}}\n");
+        assert!(out.contains("\\section{On \\DIFdelbegin"), "{out}");
+        let out = keys(
+            "x\\footnote{See \\cite{a}.}\n",
+            "x\\footnote{See \\cite{b}.}\n",
+        );
+        assert!(out.contains("\\DIFcitekeys{"), "{out}");
+        let out = keys("\\cite{a}~x\n", "\\cite{b}~x\n");
+        assert!(out.contains("}%DIFAUXCMD\n~x"), "{out}");
+    }
+
+    #[test]
+    fn citations_that_do_not_split_are_marked_whole() {
+        let whole = |old: &str, new: &str| {
+            let out = keys(old, new);
+            assert!(!out.contains("\\DIFcitekeys"), "{out}");
+        };
+        whole("\\citep[p.~3]{a}\n", "\\citep[p.~3]{a,b}\n");
+        whole("\\cite{a}\n", "\\citep{a}\n");
+        whole("\\citet{a}\n", "\\citet{a,b}\n");
+        whole("\\citep{*a,b}\n", "\\citep{*a,c}\n");
+        whole("\\cite{\\key,b}\n", "\\cite{\\key,c}\n");
+        whole("\\cite{a,a}\n", "\\cite{a,b}\n");
+        // Whole mode is unchanged.
+        let out = crate::diff("\\cite{a,b}\n", "\\cite{a,c}\n", &crate::Options::default()).text;
+        assert!(out.contains("\\DIFdelFL{\\cite{a,b}\n}"), "{out}");
+        // An unrelated addition nearby keeps its own markup.
+        let out = keys("\\cite{a} x\n", "\\cite{b} x y\n");
+        assert!(out.contains("\\DIFadd{y"), "{out}");
     }
 
     #[test]

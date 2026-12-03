@@ -61,9 +61,11 @@ struct Cli {
     /// How changes look in the typeset document.
     #[arg(long, value_enum, default_value_t = StyleArg::Underline)]
     style: StyleArg,
-    /// Do not mark changed citations: leave added ones unmarked and comment
-    /// out deleted ones.
-    #[arg(long)]
+    /// How changed citations are marked.
+    #[arg(long, value_enum, env = "DIFFTEXR_CITATION_MARKUP", default_value_t = CitationArg::Whole)]
+    citation_markup: CitationArg,
+    /// The same as `--citation-markup off`.
+    #[arg(long, hide = true)]
     no_citation_markup: bool,
     /// How changes inside equations are marked.
     #[arg(long, value_enum, env = "DIFFTEXR_MATH_MARKUP", default_value_t = MathArg::Whole)]
@@ -115,6 +117,9 @@ enum Tool {
         /// How changes look in the rendered document.
         #[arg(long, value_enum, env = "DIFFTEXR_STYLE", default_value_t = StyleArg::Underline)]
         style: StyleArg,
+        /// How changed citations are marked.
+        #[arg(long, value_enum, env = "DIFFTEXR_CITATION_MARKUP", default_value_t = CitationArg::Whole)]
+        citation_markup: CitationArg,
         /// How changes inside equations are marked.
         #[arg(long, value_enum, env = "DIFFTEXR_MATH_MARKUP", default_value_t = MathArg::Whole)]
         math_markup: MathArg,
@@ -148,6 +153,29 @@ enum StyleArg {
     Underline,
     /// Added text in blue sans serif, deleted text in small red letters.
     Cfont,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CitationArg {
+    /// Show a changed citation whole: the old one deleted, the new one
+    /// added.
+    Whole,
+    /// Mark only the added and deleted keys of \cite, \citep and \parencite
+    /// without notes. The citation is shown split by key, such as [1][2][3].
+    Keys,
+    /// Do not mark citations: keep added ones as they are and comment out
+    /// deleted ones.
+    Off,
+}
+
+impl From<CitationArg> for difftexr::CitationMarkup {
+    fn from(citation: CitationArg) -> Self {
+        match citation {
+            CitationArg::Whole => Self::Whole,
+            CitationArg::Keys => Self::Keys,
+            CitationArg::Off => Self::Off,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -296,6 +324,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         Some(Tool::Texpresso {
             git,
             style,
+            citation_markup,
             math_markup,
             text_commands,
             texpresso,
@@ -343,7 +372,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             };
             let options = difftexr::Options {
                 style: (*style).into(),
-                citation_markup: true,
+                citation_markup: (*citation_markup).into(),
                 math_markup: (*math_markup).into(),
                 text_commands: text_commands
                     .iter()
@@ -402,7 +431,11 @@ fn compare(cli: &Cli, old: &Version, new: &Version) -> Result<Comparison> {
     let new_document = new.load(cli.flatten)?;
     let options = difftexr::Options {
         style: cli.style.into(),
-        citation_markup: !cli.no_citation_markup,
+        citation_markup: if cli.no_citation_markup {
+            difftexr::CitationMarkup::Off
+        } else {
+            cli.citation_markup.into()
+        },
         math_markup: cli.math_markup.into(),
         text_commands: cli
             .text_commands

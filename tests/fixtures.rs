@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::Path;
 
-use difftexr::{MathMarkup, Options};
+use difftexr::{CitationMarkup, MathMarkup, Options};
 
 fn read_pair(new_path: &Path) -> (String, String) {
     let dir = new_path.parent().expect("fixture files sit in a directory");
@@ -24,11 +24,29 @@ fn options(math_markup: MathMarkup) -> Options {
     }
 }
 
+/// The options for a fixture: `math_markup`, plus what its `options` file
+/// asks for, in the form the check script passes to difftexr.
+fn fixture_options(new_path: &Path, math_markup: MathMarkup) -> Options {
+    let mut options = options(math_markup);
+    let file = new_path.with_file_name("options");
+    let text = fs::read_to_string(file).unwrap_or_default();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    for pair in words.chunks(2) {
+        match pair {
+            ["--citation-markup", "keys"] => options.citation_markup = CitationMarkup::Keys,
+            ["--citation-markup", "off"] => options.citation_markup = CitationMarkup::Off,
+            ["--citation-markup", "whole"] => options.citation_markup = CitationMarkup::Whole,
+            _ => panic!("unknown fixture option {pair:?} in {new_path:?}"),
+        }
+    }
+    options
+}
+
 #[test]
 fn fixtures() {
     insta::glob!("fixtures/*/new.tex", |new_path| {
         let (old, new) = read_pair(new_path);
-        let result = difftexr::diff(&old, &new, &Options::default());
+        let result = difftexr::diff(&old, &new, &fixture_options(new_path, MathMarkup::Whole));
         insta::assert_snapshot!(result.text);
     });
 }
@@ -37,7 +55,7 @@ fn fixtures() {
 fn fixtures_fine() {
     insta::glob!("fixtures/*/new.tex", |new_path| {
         let (old, new) = read_pair(new_path);
-        let result = difftexr::diff(&old, &new, &options(MathMarkup::Fine));
+        let result = difftexr::diff(&old, &new, &fixture_options(new_path, MathMarkup::Fine));
         insta::assert_snapshot!(result.text);
     });
 }
@@ -50,7 +68,7 @@ fn anchors_point_at_identical_text() {
         insta::glob!("fixtures/*/new.tex", |new_path| {
             let dir = new_path.parent().unwrap();
             let (old, new) = read_pair(new_path);
-            let result = difftexr::diff(&old, &new, &options(math_markup));
+            let result = difftexr::diff(&old, &new, &fixture_options(new_path, math_markup));
             let mut previous_end = 0;
             for anchor in &result.anchors {
                 assert!(anchor.output >= previous_end, "anchors overlap in {dir:?}");
@@ -109,4 +127,15 @@ fn changed_math_delimiters_show_the_equation_whole() {
     let new = "\\documentclass{article}\n\\begin{document}\n\\[a+b+c+e\\]\n\\end{document}\n";
     let fine = difftexr::diff(old, new, &options(MathMarkup::Fine)).text;
     assert!(fine.contains("%DIFDELCMD < $$"), "{fine}");
+}
+
+/// Fixtures with `--citation-markup keys` must really mark citations key by
+/// key, and not fall back to whole citations without anyone noticing.
+#[test]
+fn key_citation_fixtures_take_the_key_path() {
+    insta::glob!("fixtures/citations-keys-*/new.tex", |new_path| {
+        let (old, new) = read_pair(new_path);
+        let text = difftexr::diff(&old, &new, &fixture_options(new_path, MathMarkup::Whole)).text;
+        assert!(text.contains("\\DIFcitekeys{"), "{new_path:?}");
+    });
 }

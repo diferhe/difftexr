@@ -25,13 +25,11 @@ use markup::Context;
 use parse::{Env, Node, NodeKind};
 
 /// Settings for [`diff`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Options {
     pub style: Style,
-    /// Mark changed citations and similar commands as a whole. If false,
-    /// they stay outside markup: an added citation is not highlighted and a
-    /// deleted one is commented out.
-    pub citation_markup: bool,
+    /// How changed citations and similar commands are marked.
+    pub citation_markup: CitationMarkup,
     /// Whether changes inside equations are marked term by term.
     pub math_markup: MathMarkup,
     /// The document's own macros with a text argument, such as `\red{...}`.
@@ -41,15 +39,21 @@ pub struct Options {
     pub text_commands: Vec<TextCommand>,
 }
 
-impl Default for Options {
-    fn default() -> Self {
-        Self {
-            style: Style::default(),
-            citation_markup: true,
-            math_markup: MathMarkup::default(),
-            text_commands: Vec::new(),
-        }
-    }
+/// How changed citations are marked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CitationMarkup {
+    /// A changed citation is shown whole: the old one deleted and the new
+    /// one added.
+    #[default]
+    Whole,
+    /// Only the added and deleted keys are marked, for `\cite`, `\citep` and
+    /// `\parencite` without notes. The citation is then shown split by key,
+    /// such as [1][2][3] in place of [1,2] and [1,3], and that split copy
+    /// decides citation order and counts. Other citations are shown whole.
+    Keys,
+    /// Citations are not marked. An added one is kept as it is and a deleted
+    /// one is commented out.
+    Off,
 }
 
 /// A macro of the document whose argument holds text.
@@ -125,7 +129,11 @@ impl Diff {
 /// Returns the definitions of the markup commands for the style and math
 /// markup in `options`, as they are added to the preamble of a full document.
 pub fn preamble_extension(options: &Options) -> String {
-    markup::preamble_extension(options.style, options.math_markup)
+    markup::preamble_extension(
+        options.style,
+        options.math_markup,
+        options.citation_markup == CitationMarkup::Keys,
+    )
 }
 
 /// Compares `old` with `new` and returns `new` with the changes marked up.
@@ -133,7 +141,8 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
     let old_nodes = parse::parse(old);
     let new_nodes = parse::parse(new);
     let mut differ = diff::Differ::new(old, new);
-    differ.citation_markup = options.citation_markup;
+    differ.citation_markup = options.citation_markup != CitationMarkup::Off;
+    differ.citation_keys = options.citation_markup == CitationMarkup::Keys;
     differ.underline_style = options.style == Style::Underline;
     differ.fine_math = options.math_markup == MathMarkup::Fine;
     differ.add_text_commands(&options.text_commands);

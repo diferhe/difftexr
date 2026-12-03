@@ -36,8 +36,15 @@ Options:
 - `--style underline|cfont`: how changes look. `underline` (the default, as in
   latexdiff) shows added text in blue with a wavy underline and deleted text
   in red, struck out. `cfont` uses only colour and font changes.
-- `--no-citation-markup`: leave citations out of the markup. By default a
-  changed citation such as `\cite{a}` → `\cite{b}` is marked as a whole.
+- `--citation-markup whole|keys|off`: how changed citations look. With
+  `whole` (the default), a changed citation such as `\cite{a,b}` →
+  `\cite{a,c}` is shown twice: the old one deleted and the new one added.
+  With `keys`, only the changed keys are marked, for `\cite`, `\citep` and
+  `\parencite` without notes: the citation is shown split by key, here
+  [1][2][3] with [2] deleted and [3] added. That split copy is what TeX
+  cites, so it also decides citation order and counts. Other citations, such
+  as `\citet` or citations with a page note, are shown whole. `off` leaves
+  citations out of the markup (`--no-citation-markup` does the same).
   In the `underline` style, citations, cross references from `cleveref` and
   the contents of floats are marked by colour only, because the `ulem`
   package that draws the lines cannot handle them.
@@ -106,6 +113,7 @@ and style with environment variables:
 | `DIFFTEXR_GIT`         | the git revision to compare with         | `HEAD`      |
 | `DIFFTEXR_OLD`         | a file to compare the root document with | none        |
 | `DIFFTEXR_STYLE`       | `underline` or `cfont`                   | `underline` |
+| `DIFFTEXR_CITATION_MARKUP` | `whole`, `keys` or `off`           | `whole`     |
 | `DIFFTEXR_MATH_MARKUP` | `whole` or `fine`                        | `whole`     |
 | `DIFFTEXR_TEXT_COMMANDS` | macros whose argument is text, such as `red,note` | none |
 | `DIFFTEXR_TEXPRESSO`   | the texpresso program to start           | `texpresso` |

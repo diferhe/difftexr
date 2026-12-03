@@ -9,7 +9,8 @@
 #      math markup (whole and fine). Fine math markup is also compiled with
 #      xelatex, if it is installed and new.tex compiles with it,
 #   3. each word in the fixture's visible.txt, if it has one, can be found in
-#      the text of the compiled output, so that the change can be seen,
+#      the text of the compiled output, so that the change can be seen, and
+#      no citation or reference in it is undefined,
 #   4. latexrevise turns each output back into new.tex (accepting all
 #      changes) and into old.tex (declining all changes), and both of those
 #      compile. Comments and the amount of whitespace are ignored when
@@ -22,6 +23,8 @@
 # Needs pdflatex, latexrevise and perl on the PATH. The difftexr binary is
 # taken from $DIFFTEXR if set, and from the PATH otherwise.
 # Fixtures are checked in parallel. Set $JOBS to limit how many at a time.
+# A fixture directory may hold an options file with extra difftexr options,
+# such as `--citation-markup keys`, on one line.
 
 set -euo pipefail
 
@@ -70,6 +73,9 @@ normalise() {
 # be changed. $2 names the fixture in messages.
 check() {
   local dir=$1 name=$2 full_document=true
+  # Extra difftexr options for this fixture, from its options file.
+  local -a options=()
+  if [[ -f "$dir/options" ]]; then read -r -a options < "$dir/options"; fi
   cd "$dir"
   grep -q '\\begin{document}' new.tex || full_document=false
 
@@ -88,7 +94,7 @@ check() {
   for math in whole fine; do
     for style in underline cfont; do
       out="diff-$style-$math"
-      "$difftexr" --style "$style" --math-markup "$math" old.tex new.tex -o "$out.tex" 2> /dev/null
+      "$difftexr" --style "$style" --math-markup "$math" "${options[@]}" old.tex new.tex -o "$out.tex" 2> /dev/null
       if $full_document; then
         compile "$dir/$out.tex" || fail "$name: output in $style style, $math math, does not compile"
         if [[ $math == fine ]] && $xelatex; then
@@ -110,6 +116,11 @@ check() {
 check_visible() {
   local dir=$1 name=$2 pdf=$3 text word
   [[ -f "$dir/visible.txt" && -f "$dir/$pdf" ]] || return 0
+  # A citation or reference that did not resolve would still let the words
+  # appear, as "?", so it fails here.
+  if grep -qE "(Citation|Reference) .* undefined" "$dir/${pdf%.pdf}.log"; then
+    fail "$name: the PDF has undefined citations or references"
+  fi
   text=$(pdftotext "$dir/$pdf" - 2> /dev/null | tr '\n' ' ')
   while IFS= read -r word || [[ -n $word ]]; do
     [[ -z $word ]] && continue
@@ -178,7 +189,9 @@ for dir in "$fixtures"/*/; do
   name=$(basename "$dir")
   mkdir -p "$work/$name"
   cp "$dir/old.tex" "$dir/new.tex" "$work/$name/"
-  if [[ -f "$dir/visible.txt" ]]; then cp "$dir/visible.txt" "$work/$name/"; fi
+  for extra in visible.txt options; do
+    if [[ -f "$dir/$extra" ]]; then cp "$dir/$extra" "$work/$name/"; fi
+  done
   start "$work/$name" "$name"
 done
 

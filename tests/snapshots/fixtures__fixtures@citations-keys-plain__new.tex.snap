@@ -1,0 +1,89 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/citations-keys-plain/new.tex
+---
+\documentclass{article}
+\usepackage{hyperref}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftexr)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{{\color{blue}#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\color{red}#1}}
+\ProvideDocumentCommand\DIFcitekeys{+m+m}{#1}
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFcitekeys\@secondoftwo}}{}}
+\makeatother
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
+  \let\DIFdel\@gobble\let\DIFdelFL\@gobble
+  \let\DIFaddbegin\@empty\let\DIFaddend\@empty
+  \let\DIFdelbegin\@empty\let\DIFdelend\@empty
+  \let\DIFaddbeginFL\@empty\let\DIFaddendFL\@empty
+  \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
+\makeatother
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+\tableofcontents
+\listoffigures
+\section{Sensors \DIFdelbegin %DIFDELCMD < \cite{alpha}%%%
+\DIFdelend %
+\DIFcitekeys{\DIFdelFL{\cite{alpha}}\DIFaddFL{\cite{delta}}}{%DIFAUXCMD
+\DIFaddbegin \DIFaddFL{\cite{delta}}\DIFaddend %
+}%DIFAUXCMD
+}
+Rydberg sensors were reviewed in \DIFdelbegin %DIFDELCMD < \cite{alpha,beta} %%%
+\DIFdelend %
+\DIFcitekeys{\cite{alpha}\DIFdelFL{\cite{beta}}\DIFaddFL{\cite{gamma}} }{%DIFAUXCMD
+\DIFaddbegin \DIFaddFL{\cite{alpha,gamma} }\DIFaddend %
+}%DIFAUXCMD
+and elsewhere.
+Plain text\footnote{See \DIFdelbegin %DIFDELCMD < \cite{beta}%%%
+\DIFdelend %
+\DIFcitekeys{\cite{beta}\DIFaddFL{\cite{delta}}}{%DIFAUXCMD
+\DIFaddbegin \DIFaddFL{\cite{beta,delta}}\DIFaddend %
+}%DIFAUXCMD
+.} continues.
+\begin{figure}[h]
+  \centering
+  \rule{1cm}{1cm}
+  \caption{Data from \DIFdelbeginFL %DIFDELCMD < \cite{gamma}%%%
+\DIFdelendFL %
+\DIFcitekeys{\DIFdelFL{\cite{gamma}}\DIFaddFL{\cite{delta}}}{%DIFAUXCMD
+\DIFaddbeginFL \DIFaddFL{\cite{delta}}\DIFaddendFL %
+}%DIFAUXCMD
+}
+\end{figure}
+\begin{tabular}{ll}
+  Method & Source \\
+  A & \DIFdelbegin %DIFDELCMD < \cite{alpha} %%%
+\DIFdelend %
+\DIFcitekeys{\cite{alpha}\DIFaddFL{\cite{beta}} }{%DIFAUXCMD
+\DIFaddbegin \DIFaddFL{\cite{alpha,beta} }\DIFaddend %
+}%DIFAUXCMD
+\\
+\end{tabular}
+\begin{thebibliography}{9}
+\bibitem{alpha} A. Alpha, First paper.
+\bibitem{beta} B. Beta, Second paper.
+\bibitem{gamma} C. Gamma, Third paper.
+\bibitem{delta} D. Delta, Fourth paper.
+\end{thebibliography}
+\end{document}
