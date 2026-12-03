@@ -2031,6 +2031,17 @@ mod tests {
     }
 
     #[test]
+    fn marks_changes_inside_an_abstract_command() {
+        // Classes such as sn-jnl take the abstract as a command argument.
+        let old = "\\abstract{Old words stay.}\n";
+        let new = "\\abstract{New words stay.}\n";
+        let result = crate::diff(old, new, &crate::Options::default());
+        assert!(result.text.starts_with("\\abstract{"), "{}", result.text);
+        assert!(result.text.contains("\\DIFdel{Old }"), "{}", result.text);
+        assert!(result.text.contains("\\DIFadd{New }"), "{}", result.text);
+    }
+
+    #[test]
     fn keys_ignore_comments_and_line_breaks() {
         let a = crate::parse::parse("Some  text % note\nhere.");
         let b = crate::parse::parse("Some text\nhere.");

@@ -95,6 +95,8 @@ pub fn command(name: &str) -> Option<Spec> {
         | "subparagraph" => SECTION,
 
         "caption" | "footnote" | "footnotetext" | "title" => spec("om", &[1], Safety::Unsafe),
+        // Front matter that classes such as sn-jnl take as commands.
+        "abstract" | "keywords" => spec("m", &[0], Safety::Unsafe),
         "marginpar" => spec("om", &[0, 1], Safety::Unsafe),
         "thanks" | "fbox" => spec("m", &[0], Safety::Unsafe),
         "textcolor" | "colorbox" => spec("omm", &[2], Safety::Unsafe),
