@@ -108,21 +108,23 @@ pub fn command(name: &str) -> Option<Spec> {
         // as storing it for \maketitle or typesetting it at once, differs,
         // so the commands themselves never go inside markup.
         //
-        // `[short]{text}`: \author (standard, elsarticle, Springer Nature,
-        // authblk), \address and \curraddr (AMS, elsarticle), REVTeX's
-        // \altaffiliation, elsarticle's notes, acmart's \department.
+        // `[short]{text}`: \title, \author, \date, \subtitle and \institute
+        // (with beamer's short forms), \address and \curraddr (AMS,
+        // elsarticle), \affil (Springer Nature, authblk), \affiliation
+        // (REVTeX and acmart, and elsarticle's `[label]{key=value}`, which
+        // diff.rs does not treat as text), elsarticle's notes, acmart's
+        // \department.
         "title" | "author" | "address" | "curraddr" | "altaffiliation" | "tnotetext" | "fntext"
-        | "cortext" | "department" | "affil" => FRONT_MATTER_OPTIONAL,
+        | "cortext" | "department" | "affil" | "date" | "subtitle" | "institute"
+        | "affiliation" => FRONT_MATTER_OPTIONAL,
         // `{text}`: the standard and KOMA fields, AMS, REVTeX, IEEEtran,
         // llncs, the parts of an acmart affiliation and of a Springer Nature
-        // name or affiliation. A key-value argument, such as elsarticle's
-        // \affiliation{organization=...}, is not text (see diff.rs).
-        "abstract" | "keywords" | "subtitle" | "date" | "dedication" | "subject"
-        | "publishers" | "dedicatory" | "translator" | "affiliation" | "collaboration"
-        | "IEEEauthorblockN" | "IEEEauthorblockA" | "institute" | "titlerunning"
-        | "authorrunning" | "institution" | "streetaddress" | "city" | "state" | "postcode"
-        | "country" | "fnm" | "sur" | "pfx" | "sfx" | "tanm" | "dgr" | "orgdiv" | "orgname"
-        | "orgaddress" | "street" => FRONT_MATTER,
+        // name or affiliation.
+        "abstract" | "keywords" | "dedication" | "subject" | "publishers" | "dedicatory"
+        | "translator" | "collaboration" | "IEEEauthorblockN" | "IEEEauthorblockA"
+        | "titlerunning" | "authorrunning" | "institution" | "streetaddress" | "city" | "state"
+        | "postcode" | "country" | "fnm" | "sur" | "pfx" | "sfx" | "tanm" | "dgr" | "orgdiv"
+        | "orgname" | "orgaddress" | "street" => FRONT_MATTER,
         "marginpar" => spec("om", &[0, 1], Safety::Unsafe),
         "thanks" | "fbox" => spec("m", &[0], Safety::Unsafe),
         "textcolor" | "colorbox" => spec("omm", &[2], Safety::Unsafe),

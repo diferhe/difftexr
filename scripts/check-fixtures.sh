@@ -110,7 +110,7 @@ check_visible() {
   local dir=$1 name=$2 pdf=$3 text word
   [[ -f "$dir/visible.txt" && -f "$dir/$pdf" ]] || return 0
   text=$(pdftotext "$dir/$pdf" - 2> /dev/null | tr '\n' ' ')
-  while IFS= read -r word; do
+  while IFS= read -r word || [[ -n $word ]]; do
     [[ -z $word ]] && continue
     grep -qiF -- "$word" <<< "$text" || fail "$name: \"$word\" is not visible in the PDF"
   done < "$dir/visible.txt"

@@ -172,6 +172,7 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
     }
     differ.add_text_commands(&text_commands(&new[..new_start]));
     let new_macros = commands::defined_commands(&new[..new_start]);
+    differ.set_defined_commands(new_macros.clone());
     differ.removed_macros = commands::defined_commands(old_preamble)
         .into_iter()
         .filter(|name| !new_macros.contains(name))
@@ -230,10 +231,16 @@ fn front_matter_repeats(old: &str, new: &str, options: &Options) -> Vec<String> 
     }
     let old_nodes = parse::parse(old);
     let new_nodes = parse::parse(new);
-    let only = |nodes: &[Node], name: &str| -> Option<std::ops::Range<usize>> {
-        let mut found = nodes.iter().filter(|n| n.is_command(name));
-        let node = found.next()?;
-        found.next().is_none().then(|| node.span.clone())
+    // The name must appear once in the whole preamble, not only at the top
+    // level: `{\title{..}}` or `\AtBeginDocument{\title{..}}` may set the
+    // value that counts.
+    let only = |src: &str, nodes: &[Node], name: &str| -> Option<std::ops::Range<usize>> {
+        let uses = lex::tokenize(src)
+            .iter()
+            .filter(|t| src[t.span.clone()].strip_prefix('\\') == Some(name))
+            .count();
+        let node = nodes.iter().find(|n| n.is_command(name))?;
+        (uses == 1).then(|| node.span.clone())
     };
     let options = Options {
         text_commands: text_commands(new),
@@ -244,7 +251,7 @@ fn front_matter_repeats(old: &str, new: &str, options: &Options) -> Vec<String> 
         if !commands::overwrites(&class, name) {
             continue;
         }
-        let (Some(o), Some(n)) = (only(&old_nodes, name), only(&new_nodes, name)) else {
+        let (Some(o), Some(n)) = (only(old, &old_nodes, name), only(new, &new_nodes, name)) else {
             continue;
         };
         if old[o.clone()] == new[n.clone()] {
@@ -254,7 +261,13 @@ fn front_matter_repeats(old: &str, new: &str, options: &Options) -> Vec<String> 
         if marked.contains('%') || marked.contains("\n\n") {
             continue;
         }
-        let line: String = marked.split_whitespace().collect::<Vec<_>>().join(" ");
+        // Only line breaks and the ASCII spaces around them are joined.
+        // Other spaces, such as a non-breaking space, are part of the text.
+        let line = marked
+            .lines()
+            .map(|l| l.trim_matches([' ', '\t']))
+            .collect::<Vec<_>>()
+            .join(" ");
         repeats.push(line);
     }
     repeats
@@ -294,11 +307,23 @@ mod tests {
     fn does_not_repeat_where_it_could_change_the_title_block() {
         let cases = [
             // A class that collects authors.
-            ("\\documentclass{amsart}\n\\title{Old}\n", "\\documentclass{amsart}\n\\title{New}\n"),
+            (
+                "\\documentclass{amsart}\n\\title{Old}\n",
+                "\\documentclass{amsart}\n\\title{New}\n",
+            ),
             // A package that changes \author.
             (
                 "\\documentclass{article}\n\\usepackage{authblk}\n\\title{Old}\n",
                 "\\documentclass{article}\n\\usepackage{authblk}\n\\title{New}\n",
+            ),
+            // A title set again inside a group or a hook.
+            (
+                "\\documentclass{article}\n\\title{Old}\n{\\title{Actual}}\n",
+                "\\documentclass{article}\n\\title{New}\n{\\title{Actual}}\n",
+            ),
+            (
+                "\\documentclass{article}\n\\title{Old}\n\\AtBeginDocument{\\title{Actual}}\n",
+                "\\documentclass{article}\n\\title{New}\n\\AtBeginDocument{\\title{Actual}}\n",
             ),
             // A title given twice: the repeated one might not be the one that
             // counts.
@@ -311,5 +336,14 @@ mod tests {
             let text = diff(&document(old), &document(new), &Options::default()).text;
             assert!(!text.contains("%DIFAUXCMD"), "{text}");
         }
+    }
+
+    #[test]
+    fn keeps_non_ascii_spaces_when_joining_a_repeated_command() {
+        let old = document("\\documentclass{article}\n\\title{Old\u{a0}Title}\n");
+        let new = document("\\documentclass{article}\n\\title{New\u{a0}Title}\n");
+        let text = diff(&old, &new, &Options::default()).text;
+        let line = text.lines().find(|l| l.ends_with("%DIFAUXCMD")).unwrap();
+        assert!(line.contains("\u{a0}Title"), "{line}");
     }
 }

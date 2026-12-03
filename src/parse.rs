@@ -326,6 +326,20 @@ impl Parser<'_> {
             self.greedy_args(false, false)
         } else {
             match commands::command(&name) {
+                // Front matter commands have common names such as \city or
+                // \state, which a document may define with more arguments.
+                // Groups that follow are kept with the command, as for an
+                // unknown command, and the differ then does not treat its
+                // arguments as text.
+                Some(spec) if spec.safety == commands::Safety::FrontMatter => {
+                    let mut args = self.args(spec.args);
+                    let first_extra = spec.args.len();
+                    for (k, mut arg) in self.greedy_args(true, true).into_iter().enumerate() {
+                        arg.slot = first_extra + k;
+                        args.push(arg);
+                    }
+                    args
+                }
                 Some(spec) => self.args(spec.args),
                 // TeX lets a macro find its arguments after spaces, so an
                 // unknown command takes those too. Keeping too much together

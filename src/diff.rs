@@ -81,13 +81,23 @@ pub struct Differ<'a> {
     text_macros: TextMacros,
 }
 
-/// Macros of the document with a text argument, by name.
-type TextMacros = HashMap<String, commands::Spec>;
+/// What the document itself says about its commands.
+#[derive(Debug, Default)]
+struct TextMacros {
+    /// Its own macros with a text argument, by name.
+    text: HashMap<String, commands::Spec>,
+    /// The commands that its new preamble defines.
+    defined: HashSet<String>,
+}
 
 /// Looks up `\name` among the commands that difftexr knows, and then among
-/// the document's own macros with a text argument.
+/// the document's own macros with a text argument. Front matter commands
+/// have common names, such as `\state`, so one that the document defines
+/// itself is not taken for front matter.
 fn lookup(macros: &TextMacros, name: &str) -> Option<commands::Spec> {
-    commands::command(name).or_else(|| macros.get(name).copied())
+    commands::command(name)
+        .filter(|spec| !(spec.safety == Safety::FrontMatter && macros.defined.contains(name)))
+        .or_else(|| macros.text.get(name).copied())
 }
 
 /// A node together with the whitespace that follows it.
@@ -585,16 +595,22 @@ impl<'a> Differ<'a> {
             removed_packages: HashSet::new(),
             autocite_footnotes: false,
             fine_math: false,
-            text_macros: HashMap::new(),
+            text_macros: TextMacros::default(),
         }
     }
 
     /// Treats the arguments of these macros as text. A macro that difftexr
     /// knows already, or with more than nine arguments, is left alone.
+    /// Records the commands that the new preamble defines. Those are not
+    /// taken for front matter commands of the same name.
+    pub fn set_defined_commands(&mut self, names: HashSet<String>) {
+        self.text_macros.defined = names;
+    }
+
     pub fn add_text_commands(&mut self, macros: &[crate::TextCommand]) {
         for m in macros {
             if let Some(spec) = commands::text_macro(m.args, m.text_arg) {
-                self.text_macros.entry(m.name.clone()).or_insert(spec);
+                self.text_macros.text.entry(m.name.clone()).or_insert(spec);
             }
         }
     }
@@ -1146,6 +1162,10 @@ impl<'a> Differ<'a> {
         let Some(spec) = lookup(&self.text_macros, &new.name) else {
             return false;
         };
+        let extra = |c: &Command| c.args.iter().any(|a| a.slot >= spec.args.len());
+        if extra(old) || extra(new) {
+            return false;
+        }
         let same_structure = old.name == new.name
             && old.is_starred(self.old) == new.is_starred(self.new)
             && old.args.len() == new.args.len()
@@ -1977,6 +1997,7 @@ fn trim_spaces(nodes: &[Node]) -> (&[Node], &[Node], &[Node]) {
 fn has_text_args(command: &Command, macros: &TextMacros) -> bool {
     lookup(macros, &command.name).is_some_and(|spec| {
         !spec.text_args.is_empty()
+            && command.args.iter().all(|a| a.slot < spec.args.len())
             && command
                 .args
                 .iter()
@@ -1985,14 +2006,15 @@ fn has_text_args(command: &Command, macros: &TextMacros) -> bool {
 }
 
 /// Returns true if `arg` is one of the text arguments of `spec`. An argument
-/// that holds `key=value` pairs, such as elsarticle's
+/// of front matter that holds `key=value` pairs, such as elsarticle's
 /// `\affiliation{organization=...}`, is not text, even where the same
 /// command takes text in other classes.
 fn holds_text(spec: &commands::Spec, src: &str, arg: &crate::parse::Arg) -> bool {
-    let key_value = arg
-        .body
-        .iter()
-        .any(|n| n.kind == NodeKind::Other && n.text(src) == "=");
+    let key_value = spec.safety == Safety::FrontMatter
+        && arg
+            .body
+            .iter()
+            .any(|n| n.kind == NodeKind::Other && n.text(src) == "=");
     spec.text_args.contains(&arg.slot) && !key_value
 }
 
@@ -2092,7 +2114,10 @@ mod tests {
             "\\author[1]{\\fnm{Marc} \\sur{Bason}}\n",
         );
         assert!(out.starts_with("\\author[1]{\\fnm{"), "{out}");
-        assert!(out.contains("\\DIFdel{Mark}") && out.contains("\\DIFadd{Marc}"), "{out}");
+        assert!(
+            out.contains("\\DIFdel{Mark}") && out.contains("\\DIFadd{Marc}"),
+            "{out}"
+        );
         let out = diff(
             "\\affiliation{Old Department, University}\n",
             "\\affiliation{New Department, University}\n",
@@ -2118,13 +2143,69 @@ mod tests {
     }
 
     #[test]
+    fn front_matter_names_do_not_break_other_commands() {
+        let body = |preamble: &str, body: &str| {
+            format!(
+                "\\documentclass{{article}}\n{preamble}\\begin{{document}}\n{body}\n\\end{{document}}\n"
+            )
+        };
+        // A document's own \state with two arguments stays whole.
+        let preamble = "\\newcommand{\\state}[2]{\\rule{#1}{#2}}\n";
+        let out = crate::diff(
+            &body(preamble, "\\state{1pt}{2pt}"),
+            &body(preamble, "\\state{3pt}{4pt}"),
+            &crate::Options::default(),
+        )
+        .text;
+        assert!(!out.contains("\\state{\\DIFadd"), "{out}");
+        // Even without a definition, extra groups stay with the command.
+        let out = crate::diff(
+            "\\city{a}{b}\n",
+            "\\city{c}{d}\n",
+            &crate::Options::default(),
+        )
+        .text;
+        assert!(!out.contains("\\city{\\DIF"), "{out}");
+        // Optional arguments, as in beamer and elsarticle, stay attached.
+        let out = crate::diff(
+            "\\date{Long}\n",
+            "\\date[Short]{Long}\n",
+            &crate::Options::default(),
+        )
+        .text;
+        assert!(out.contains("\\date[Short]{"), "{out}");
+        let out = crate::diff(
+            "x\n",
+            "x\n\\affiliation[lab]{organization={Lab},city={X}}\n",
+            &crate::Options::default(),
+        )
+        .text;
+        assert!(
+            out.contains("\\affiliation[lab]{organization={Lab},city={X}}"),
+            "{out}"
+        );
+        // `=` in an ordinary footnote is text.
+        let out = crate::diff(
+            "Text\\footnote{Cost = cheap}.\n",
+            "Text\\footnote{Cost = dear}.\n",
+            &crate::Options::default(),
+        )
+        .text;
+        assert!(out.contains("\\DIFadd{dear}"), "{out}");
+    }
+
+    #[test]
     fn marks_text_inside_the_documents_own_macros() {
         let preamble = "\\documentclass{article}\n\\usepackage{xcolor}\n\
                         \\newcommand{\\red}[1]{\\textcolor{red}{#1}}\n\\begin{document}\n";
         let old = format!("{preamble}One. Three.\n\\end{{document}}\n");
         let new = format!("{preamble}One. \\red{{Two.}} Three.\n\\end{{document}}\n");
         let result = crate::diff(&old, &new, &crate::Options::default());
-        assert!(result.text.contains("\\red{\\DIFadd{Two.}}"), "{}", result.text);
+        assert!(
+            result.text.contains("\\red{\\DIFadd{Two.}}"),
+            "{}",
+            result.text
+        );
 
         // Without a definition, a macro can be named in the options.
         let options = crate::Options {
@@ -2132,7 +2213,11 @@ mod tests {
             ..crate::Options::default()
         };
         let result = crate::diff("A old b.", "A \\hl{new} b.", &options);
-        assert!(result.text.contains("\\hl{\\DIFadd{new}}"), "{}", result.text);
+        assert!(
+            result.text.contains("\\hl{\\DIFadd{new}}"),
+            "{}",
+            result.text
+        );
         let result = crate::diff("A old b.", "A \\hl{new} b.", &crate::Options::default());
         assert!(!result.text.contains("\\hl{\\DIFadd"), "{}", result.text);
     }

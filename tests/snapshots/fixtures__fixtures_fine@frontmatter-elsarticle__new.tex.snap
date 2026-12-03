@@ -41,8 +41,10 @@ input_file: tests/fixtures/frontmatter-elsarticle/new.tex
 \author[a]{Alice Smith}
 \address[a]{Department of Physics, \DIFdelbegin \DIFdel{Old }\DIFdelend \DIFaddbegin \DIFadd{New }\DIFaddend University}
 \author[b]{Bob Jones}
-\affiliation[b]{organization={Institute of Optics}, city={\DIFdelbegin \DIFdel{Warsaw}\DIFdelend \DIFaddbegin \DIFadd{Krakow}\DIFaddend }, country={Poland}}
-\begin{abstract}
+\DIFdelbegin %DIFDELCMD < \affiliation[b]{organization={Institute of Optics}, city={Warsaw}, country={Poland}}
+%%%
+\DIFdelend \DIFaddbegin \affiliation[b]{organization={Institute of Optics}, city={Krakow}, country={Poland}}
+\DIFaddend \begin{abstract}
 An abstract.
 \end{abstract}
 \end{frontmatter}
