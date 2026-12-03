@@ -1,0 +1,223 @@
+use super::keys::seq_key;
+
+#[test]
+fn marks_changes_inside_an_abstract_command() {
+    // Classes such as sn-jnl take the abstract as a command argument.
+    let old = "\\abstract{Old words stay.}\n";
+    let new = "\\abstract{New words stay.}\n";
+    let result = crate::diff(old, new, &crate::Options::default());
+    assert!(result.text.starts_with("\\abstract{"), "{}", result.text);
+    assert!(result.text.contains("\\DIFdel{Old }"), "{}", result.text);
+    assert!(result.text.contains("\\DIFadd{New }"), "{}", result.text);
+}
+
+fn keys(old: &str, new: &str) -> String {
+    let options = crate::Options {
+        citation_markup: crate::CitationMarkup::Keys,
+        ..crate::Options::default()
+    };
+    crate::diff(old, new, &options).text
+}
+
+#[test]
+fn marks_citations_key_by_key() {
+    let out = keys("See \\cite{a,b} and.\n", "See \\cite{a,c} and.\n");
+    assert!(
+        out.contains(
+            "\\DIFcitekeys{\\cite{a}\\DIFdelFL{\\cite{b}}\\DIFaddFL{\\cite{c}} }{%DIFAUXCMD\n"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("%DIFDELCMD < \\cite{a,b} %%%"), "{out}");
+    assert!(
+        out.contains("\\DIFaddFL{\\cite{a,c} }\\DIFaddend %\n}%DIFAUXCMD"),
+        "{out}"
+    );
+    // Only added, only deleted, reordered.
+    let out = keys("\\citep{a}.\n", "\\citep{a,b}.\n");
+    assert!(out.contains("{\\citep{a}\\DIFaddFL{\\citep{b}}}"), "{out}");
+    let out = keys("\\parencite{a,b}.\n", "\\parencite{b}.\n");
+    assert!(
+        out.contains("{\\DIFdelFL{\\parencite{a}}\\parencite{b}}"),
+        "{out}"
+    );
+    let out = keys("\\cite{a,b}.\n", "\\cite{b,a}.\n");
+    assert!(out.contains("\\DIFcitekeys{"), "{out}");
+    // Inside a section title and a footnote, and before `~` or punctuation.
+    let out = keys("\\section{On \\cite{a}}\n", "\\section{On \\cite{b}}\n");
+    assert!(out.contains("\\section{On \\DIFdelbegin"), "{out}");
+    let out = keys(
+        "x\\footnote{See \\cite{a}.}\n",
+        "x\\footnote{See \\cite{b}.}\n",
+    );
+    assert!(out.contains("\\DIFcitekeys{"), "{out}");
+    let out = keys("\\cite{a}~x\n", "\\cite{b}~x\n");
+    assert!(out.contains("}%DIFAUXCMD\n~x"), "{out}");
+}
+
+#[test]
+fn citations_that_do_not_split_are_marked_whole() {
+    let whole = |old: &str, new: &str| {
+        let out = keys(old, new);
+        assert!(!out.contains("\\DIFcitekeys"), "{out}");
+    };
+    whole("\\citep[p.~3]{a}\n", "\\citep[p.~3]{a,b}\n");
+    whole("\\cite{a}\n", "\\citep{a}\n");
+    whole("\\citet{a}\n", "\\citet{a,b}\n");
+    whole("\\citep{*a,b}\n", "\\citep{*a,c}\n");
+    whole("\\cite{\\key,b}\n", "\\cite{\\key,c}\n");
+    whole("\\cite{a,a}\n", "\\cite{a,b}\n");
+    // Whole mode is unchanged.
+    let out = crate::diff("\\cite{a,b}\n", "\\cite{a,c}\n", &crate::Options::default()).text;
+    assert!(out.contains("\\DIFdelFL{\\cite{a,b}\n}"), "{out}");
+    // An unrelated addition nearby keeps its own markup.
+    let out = keys("\\cite{a} x\n", "\\cite{b} x y\n");
+    assert!(out.contains("\\DIFadd{y"), "{out}");
+}
+
+#[test]
+fn marks_changes_in_front_matter() {
+    let diff = |old: &str, new: &str| crate::diff(old, new, &crate::Options::default()).text;
+    // Only the changed part of a name or an affiliation is marked.
+    let out = diff(
+        "\\author[1]{\\fnm{Mark} \\sur{Bason}}\n",
+        "\\author[1]{\\fnm{Marc} \\sur{Bason}}\n",
+    );
+    assert!(out.starts_with("\\author[1]{\\fnm{"), "{out}");
+    assert!(
+        out.contains("\\DIFdel{Mark}") && out.contains("\\DIFadd{Marc}"),
+        "{out}"
+    );
+    let out = diff(
+        "\\affiliation{Old Department, University}\n",
+        "\\affiliation{New Department, University}\n",
+    );
+    assert!(out.contains("\\affiliation{\\DIFdelbegin"), "{out}");
+    // An added author keeps the command, with its text marked.
+    let out = diff("\\author{A}\n", "\\author{A}\n\\author{B}\n");
+    assert!(out.contains("\\author{\\DIFadd{B}}"), "{out}");
+    // A deleted author is commented out, not shown.
+    let out = diff("\\author{A}\n\\author{B}\n", "\\author{A}\n");
+    assert!(out.contains("%DIFDELCMD < \\author{"), "{out}");
+    assert!(!out.contains("\\DIFdel{B}"), "{out}");
+    // A changed optional argument shows the command as deleted and added.
+    let out = diff("\\author[1]{A}\n", "\\author[2]{A}\n");
+    assert!(out.contains("%DIFDELCMD < \\author[1]"), "{out}");
+    assert!(out.contains("\\author[2]{\\DIFadd{A}}"), "{out}");
+    // A key-value argument is not text.
+    let out = diff(
+        "\\affiliation{organization={Old}, city={X}}\n",
+        "\\affiliation{organization={New}, city={X}}\n",
+    );
+    assert!(!out.contains("organization={\\DIF"), "{out}");
+}
+
+#[test]
+fn front_matter_names_do_not_break_other_commands() {
+    let body = |preamble: &str, body: &str| {
+        format!(
+            "\\documentclass{{article}}\n{preamble}\\begin{{document}}\n{body}\n\\end{{document}}\n"
+        )
+    };
+    // A document's own \state with two arguments stays whole.
+    let preamble = "\\newcommand{\\state}[2]{\\rule{#1}{#2}}\n";
+    let out = crate::diff(
+        &body(preamble, "\\state{1pt}{2pt}"),
+        &body(preamble, "\\state{3pt}{4pt}"),
+        &crate::Options::default(),
+    )
+    .text;
+    assert!(!out.contains("\\state{\\DIFadd"), "{out}");
+    // Even without a definition, extra groups stay with the command.
+    let out = crate::diff(
+        "\\city{a}{b}\n",
+        "\\city{c}{d}\n",
+        &crate::Options::default(),
+    )
+    .text;
+    assert!(!out.contains("\\city{\\DIF"), "{out}");
+    // Optional arguments, as in beamer and elsarticle, stay attached.
+    let out = crate::diff(
+        "\\date{Long}\n",
+        "\\date[Short]{Long}\n",
+        &crate::Options::default(),
+    )
+    .text;
+    assert!(out.contains("\\date[Short]{"), "{out}");
+    let out = crate::diff(
+        "x\n",
+        "x\n\\affiliation[lab]{organization={Lab},city={X}}\n",
+        &crate::Options::default(),
+    )
+    .text;
+    assert!(
+        out.contains("\\affiliation[lab]{organization={Lab},city={X}}"),
+        "{out}"
+    );
+    // `=` in an ordinary footnote is text.
+    let out = crate::diff(
+        "Text\\footnote{Cost = cheap}.\n",
+        "Text\\footnote{Cost = dear}.\n",
+        &crate::Options::default(),
+    )
+    .text;
+    assert!(out.contains("\\DIFadd{dear}"), "{out}");
+}
+
+#[test]
+fn marks_text_inside_the_documents_own_macros() {
+    let preamble = "\\documentclass{article}\n\\usepackage{xcolor}\n\
+                    \\newcommand{\\red}[1]{\\textcolor{red}{#1}}\n\\begin{document}\n";
+    let old = format!("{preamble}One. Three.\n\\end{{document}}\n");
+    let new = format!("{preamble}One. \\red{{Two.}} Three.\n\\end{{document}}\n");
+    let result = crate::diff(&old, &new, &crate::Options::default());
+    assert!(
+        result.text.contains("\\red{\\DIFadd{Two.}}"),
+        "{}",
+        result.text
+    );
+
+    // Without a definition, a macro can be named in the options.
+    let options = crate::Options {
+        text_commands: vec![crate::TextCommand::new("hl")],
+        ..crate::Options::default()
+    };
+    let result = crate::diff("A old b.", "A \\hl{new} b.", &options);
+    assert!(
+        result.text.contains("\\hl{\\DIFadd{new}}"),
+        "{}",
+        result.text
+    );
+    let result = crate::diff("A old b.", "A \\hl{new} b.", &crate::Options::default());
+    assert!(!result.text.contains("\\hl{\\DIFadd"), "{}", result.text);
+}
+
+#[test]
+fn keys_ignore_comments_and_line_breaks() {
+    let a = crate::parse::parse("Some  text % note\nhere.");
+    let b = crate::parse::parse("Some text\nhere.");
+    assert_eq!(
+        seq_key("Some  text % note\nhere.", &a),
+        seq_key("Some text\nhere.", &b)
+    );
+}
+
+#[test]
+fn preamble_comments_do_not_hide_deleted_citations() {
+    let preamble = "\\documentclass{article}\n\
+                    % \\usepackage[style=verbose]{biblatex}\n\
+                    \\usepackage[\n  % autocite=footnote,\n  style=numeric\n]{biblatex}\n\
+                    \\begin{document}\n";
+    let old = format!("{preamble}See \\autocite{{alpha}} here.\n\\end{{document}}\n");
+    let new = format!("{preamble}See here.\n\\end{{document}}\n");
+    let out = crate::diff(&old, &new, &crate::Options::default()).text;
+    assert!(out.contains("\\DIFdelFL{\\autocite{alpha}"), "{out}");
+
+    let old = "\\documentclass{article}\n\\usepackage{natbib}\n\
+               \\begin{document}\nSee \\citep{alpha} here.\n\\end{document}\n";
+    let new = "\\documentclass{article}\n\
+               \\usepackage[\n  numbers % ] in comment\n]{natbib}\n\
+               \\begin{document}\nSee here.\n\\end{document}\n";
+    let out = crate::diff(old, new, &crate::Options::default()).text;
+    assert!(out.contains("\\DIFdelFL{\\citep{alpha}"), "{out}");
+}
