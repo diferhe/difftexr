@@ -1,0 +1,46 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/frontmatter-ieeetran/new.tex
+---
+\documentclass[conference]{IEEEtran}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftexr)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{{\color{blue}#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\color{red}#1}}
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
+  \let\DIFdel\@gobble\let\DIFdelFL\@gobble
+  \let\DIFaddbegin\@empty\let\DIFaddend\@empty
+  \let\DIFdelbegin\@empty\let\DIFdelend\@empty
+  \let\DIFaddbeginFL\@empty\let\DIFaddendFL\@empty
+  \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
+\makeatother
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+\title{Rydberg Radar\DIFaddbegin \DIFadd{ Receivers}\DIFaddend }
+\author{\IEEEauthorblockN{Alice Smith}
+\IEEEauthorblockA{Faculty of Physics\\University of Warsaw\\Warsaw, Poland}
+\and
+\IEEEauthorblockN{\DIFdelbegin \DIFdel{Bob }\DIFdelend \DIFaddbegin \DIFadd{Robert }\DIFaddend Jones}
+\IEEEauthorblockA{European Space Agency\\\DIFdelbegin \DIFdel{Noordwijk}\DIFdelend \DIFaddbegin \DIFadd{Paris}\DIFaddend , \DIFdelbegin \DIFdel{Netherlands}\DIFdelend \DIFaddbegin \DIFadd{France}\DIFaddend }}
+\maketitle
+Body text.
+\end{document}

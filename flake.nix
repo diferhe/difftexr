@@ -40,6 +40,7 @@
             pkgs.cargo-insta
             pkgs.clippy
             pkgs.nixfmt
+            pkgs.poppler-utils
             pkgs.rust-analyzer
             pkgs.rustfmt
             pkgs.tectonic

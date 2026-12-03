@@ -687,7 +687,7 @@ impl<'a> Differ<'a> {
                     Safety::ColourOnly => {
                         closed && self.citation_markup && (top || !self.underline_style)
                     }
-                    Safety::Unsafe => false,
+                    Safety::Unsafe | Safety::FrontMatter => false,
                 }
             }
             NodeKind::Group(group) => {
@@ -1154,7 +1154,7 @@ impl<'a> Differ<'a> {
                 o.slot == n.slot
                     && o.kind == n.kind
                     && closed
-                    && (spec.text_args.contains(&n.slot)
+                    && ((holds_text(&spec, self.old, o) && holds_text(&spec, self.new, n))
                         || arg_key(self.old, o) == arg_key(self.new, n))
             });
         if !same_structure {
@@ -1163,7 +1163,7 @@ impl<'a> Differ<'a> {
 
         let mut cursor = new_node.span.start;
         for (o, n) in old.args.iter().zip(&new.args) {
-            if spec.text_args.contains(&n.slot) {
+            if holds_text(&spec, self.new, n) && holds_text(&spec, self.old, o) {
                 self.raw_new(cursor..n.inner.start);
                 self.diff_inline(&o.body, &n.body, cx);
                 cursor = n.inner.end;
@@ -1569,7 +1569,7 @@ impl<'a> Differ<'a> {
                     lookup(&self.text_macros, &command.name).expect("checked by has_text_args");
                 let mut cursor = node.span.start;
                 for arg in &command.args {
-                    if spec.text_args.contains(&arg.slot) {
+                    if holds_text(&spec, self.new, arg) {
                         self.raw_new(cursor..arg.inner.start);
                         self.added_body(&atoms(&arg.body), cx);
                         cursor = arg.inner.end;
@@ -1775,7 +1775,11 @@ impl<'a> Differ<'a> {
     /// safe.
     fn deleted_structure(&mut self, atom: &Atom, cx: Context, visible: bool) {
         let node = atom.node;
-        if !visible {
+        let front_matter = node
+            .as_command()
+            .and_then(|c| lookup(&self.text_macros, &c.name))
+            .is_some_and(|spec| spec.safety == Safety::FrontMatter);
+        if !visible || front_matter {
             self.out.comment_out(&self.old[atom.span()]);
             return;
         }
@@ -1788,7 +1792,7 @@ impl<'a> Differ<'a> {
                     lookup(&self.text_macros, &command.name).expect("checked by has_text_args");
                 let mut cursor = node.span.start;
                 for arg in &command.args {
-                    if spec.text_args.contains(&arg.slot) {
+                    if holds_text(&spec, self.old, arg) {
                         cursor = self.deleted_inside(cursor..arg.inner.start, &arg.body, cx);
                         cursor = cursor.max(arg.inner.end);
                     }
@@ -1980,6 +1984,18 @@ fn has_text_args(command: &Command, macros: &TextMacros) -> bool {
     })
 }
 
+/// Returns true if `arg` is one of the text arguments of `spec`. An argument
+/// that holds `key=value` pairs, such as elsarticle's
+/// `\affiliation{organization=...}`, is not text, even where the same
+/// command takes text in other classes.
+fn holds_text(spec: &commands::Spec, src: &str, arg: &crate::parse::Arg) -> bool {
+    let key_value = arg
+        .body
+        .iter()
+        .any(|n| n.kind == NodeKind::Other && n.text(src) == "=");
+    spec.text_args.contains(&arg.slot) && !key_value
+}
+
 fn arg_key(src: &str, arg: &crate::parse::Arg) -> String {
     match arg.kind {
         ArgKind::Verbatim => src[arg.span.clone()].to_owned(),
@@ -2065,6 +2081,40 @@ mod tests {
         assert!(result.text.starts_with("\\abstract{"), "{}", result.text);
         assert!(result.text.contains("\\DIFdel{Old }"), "{}", result.text);
         assert!(result.text.contains("\\DIFadd{New }"), "{}", result.text);
+    }
+
+    #[test]
+    fn marks_changes_in_front_matter() {
+        let diff = |old: &str, new: &str| crate::diff(old, new, &crate::Options::default()).text;
+        // Only the changed part of a name or an affiliation is marked.
+        let out = diff(
+            "\\author[1]{\\fnm{Mark} \\sur{Bason}}\n",
+            "\\author[1]{\\fnm{Marc} \\sur{Bason}}\n",
+        );
+        assert!(out.starts_with("\\author[1]{\\fnm{"), "{out}");
+        assert!(out.contains("\\DIFdel{Mark}") && out.contains("\\DIFadd{Marc}"), "{out}");
+        let out = diff(
+            "\\affiliation{Old Department, University}\n",
+            "\\affiliation{New Department, University}\n",
+        );
+        assert!(out.contains("\\affiliation{\\DIFdelbegin"), "{out}");
+        // An added author keeps the command, with its text marked.
+        let out = diff("\\author{A}\n", "\\author{A}\n\\author{B}\n");
+        assert!(out.contains("\\author{\\DIFadd{B}}"), "{out}");
+        // A deleted author is commented out, not shown.
+        let out = diff("\\author{A}\n\\author{B}\n", "\\author{A}\n");
+        assert!(out.contains("%DIFDELCMD < \\author{"), "{out}");
+        assert!(!out.contains("\\DIFdel{B}"), "{out}");
+        // A changed optional argument shows the command as deleted and added.
+        let out = diff("\\author[1]{A}\n", "\\author[2]{A}\n");
+        assert!(out.contains("%DIFDELCMD < \\author[1]"), "{out}");
+        assert!(out.contains("\\author[2]{\\DIFadd{A}}"), "{out}");
+        // A key-value argument is not text.
+        let out = diff(
+            "\\affiliation{organization={Old}, city={X}}\n",
+            "\\affiliation{organization={New}, city={X}}\n",
+        );
+        assert!(!out.contains("organization={\\DIF"), "{out}");
     }
 
     #[test]

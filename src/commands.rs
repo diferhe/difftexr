@@ -25,6 +25,11 @@ pub enum Safety {
     /// The command must stay outside markup. When it is added, it is kept as
     /// it is. When it is deleted, it is commented out.
     Unsafe,
+    /// Like `Unsafe`, for front matter such as `\author`, which a class prints
+    /// in its title block or not at all. A deleted one is commented out whole,
+    /// text included, because its text shown in place would end up at the
+    /// start of the body.
+    FrontMatter,
 }
 
 /// The arguments of a command and how to treat them.
@@ -52,6 +57,8 @@ const SAFE_SYMBOL: Spec = spec("", &[], Safety::Safe);
 const SAFE_TEXT: Spec = spec("m", &[0], Safety::Safe);
 const SAFE_REF: Spec = spec("m", &[], Safety::Safe);
 const SECTION: Spec = spec("om", &[1], Safety::Unsafe);
+const FRONT_MATTER: Spec = spec("m", &[0], Safety::FrontMatter);
+const FRONT_MATTER_OPTIONAL: Spec = spec("om", &[1], Safety::FrontMatter);
 const UNSAFE_PLAIN: Spec = spec("", &[], Safety::Unsafe);
 const UNSAFE_ONE: Spec = spec("m", &[], Safety::Unsafe);
 const UNSAFE_OPTIONAL: Spec = spec("o", &[], Safety::Unsafe);
@@ -95,9 +102,27 @@ pub fn command(name: &str) -> Option<Spec> {
         "part" | "chapter" | "section" | "subsection" | "subsubsection" | "paragraph"
         | "subparagraph" => SECTION,
 
-        "caption" | "footnote" | "footnotetext" | "title" => spec("om", &[1], Safety::Unsafe),
-        // Front matter that classes such as sn-jnl take as commands.
-        "abstract" | "keywords" => spec("m", &[0], Safety::Unsafe),
+        "caption" | "footnote" | "footnotetext" => spec("om", &[1], Safety::Unsafe),
+        // Front matter of the common classes. Only the syntax counts here:
+        // which arguments hold text. What a class does with the text, such
+        // as storing it for \maketitle or typesetting it at once, differs,
+        // so the commands themselves never go inside markup.
+        //
+        // `[short]{text}`: \author (standard, elsarticle, Springer Nature,
+        // authblk), \address and \curraddr (AMS, elsarticle), REVTeX's
+        // \altaffiliation, elsarticle's notes, acmart's \department.
+        "title" | "author" | "address" | "curraddr" | "altaffiliation" | "tnotetext" | "fntext"
+        | "cortext" | "department" | "affil" => FRONT_MATTER_OPTIONAL,
+        // `{text}`: the standard and KOMA fields, AMS, REVTeX, IEEEtran,
+        // llncs, the parts of an acmart affiliation and of a Springer Nature
+        // name or affiliation. A key-value argument, such as elsarticle's
+        // \affiliation{organization=...}, is not text (see diff.rs).
+        "abstract" | "keywords" | "subtitle" | "date" | "dedication" | "subject"
+        | "publishers" | "dedicatory" | "translator" | "affiliation" | "collaboration"
+        | "IEEEauthorblockN" | "IEEEauthorblockA" | "institute" | "titlerunning"
+        | "authorrunning" | "institution" | "streetaddress" | "city" | "state" | "postcode"
+        | "country" | "fnm" | "sur" | "pfx" | "sfx" | "tanm" | "dgr" | "orgdiv" | "orgname"
+        | "orgaddress" | "street" => FRONT_MATTER,
         "marginpar" => spec("om", &[0, 1], Safety::Unsafe),
         "thanks" | "fbox" => spec("m", &[0], Safety::Unsafe),
         "textcolor" | "colorbox" => spec("omm", &[2], Safety::Unsafe),
@@ -178,6 +203,24 @@ pub fn has_side_effects(name: &str) -> bool {
             | "newlength"
     )
 }
+
+/// Returns true if, in the document class `class`, giving the front matter
+/// command `\name` a second time replaces its value. This holds for the
+/// standard classes, KOMA-Script and memoir, and for the title and authors in
+/// IEEEtran. Other classes collect authors, addresses or even titles, so
+/// giving the command again would add to what they print.
+pub fn overwrites(class: &str, name: &str) -> bool {
+    match class {
+        "article" | "report" | "book" | "scrartcl" | "scrreprt" | "scrbook" | "memoir" => {
+            matches!(name, "title" | "subtitle" | "author" | "date")
+        }
+        "IEEEtran" => matches!(name, "title" | "author"),
+        _ => false,
+    }
+}
+
+/// Packages that change how front matter commands store their values.
+pub const FRONT_MATTER_PACKAGES: &[&str] = &["authblk", "titling"];
 
 /// Returns the specification of a macro with `count` required arguments, of
 /// which argument `text` (counted from 0) holds document text. Returns

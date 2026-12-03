@@ -3,6 +3,7 @@
 {
   callPackage,
   difftexr,
+  poppler-utils,
   runCommand,
 }:
 
@@ -13,6 +14,7 @@ runCommand "difftexr-check-fixtures"
   {
     nativeBuildInputs = [
       difftexr
+      poppler-utils
       texlive
     ];
   }

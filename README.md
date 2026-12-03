@@ -175,6 +175,26 @@ whole. Inside equations, the spacing of the new version is kept, so
 `latexrevise -d` may give back the old equation with different spaces, which
 TeX ignores in mathematics.
 
+## Front matter
+
+Changes in the title, authors, affiliations, addresses, dates, abstracts and
+keywords are marked word by word, also inside the parts of a name or an
+address, such as `\fnm{...}` or `\city{...}`. This works with the standard
+classes, KOMA-Script, memoir, amsart, REVTeX, elsarticle, IEEEtran, llncs,
+acmart, Springer Nature's sn-jnl and the authblk package.
+
+- A deleted author, affiliation or similar command is commented out and not
+  shown. Where a class would print it, or whether it would at all, differs
+  from class to class.
+- `\email`, `\orcid` and similar links are not marked, and neither are
+  key-value arguments such as elsarticle's `\affiliation{organization=...}`.
+- If `\title`, `\subtitle`, `\author` or `\date` is set in the preamble, the
+  marked-up command is repeated after `\begin{document}` on a line that
+  `latexrevise` removes. This is done only where it cannot change the title
+  block: with the standard classes, KOMA-Script and memoir (and IEEEtran for
+  the title and authors), without authblk or titling, and when the command
+  appears once.
+
 ## How it works
 
 difftexr parses both files into a tree of commands, groups and environments.

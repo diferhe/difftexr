@@ -160,6 +160,16 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
     differ
         .out
         .copy(&new[new_env.begin.clone()], new_env.begin.start);
+    // The repeated commands go on lines of their own that latexrevise
+    // removes together with the line break after them. That gives back the
+    // original only if the body starts with a line break.
+    if new[new_env.begin.end..].starts_with('\n') {
+        for line in front_matter_repeats(old_preamble, &new[..new_start], options) {
+            differ.out.raw("\n");
+            differ.out.raw(&line);
+            differ.out.raw("%DIFAUXCMD");
+        }
+    }
     differ.add_text_commands(&text_commands(&new[..new_start]));
     let new_macros = commands::defined_commands(&new[..new_start]);
     differ.removed_macros = commands::defined_commands(old_preamble)
@@ -186,6 +196,70 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
     }
 }
 
+/// Returns marked-up copies of the front matter commands, such as `\title`,
+/// that changed in the preamble, to be repeated after `\begin{document}`.
+///
+/// The preamble is marked line by line, which `latexrevise` needs, so its
+/// `\title` shows no markup in the title block. Repeating the marked-up
+/// command after `\begin{document}` shows it, but only where that is known to
+/// be safe:
+///
+/// - the class replaces the value when the command is given again (see
+///   [`commands::overwrites`]), and no package such as authblk changes that,
+/// - the command appears exactly once in each preamble, so the repeated value
+///   is the one that counts,
+/// - the marked-up command needs no comment, so it fits on one line, which
+///   `latexrevise` removes as a whole.
+fn front_matter_repeats(old: &str, new: &str, options: &Options) -> Vec<String> {
+    let new_packages = commands::loaded_packages(new);
+    let class_of = |packages: &std::collections::HashSet<String>| {
+        packages
+            .iter()
+            .find_map(|p| p.strip_prefix("class:"))
+            .map(str::to_owned)
+    };
+    let Some(class) = class_of(&new_packages) else {
+        return Vec::new();
+    };
+    if class_of(&commands::loaded_packages(old)).as_deref() != Some(class.as_str())
+        || commands::FRONT_MATTER_PACKAGES
+            .iter()
+            .any(|p| new_packages.contains(*p))
+    {
+        return Vec::new();
+    }
+    let old_nodes = parse::parse(old);
+    let new_nodes = parse::parse(new);
+    let only = |nodes: &[Node], name: &str| -> Option<std::ops::Range<usize>> {
+        let mut found = nodes.iter().filter(|n| n.is_command(name));
+        let node = found.next()?;
+        found.next().is_none().then(|| node.span.clone())
+    };
+    let options = Options {
+        text_commands: text_commands(new),
+        ..options.clone()
+    };
+    let mut repeats = Vec::new();
+    for name in ["title", "subtitle", "author", "date"] {
+        if !commands::overwrites(&class, name) {
+            continue;
+        }
+        let (Some(o), Some(n)) = (only(&old_nodes, name), only(&new_nodes, name)) else {
+            continue;
+        };
+        if old[o.clone()] == new[n.clone()] {
+            continue;
+        }
+        let marked = diff(&old[o], &new[n], &options).text;
+        if marked.contains('%') || marked.contains("\n\n") {
+            continue;
+        }
+        let line: String = marked.split_whitespace().collect::<Vec<_>>().join(" ");
+        repeats.push(line);
+    }
+    repeats
+}
+
 /// Finds the top-level `document` environment. Returns where it starts in
 /// the source, which is also where the preamble ends.
 fn find_document(nodes: &[Node]) -> Option<(usize, &Env)> {
@@ -193,4 +267,49 @@ fn find_document(nodes: &[Node]) -> Option<(usize, &Env)> {
         NodeKind::Env(env) if env.name == "document" => Some((node.span.start, env)),
         _ => None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn document(preamble: &str) -> String {
+        format!("{preamble}\\begin{{document}}\n\\maketitle\nText.\n\\end{{document}}\n")
+    }
+
+    #[test]
+    fn repeats_a_changed_preamble_title_where_that_is_safe() {
+        let old = document("\\documentclass{article}\n\\title{Old title}\n\\author{A}\n");
+        let new = document("\\documentclass{article}\n\\title{New title}\n\\author{A}\n");
+        let text = diff(&old, &new, &Options::default()).text;
+        assert!(
+            text.contains("\\begin{document}\n\\title{\\DIFdelbegin \\DIFdel{Old }\\DIFdelend \\DIFaddbegin \\DIFadd{New }\\DIFaddend title}%DIFAUXCMD\n\\maketitle"),
+            "{text}"
+        );
+        // The unchanged author is not repeated.
+        assert!(!text.contains("\\author{A}%DIFAUXCMD"), "{text}");
+    }
+
+    #[test]
+    fn does_not_repeat_where_it_could_change_the_title_block() {
+        let cases = [
+            // A class that collects authors.
+            ("\\documentclass{amsart}\n\\title{Old}\n", "\\documentclass{amsart}\n\\title{New}\n"),
+            // A package that changes \author.
+            (
+                "\\documentclass{article}\n\\usepackage{authblk}\n\\title{Old}\n",
+                "\\documentclass{article}\n\\usepackage{authblk}\n\\title{New}\n",
+            ),
+            // A title given twice: the repeated one might not be the one that
+            // counts.
+            (
+                "\\documentclass{article}\n\\title{Draft}\n\\title{Final}\n",
+                "\\documentclass{article}\n\\title{Draft two}\n\\title{Final}\n",
+            ),
+        ];
+        for (old, new) in cases {
+            let text = diff(&document(old), &document(new), &Options::default()).text;
+            assert!(!text.contains("%DIFAUXCMD"), "{text}");
+        }
+    }
 }

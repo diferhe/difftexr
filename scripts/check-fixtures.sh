@@ -7,15 +7,17 @@
 #   1. old.tex and new.tex compile on their own,
 #   2. the output of difftexr compiles, in every style and with both kinds of
 #      math markup (whole and fine). Fine math markup is also compiled with
-#      xelatex, if it is installed,
-#   3. latexrevise turns each output back into new.tex (accepting all
+#      xelatex, if it is installed and new.tex compiles with it,
+#   3. each word in the fixture's visible.txt, if it has one, can be found in
+#      the text of the compiled output, so that the change can be seen,
+#   4. latexrevise turns each output back into new.tex (accepting all
 #      changes) and into old.tex (declining all changes), and both of those
 #      compile. Comments and the amount of whitespace are ignored when
 #      comparing, but paragraph breaks and the line breaks that comments
 #      remove are not.
 #
 # Fixtures without \begin{document} are fragments, so only the comparison
-# in step 3 runs for them.
+# in step 4 runs for them.
 #
 # Needs pdflatex, latexrevise and perl on the PATH. The difftexr binary is
 # taken from $DIFFTEXR if set, and from the PATH otherwise.
@@ -75,22 +77,43 @@ check() {
     compile "$dir/new.tex" || fail "$name: new.tex does not compile"
   fi
 
-  local style math out
+  local style math out xelatex=false
+  # The output is compiled with xelatex too, where new.tex itself compiles
+  # with it. Some classes need fonts for xelatex that may not be installed.
+  if $full_document && command -v xelatex > /dev/null \
+    && (cd "$dir" && xelatex -interaction=nonstopmode -halt-on-error new.tex > /dev/null); then
+    xelatex=true
+  fi
   for math in whole fine; do
     for style in underline cfont; do
       out="diff-$style-$math"
       "$difftexr" --style "$style" --math-markup "$math" old.tex new.tex -o "$out.tex" 2> /dev/null
       if $full_document; then
         compile "$dir/$out.tex" || fail "$name: output in $style style, $math math, does not compile"
-        if [[ $math == fine ]] && command -v xelatex > /dev/null; then
+        if [[ $math == fine ]] && $xelatex; then
           compile "$dir/$out.tex" xelatex \
             || fail "$name: output in $style style, $math math, does not compile with xelatex"
         fi
+        check_visible "$dir" "$name ($style style, $math math)" "$out.pdf"
       fi
       check_revisions "$dir" "$name ($style style, $math math)" "$out.tex" "$full_document" "$math"
     done
   done
   cd - > /dev/null
+}
+
+# Checks that each word listed in visible.txt in directory $1, one per line,
+# appears in the text of the PDF $3, ignoring case. Compiling and round trips
+# do not show whether a change can actually be seen. This does, for example
+# for front matter, which the class prints in its title block or not at all.
+check_visible() {
+  local dir=$1 name=$2 pdf=$3 text word
+  [[ -f "$dir/visible.txt" && -f "$dir/$pdf" ]] || return 0
+  text=$(pdftotext "$dir/$pdf" - 2> /dev/null | tr '\n' ' ')
+  while IFS= read -r word; do
+    [[ -z $word ]] && continue
+    grep -qiF -- "$word" <<< "$text" || fail "$name: \"$word\" is not visible in the PDF"
+  done < "$dir/visible.txt"
 }
 
 # Prints file $1 the way check_revisions compares it. With fine math markup
@@ -130,6 +153,7 @@ for dir in "$fixtures"/*/; do
   name=$(basename "$dir")
   mkdir -p "$work/$name"
   cp "$dir/old.tex" "$dir/new.tex" "$work/$name/"
+  if [[ -f "$dir/visible.txt" ]]; then cp "$dir/visible.txt" "$work/$name/"; fi
   check "$work/$name" "$name"
 done
 

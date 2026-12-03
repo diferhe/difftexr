@@ -1,0 +1,49 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/frontmatter-article/new.tex
+---
+\documentclass{article}
+%DIF < \title{A Study of Waves}
+%DIF < \author{Alice Smith \and Bob Jones}
+%DIF < \date{1 May 2024}
+\title{A Study of Rydberg Waves} %DIF > 
+\author{Alice Smith \and Robert Jones} %DIF > 
+\date{2 June 2024} %DIF > 
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftexr)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{{\color{blue}#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\color{red}#1}}
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
+  \let\DIFdel\@gobble\let\DIFdelFL\@gobble
+  \let\DIFaddbegin\@empty\let\DIFaddend\@empty
+  \let\DIFdelbegin\@empty\let\DIFdelend\@empty
+  \let\DIFaddbeginFL\@empty\let\DIFaddendFL\@empty
+  \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
+\makeatother
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+\title{A Study of \DIFaddbegin \DIFadd{Rydberg }\DIFaddend Waves}%DIFAUXCMD
+\author{Alice Smith \and \DIFdelbegin \DIFdel{Bob }\DIFdelend \DIFaddbegin \DIFadd{Robert }\DIFaddend Jones}%DIFAUXCMD
+\date{\DIFdelbegin \DIFdel{1 May }\DIFdelend \DIFaddbegin \DIFadd{2 June }\DIFaddend 2024}%DIFAUXCMD
+\maketitle
+Some text about waves.
+\end{document}
