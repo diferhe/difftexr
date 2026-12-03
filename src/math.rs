@@ -14,10 +14,11 @@
 //! fine markup.
 
 use std::ops::Range;
+use std::time::Instant;
 
 use similar::Algorithm;
 
-use crate::align::{Keyed, Region, regions};
+use crate::align::{Keyed, Region, diff_slices, regions};
 use crate::lex::{self, Token, TokenKind};
 
 /// Equations whose similarity is below this are shown whole. Term-by-term
@@ -88,6 +89,7 @@ pub fn analyse(
     new: &str,
     new_body: Range<usize>,
     env: Option<&str>,
+    deadline: Instant,
 ) -> Option<Analysis> {
     let (numbered, row_edits) = env.map_or((false, false), display_rows);
     let old_tokens = math_tokens(old, old_body.clone());
@@ -102,6 +104,7 @@ pub fn analyse(
     let mut analyser = Analyser {
         old,
         new,
+        deadline,
         ops: Vec::new(),
         pending: Vec::new(),
         cursor: new_body.start,
@@ -1065,6 +1068,7 @@ fn head(src: &str, piece: &Piece) -> Option<String> {
 struct Analyser<'a> {
     old: &'a str,
     new: &'a str,
+    deadline: Instant,
     ops: Vec<Op>,
     /// Deletions that wait for the next piece of new source that is not
     /// whitespace. Placing them there keeps a commented-out deletion from
@@ -1209,7 +1213,7 @@ impl Analyser<'_> {
             .collect();
         let old_keys: Vec<String> = old.iter().map(|p| piece_key(self.old, p)).collect();
         let new_keys: Vec<String> = new.iter().map(|p| piece_key(self.new, p)).collect();
-        let ops = similar::capture_diff_slices(Algorithm::Myers, &old_keys, &new_keys);
+        let ops = diff_slices(Algorithm::Myers, &old_keys, &new_keys, self.deadline);
         for region in regions(&ops) {
             match region {
                 Region::Equal { new: new_range, .. } => {
@@ -1241,7 +1245,7 @@ impl Analyser<'_> {
             .enumerate()
             .map(|(i, p)| Keyed::new(i, head(self.new, p)))
             .collect();
-        let ops = similar::capture_diff_slices(Algorithm::Myers, &old_heads, &new_heads);
+        let ops = diff_slices(Algorithm::Myers, &old_heads, &new_heads, self.deadline);
         for region in regions(&ops) {
             match region {
                 Region::Equal {
@@ -1356,7 +1360,7 @@ impl Analyser<'_> {
             .iter()
             .map(|r| key(&self.new[r.content.clone()]))
             .collect();
-        let ops = similar::capture_diff_slices(Algorithm::Patience, &old_keys, &new_keys);
+        let ops = diff_slices(Algorithm::Patience, &old_keys, &new_keys, self.deadline);
         for region in regions(&ops) {
             match region {
                 Region::Equal {
@@ -1494,8 +1498,12 @@ mod tests {
         out
     }
 
+    fn far_future() -> Instant {
+        Instant::now() + std::time::Duration::from_secs(10)
+    }
+
     fn fine(old: &str, new: &str, env: Option<&str>) -> Option<String> {
-        let analysis = analyse(old, 0..old.len(), new, 0..new.len(), env)?;
+        let analysis = analyse(old, 0..old.len(), new, 0..new.len(), env, far_future())?;
         Some(render(old, new, &analysis.ops))
     }
 
@@ -1582,12 +1590,12 @@ mod tests {
 
     #[test]
     fn measures_how_much_changed() {
-        let small = analyse("a+b+c+d", 0..7, "a+b+c+e", 0..7, None).unwrap();
+        let small = analyse("a+b+c+d", 0..7, "a+b+c+e", 0..7, None, far_future()).unwrap();
         assert!(small.similarity > THRESHOLD, "{}", small.similarity);
-        let large = analyse("a+b", 0..3, "x-y", 0..3, None).unwrap();
+        let large = analyse("a+b", 0..3, "x-y", 0..3, None, far_future()).unwrap();
         assert!(large.similarity < THRESHOLD, "{}", large.similarity);
         // A changed script is a small change, not a change of the whole term.
-        let script = analyse("x^{2}+y", 0..7, "x^{3}+y", 0..7, None).unwrap();
+        let script = analyse("x^{2}+y", 0..7, "x^{3}+y", 0..7, None, far_future()).unwrap();
         assert!(script.similarity > THRESHOLD, "{}", script.similarity);
     }
 
@@ -1612,7 +1620,15 @@ mod tests {
         // An unchanged label does not make a changed equation look similar.
         let old = "a+b\\label{abcdefghijklmnopqrstuvwxyz}";
         let new = "x-y\\label{abcdefghijklmnopqrstuvwxyz}";
-        let analysis = analyse(old, 0..old.len(), new, 0..new.len(), Some("equation")).unwrap();
+        let analysis = analyse(
+            old,
+            0..old.len(),
+            new,
+            0..new.len(),
+            Some("equation"),
+            far_future(),
+        )
+        .unwrap();
         assert!(analysis.similarity < THRESHOLD, "{}", analysis.similarity);
     }
 
@@ -1676,5 +1692,29 @@ mod tests {
             .unwrap(),
             "\\begin{cases} 0 & x < 0 \\\\ 1 & x [-\\geq-]{+>+} 0 \\end{cases}"
         );
+    }
+
+    #[test]
+    fn expired_deadline_finishes_with_valid_steps() {
+        let old: String = (0..200)
+            .map(|i| format!("x_{{{i}}}"))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let new: String = (0..200)
+            .map(|i| format!("y_{{{}}}", i * 2))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let expired = Instant::now()
+            .checked_sub(std::time::Duration::from_secs(1))
+            .unwrap_or_else(Instant::now);
+        let analysis = analyse(&old, 0..old.len(), &new, 0..new.len(), None, expired).unwrap();
+        let mut cursor = 0;
+        for op in &analysis.ops {
+            if let Op::Copy(range) | Op::Add(range) | Op::AddRaw(range) = op {
+                assert_eq!(range.start, cursor);
+                cursor = range.end;
+            }
+        }
+        assert_eq!(cursor, new.len());
     }
 }

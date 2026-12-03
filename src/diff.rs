@@ -1253,7 +1253,9 @@ impl<'a> Differ<'a> {
         open: Range<usize>,
         close: Range<usize>,
     ) -> bool {
-        let Some(analysis) = math::analyse(self.old, old_body, self.new, new_body, env) else {
+        let Some(analysis) =
+            math::analyse(self.old, old_body, self.new, new_body, env, self.deadline)
+        else {
             return false;
         };
         if analysis.similarity < math::THRESHOLD {
