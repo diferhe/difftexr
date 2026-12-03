@@ -521,3 +521,16 @@ fn maps_the_figures_in_image_headers_to_the_editor_text() {
     ));
     assert_eq!(session.image_header(header), expected);
 }
+
+#[test]
+fn included_files_know_the_text_macros_of_the_root() {
+    let main = MAIN.replace(
+        "\\begin{document}",
+        "\\newcommand{\\red}[1]{\\textcolor{red}{#1}}\n\\begin{document}",
+    );
+    let project = Project::new(&[("main.tex", &main), ("ch.tex", "x \\red{new}\n")]);
+    let mut session = project.session(&[("main.tex", &main), ("ch.tex", "x\n")]);
+    let messages = session.start();
+    let chapter = opened(&messages, &project.path("ch.tex")).unwrap();
+    assert!(chapter.contains("\\red{\\DIFadd{new}}"), "{chapter}");
+}

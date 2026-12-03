@@ -68,6 +68,17 @@ struct Cli {
     /// How changes inside equations are marked.
     #[arg(long, value_enum, env = "DIFFTEXR_MATH_MARKUP", default_value_t = MathArg::Whole)]
     math_markup: MathArg,
+    /// A macro of the document whose argument is text, such as `red` for
+    /// `\red{...}`, so that changes inside it are marked. Repeat it, or
+    /// separate names with commas. Simple macros such as
+    /// `\newcommand{\red}[1]{\textcolor{red}{#1}}` are found without it.
+    #[arg(
+        long = "text-command",
+        value_name = "NAME",
+        env = "DIFFTEXR_TEXT_COMMANDS",
+        value_delimiter = ','
+    )]
+    text_commands: Vec<String>,
 }
 
 #[derive(Debug, clap::Subcommand)]
@@ -107,6 +118,15 @@ enum Tool {
         /// How changes inside equations are marked.
         #[arg(long, value_enum, env = "DIFFTEXR_MATH_MARKUP", default_value_t = MathArg::Whole)]
         math_markup: MathArg,
+        /// A macro of the document whose argument is text (see the main
+        /// command).
+        #[arg(
+            long = "text-command",
+            value_name = "NAME",
+            env = "DIFFTEXR_TEXT_COMMANDS",
+            value_delimiter = ','
+        )]
+        text_commands: Vec<String>,
         /// The texpresso program to run.
         #[arg(long, env = "DIFFTEXR_TEXPRESSO", default_value = "texpresso")]
         texpresso: String,
@@ -277,6 +297,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             git,
             style,
             math_markup,
+            text_commands,
             texpresso,
             old: old_root,
             args,
@@ -324,6 +345,10 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 style: (*style).into(),
                 citation_markup: true,
                 math_markup: (*math_markup).into(),
+                text_commands: text_commands
+                    .iter()
+                    .map(|n| difftexr::TextCommand::new(n))
+                    .collect(),
             };
             let code = proxy::run(texpresso, args, old, options)?;
             return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
@@ -379,6 +404,11 @@ fn compare(cli: &Cli, old: &Version, new: &Version) -> Result<Comparison> {
         style: cli.style.into(),
         citation_markup: !cli.no_citation_markup,
         math_markup: cli.math_markup.into(),
+        text_commands: cli
+            .text_commands
+            .iter()
+            .map(|n| difftexr::TextCommand::new(n))
+            .collect(),
     };
     let result = difftexr::diff(&old_document.text, &new_document.text, &options);
     if result.is_fragment {

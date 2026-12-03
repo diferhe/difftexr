@@ -15,7 +15,7 @@
 //!
 //! Unchanged parts of the new document are always copied byte for byte.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -76,6 +76,18 @@ pub struct Differ<'a> {
     /// Changes inside equations are marked term by term
     /// (see [`crate::MathMarkup::Fine`]).
     pub fine_math: bool,
+    /// The document's own macros with a text argument
+    /// (see [`crate::TextCommand`]).
+    text_macros: TextMacros,
+}
+
+/// Macros of the document with a text argument, by name.
+type TextMacros = HashMap<String, commands::Spec>;
+
+/// Looks up `\name` among the commands that difftexr knows, and then among
+/// the document's own macros with a text argument.
+fn lookup(macros: &TextMacros, name: &str) -> Option<commands::Spec> {
+    commands::command(name).or_else(|| macros.get(name).copied())
 }
 
 /// A node together with the whitespace that follows it.
@@ -308,7 +320,7 @@ fn push_node_key(src: &str, node: &Node, key: &mut String) {
 /// Returns a label for atoms that can be compared from the inside when they
 /// change: commands with text arguments, groups, and environments with text
 /// inside. Atoms with the same label are compared recursively.
-fn shape(atom: &Atom, fine_math: bool) -> Option<String> {
+fn shape(atom: &Atom, fine_math: bool, macros: &TextMacros) -> Option<String> {
     if fine_math {
         // In fine mode, two versions of an equation are compared term by
         // term. Their delimiters and arguments are checked then.
@@ -328,7 +340,7 @@ fn shape(atom: &Atom, fine_math: bool) -> Option<String> {
         }
     }
     match &atom.node.kind {
-        NodeKind::Command(command) => commands::command(&command.name)
+        NodeKind::Command(command) => lookup(macros, &command.name)
             .filter(|spec| !spec.text_args.is_empty())
             .map(|_| format!("c:{}", command.name)),
         NodeKind::Group(group) if group.close.is_some() => Some("g".to_owned()),
@@ -573,6 +585,17 @@ impl<'a> Differ<'a> {
             removed_packages: HashSet::new(),
             autocite_footnotes: false,
             fine_math: false,
+            text_macros: HashMap::new(),
+        }
+    }
+
+    /// Treats the arguments of these macros as text. A macro that difftexr
+    /// knows already, or with more than nine arguments, is left alone.
+    pub fn add_text_commands(&mut self, macros: &[crate::TextCommand]) {
+        for m in macros {
+            if let Some(spec) = commands::text_macro(m.args, m.text_arg) {
+                self.text_macros.entry(m.name.clone()).or_insert(spec);
+            }
         }
     }
 
@@ -648,7 +671,7 @@ impl<'a> Differ<'a> {
                     .args
                     .iter()
                     .all(|arg| arg.kind != ArgKind::Verbatim && arg.inner.end < arg.span.end);
-                let Some(spec) = commands::command(&command.name) else {
+                let Some(spec) = lookup(&self.text_macros, &command.name) else {
                     return false;
                 };
                 match spec.safety {
@@ -1034,15 +1057,16 @@ impl<'a> Differ<'a> {
     /// are shown as deleted and added.
     fn changed_atoms(&mut self, old: &[Atom], new: &[Atom], cx: Context) {
         let fine = self.fine_math;
+        let macros = &self.text_macros;
         let old_shapes: Vec<String> = old
             .iter()
             .enumerate()
-            .map(|(i, a)| shape(a, fine).unwrap_or_else(|| format!("\0old{i}")))
+            .map(|(i, a)| shape(a, fine, macros).unwrap_or_else(|| format!("\0old{i}")))
             .collect();
         let new_shapes: Vec<String> = new
             .iter()
             .enumerate()
-            .map(|(i, a)| shape(a, fine).unwrap_or_else(|| format!("\0new{i}")))
+            .map(|(i, a)| shape(a, fine, macros).unwrap_or_else(|| format!("\0new{i}")))
             .collect();
         let ops = diff_slices(Algorithm::Myers, &old_shapes, &new_shapes, self.deadline);
         for op in ops {
@@ -1119,7 +1143,7 @@ impl<'a> Differ<'a> {
         new: &Command,
         cx: Context,
     ) -> bool {
-        let Some(spec) = commands::command(&new.name) else {
+        let Some(spec) = lookup(&self.text_macros, &new.name) else {
             return false;
         };
         let same_structure = old.name == new.name
@@ -1540,8 +1564,9 @@ impl<'a> Differ<'a> {
             self.raw_new(lead.span.clone());
         }
         match &node.kind {
-            NodeKind::Command(command) if has_text_args(command) => {
-                let spec = commands::command(&command.name).expect("checked by has_text_args");
+            NodeKind::Command(command) if has_text_args(command, &self.text_macros) => {
+                let spec =
+                    lookup(&self.text_macros, &command.name).expect("checked by has_text_args");
                 let mut cursor = node.span.start;
                 for arg in &command.args {
                     if spec.text_args.contains(&arg.slot) {
@@ -1758,8 +1783,9 @@ impl<'a> Differ<'a> {
             self.out.comment_out(lead.text(self.old));
         }
         match &node.kind {
-            NodeKind::Command(command) if has_text_args(command) => {
-                let spec = commands::command(&command.name).expect("checked by has_text_args");
+            NodeKind::Command(command) if has_text_args(command, &self.text_macros) => {
+                let spec =
+                    lookup(&self.text_macros, &command.name).expect("checked by has_text_args");
                 let mut cursor = node.span.start;
                 for arg in &command.args {
                     if spec.text_args.contains(&arg.slot) {
@@ -1944,8 +1970,8 @@ fn trim_spaces(nodes: &[Node]) -> (&[Node], &[Node], &[Node]) {
     (&nodes[..start], &nodes[start..end], &nodes[end..])
 }
 
-fn has_text_args(command: &Command) -> bool {
-    commands::command(&command.name).is_some_and(|spec| {
+fn has_text_args(command: &Command, macros: &TextMacros) -> bool {
+    lookup(macros, &command.name).is_some_and(|spec| {
         !spec.text_args.is_empty()
             && command
                 .args
@@ -2039,6 +2065,26 @@ mod tests {
         assert!(result.text.starts_with("\\abstract{"), "{}", result.text);
         assert!(result.text.contains("\\DIFdel{Old }"), "{}", result.text);
         assert!(result.text.contains("\\DIFadd{New }"), "{}", result.text);
+    }
+
+    #[test]
+    fn marks_text_inside_the_documents_own_macros() {
+        let preamble = "\\documentclass{article}\n\\usepackage{xcolor}\n\
+                        \\newcommand{\\red}[1]{\\textcolor{red}{#1}}\n\\begin{document}\n";
+        let old = format!("{preamble}One. Three.\n\\end{{document}}\n");
+        let new = format!("{preamble}One. \\red{{Two.}} Three.\n\\end{{document}}\n");
+        let result = crate::diff(&old, &new, &crate::Options::default());
+        assert!(result.text.contains("\\red{\\DIFadd{Two.}}"), "{}", result.text);
+
+        // Without a definition, a macro can be named in the options.
+        let options = crate::Options {
+            text_commands: vec![crate::TextCommand::new("hl")],
+            ..crate::Options::default()
+        };
+        let result = crate::diff("A old b.", "A \\hl{new} b.", &options);
+        assert!(result.text.contains("\\hl{\\DIFadd{new}}"), "{}", result.text);
+        let result = crate::diff("A old b.", "A \\hl{new} b.", &crate::Options::default());
+        assert!(!result.text.contains("\\hl{\\DIFadd"), "{}", result.text);
     }
 
     #[test]

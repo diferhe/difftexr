@@ -34,6 +34,11 @@ pub struct Options {
     pub citation_markup: bool,
     /// Whether changes inside equations are marked term by term.
     pub math_markup: MathMarkup,
+    /// The document's own macros with a text argument, such as `\red{...}`.
+    /// Text inside them is marked like text inside `\emph`. Macros that the
+    /// new preamble defines in a simple way are found without this (see
+    /// [`text_commands`]).
+    pub text_commands: Vec<TextCommand>,
 }
 
 impl Default for Options {
@@ -42,8 +47,51 @@ impl Default for Options {
             style: Style::default(),
             citation_markup: true,
             math_markup: MathMarkup::default(),
+            text_commands: Vec::new(),
         }
     }
+}
+
+/// A macro of the document whose argument holds text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextCommand {
+    /// The name without the backslash.
+    pub name: String,
+    /// How many required arguments it takes.
+    pub args: usize,
+    /// Which argument holds text, counted from 0.
+    pub text_arg: usize,
+}
+
+impl TextCommand {
+    /// A macro with one argument, which holds text.
+    pub fn new(name: &str) -> Self {
+        Self {
+            name: name.trim_start_matches('\\').to_owned(),
+            args: 1,
+            text_arg: 0,
+        }
+    }
+}
+
+/// Returns the macros that `preamble` defines in a way that shows that an
+/// argument holds text, such as `\newcommand{\red}[1]{\textcolor{red}{#1}}`.
+pub fn text_commands(preamble: &str) -> Vec<TextCommand> {
+    commands::text_macros(preamble)
+        .into_iter()
+        .map(|(name, args, text_arg)| TextCommand {
+            name,
+            args,
+            text_arg,
+        })
+        .collect()
+}
+
+/// Returns the part of `text` before `\begin{document}`, or `None` if it
+/// has none.
+pub fn preamble_of(text: &str) -> Option<&str> {
+    let nodes = parse::parse(text);
+    find_document(&nodes).map(|(start, _)| &text[..start])
 }
 
 /// The result of [`diff`].
@@ -88,6 +136,7 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
     differ.citation_markup = options.citation_markup;
     differ.underline_style = options.style == Style::Underline;
     differ.fine_math = options.math_markup == MathMarkup::Fine;
+    differ.add_text_commands(&options.text_commands);
     let cx = Context::default();
 
     let Some((new_start, new_env)) = find_document(&new_nodes) else {
@@ -111,6 +160,7 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
     differ
         .out
         .copy(&new[new_env.begin.clone()], new_env.begin.start);
+    differ.add_text_commands(&text_commands(&new[..new_start]));
     let new_macros = commands::defined_commands(&new[..new_start]);
     differ.removed_macros = commands::defined_commands(old_preamble)
         .into_iter()

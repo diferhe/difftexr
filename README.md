@@ -47,6 +47,12 @@ Options:
   the changed terms are marked: deleted terms in red and crossed out with
   `\cancel` (from the `cancel` package), added terms in blue. See
   [Fine markup in equations](#fine-markup-in-equations).
+- `--text-command NAME`: a macro of your document whose argument is text,
+  such as `red` for `\red{...}`, so that changes inside it are marked like
+  changes inside `\emph`. Repeat it, or separate names with commas, or set
+  `DIFFTEXR_TEXT_COMMANDS`. Macros that the preamble defines simply, such as
+  `\newcommand{\red}[1]{\textcolor{red}{#1}}` or
+  `\newcommand{\new}[1]{{\color{blue}#1}}`, are found without it.
 
 If `new.tex` has no `\begin{document}`, difftexr treats it as a fragment and
 prints a warning. The document that includes the output must then define
@@ -101,6 +107,7 @@ and style with environment variables:
 | `DIFFTEXR_OLD`         | a file to compare the root document with | none        |
 | `DIFFTEXR_STYLE`       | `underline` or `cfont`                   | `underline` |
 | `DIFFTEXR_MATH_MARKUP` | `whole` or `fine`                        | `whole`     |
+| `DIFFTEXR_TEXT_COMMANDS` | macros whose argument is text, such as `red,note` | none |
 | `DIFFTEXR_TEXPRESSO`   | the texpresso program to start           | `texpresso` |
 
 Messages in texpresso's log, such as the line of a TeX error, refer to the

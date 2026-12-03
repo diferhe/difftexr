@@ -11,6 +11,7 @@
 use std::collections::HashSet;
 
 use crate::lex::{self, TokenKind};
+use crate::parse::{self, ArgKind, Node, NodeKind};
 
 /// Whether a command can be wrapped in `\DIFadd{...}` or `\DIFdel{...}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,6 +177,136 @@ pub fn has_side_effects(name: &str) -> bool {
             | "newcounter"
             | "newlength"
     )
+}
+
+/// Returns the specification of a macro with `count` required arguments, of
+/// which argument `text` (counted from 0) holds document text. Returns
+/// `None` for more than nine arguments, the most that TeX allows.
+pub fn text_macro(count: usize, text: usize) -> Option<Spec> {
+    const ARGS: &str = "mmmmmmmmm";
+    const SLOTS: [&[usize]; 9] = [&[0], &[1], &[2], &[3], &[4], &[5], &[6], &[7], &[8]];
+    (count <= 9 && text < count).then(|| spec(&ARGS[..count], SLOTS[text], Safety::Unsafe))
+}
+
+/// Finds the macros that `preamble` defines with `\newcommand`,
+/// `\renewcommand`, `\providecommand` or `\DeclareRobustCommand`, and whose
+/// definition hands one argument straight to a command with a text argument,
+/// as in `\newcommand{\red}[1]{\textcolor{red}{#1}}`, or to a group of
+/// declarations, as in `\newcommand{\red}[1]{{\color{red}#1}}`. Returns each
+/// name with the number of arguments and the argument that holds text,
+/// counted from 0.
+pub fn text_macros(preamble: &str) -> Vec<(String, usize, usize)> {
+    let nodes = parse::parse(preamble);
+    let mut found = Vec::new();
+    collect_text_macros(preamble, &nodes, &mut found);
+    found
+}
+
+fn collect_text_macros(src: &str, nodes: &[Node], found: &mut Vec<(String, usize, usize)>) {
+    for (i, node) in nodes.iter().enumerate() {
+        if let NodeKind::Group(group) = &node.kind {
+            collect_text_macros(src, &group.body, found);
+            continue;
+        }
+        let Some(command) = node.as_command() else {
+            continue;
+        };
+        let defines = matches!(
+            command.name.as_str(),
+            "newcommand" | "renewcommand" | "providecommand" | "DeclareRobustCommand"
+        );
+        if !defines {
+            // A group after an unknown command, such as `\makeatletter`,
+            // is parsed as its argument, and may hold definitions.
+            for arg in &command.args {
+                collect_text_macros(src, &arg.body, found);
+            }
+            continue;
+        }
+        let definer = command;
+        // `\newcommand{\name}[1]{...}` keeps everything in its arguments.
+        // In `\newcommand\name[1]{...}`, the name takes them instead.
+        let (name, args) = match definer.args.first() {
+            Some(first) if first.kind == ArgKind::Required => {
+                let name = src[first.inner.clone()].trim();
+                (name, &definer.args[1..])
+            }
+            Some(_) => continue,
+            None => {
+                let next = nodes[i + 1..]
+                    .iter()
+                    .find(|n| !matches!(n.kind, NodeKind::Space | NodeKind::Comment));
+                match next.and_then(Node::as_command) {
+                    Some(command) => (&src[command.head.clone()], command.args.as_slice()),
+                    None => continue,
+                }
+            }
+        };
+        let Some(name) = name.strip_prefix('\\') else {
+            continue;
+        };
+        // An optional argument with a default makes the first argument
+        // optional, which this does not handle.
+        let (count, body) = match args {
+            [count, body] if count.kind == ArgKind::Optional && body.kind == ArgKind::Required => {
+                (src[count.inner.clone()].trim().parse::<usize>().ok(), body)
+            }
+            _ => continue,
+        };
+        let Some(count) = count.filter(|&n| (1..=9).contains(&n)) else {
+            continue;
+        };
+        if let Some(text) = text_parameter(src, &body.body, count) {
+            found.push((name.to_owned(), count, text));
+        }
+    }
+}
+
+/// Returns which parameter, counted from 0, the body of a macro hands
+/// straight to a text argument, if the body is only that.
+fn text_parameter(src: &str, body: &[Node], count: usize) -> Option<usize> {
+    let solid: Vec<&Node> = body
+        .iter()
+        .filter(|n| !matches!(n.kind, NodeKind::Space | NodeKind::Comment))
+        .collect();
+    let parameter = |text: &str| -> Option<usize> {
+        let digit = text.trim().strip_prefix('#')?.parse::<usize>().ok()?;
+        (1..=count).contains(&digit).then(|| digit - 1)
+    };
+    match solid.as_slice() {
+        // `\textcolor{red}{#1}`: a known command with the parameter as one of
+        // its text arguments.
+        [single] if single.as_command().is_some() => {
+            let call = single.as_command()?;
+            let spec = command(&call.name)?;
+            call.args
+                .iter()
+                .filter(|arg| spec.text_args.contains(&arg.slot))
+                .find_map(|arg| parameter(&src[arg.inner.clone()]))
+        }
+        // `{\color{red}#1}`: declarations followed by the parameter.
+        [single] => {
+            let NodeKind::Group(group) = &single.kind else {
+                return None;
+            };
+            let inner = group
+                .close
+                .as_ref()
+                .map(|close| group.open.end..close.start)?;
+            let text = src[inner].trim_end();
+            let hash = text.rfind('#')?;
+            let index = parameter(&text[hash..])?;
+            let declarations = parse::parse(&text[..hash]);
+            declarations
+                .iter()
+                .all(|n| {
+                    matches!(n.kind, NodeKind::Space | NodeKind::Command(_))
+                        && !n.text(&text[..hash]).contains('#')
+                })
+                .then_some(index)
+        }
+        _ => None,
+    }
 }
 
 /// Returns the names of the commands that `preamble` defines with
@@ -401,6 +532,32 @@ pub fn verbatim_environment_args(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_macros_that_hand_text_to_a_text_command() {
+        let preamble = r"
+            \newcommand{\red}[1]{\textcolor{red}{#1}}
+            \newcommand\hl[2]{\textcolor{#1}{#2}}
+            \renewcommand*{\new}[1]{{\color{blue}\bfseries #1}}
+            \newcommand{\vect}[1]{\mathbf{#1}}
+            \newcommand{\opt}[2][x]{\emph{#2}}
+            \newcommand{\both}[1]{\emph{#1} and #1}
+            \makeatletter{\providecommand{\inner}[1]{\emph{#1}}}\makeatother
+        ";
+        let found = text_macros(preamble);
+        assert_eq!(
+            found,
+            [
+                ("red".to_owned(), 1, 0),
+                ("hl".to_owned(), 2, 1),
+                ("new".to_owned(), 1, 0),
+                ("inner".to_owned(), 1, 0),
+            ]
+        );
+        let spec = text_macro(2, 1).unwrap();
+        assert_eq!((spec.args, spec.text_args), ("mm", &[1usize][..]));
+        assert!(text_macro(1, 1).is_none());
+    }
 
     #[test]
     fn text_arguments_point_at_real_arguments() {

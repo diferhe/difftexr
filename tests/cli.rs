@@ -544,3 +544,14 @@ fn texpresso_proxy_reports_a_bad_old_version() {
     let message = String::from_utf8_lossy(&bad_revision.stderr);
     assert!(message.contains("HEAD~5"), "{message}");
 }
+
+#[test]
+fn text_commands_can_be_named_on_the_command_line() {
+    let dir = TempDir::new();
+    dir.write("old.tex", "A old b.\n");
+    dir.write("new.tex", "A \\hl{new} \\note{more} b.\n");
+    let output = difftexr(&dir.0, &["--text-command", "hl,note", "old.tex", "new.tex"]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("\\hl{\\DIFadd{new}}"), "{text}");
+    assert!(text.contains("\\note{\\DIFadd{more}}"), "{text}");
+}

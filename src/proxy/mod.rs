@@ -468,6 +468,18 @@ impl Session {
         messages
     }
 
+    /// Returns the macros with a text argument that the preamble of the root
+    /// document defines, as the editor or the disk has it now.
+    fn root_text_commands(&self) -> Vec<crate::TextCommand> {
+        let text = match self.files.get(&self.root).and_then(|t| t.buffer.as_ref()) {
+            Some(buffer) => buffer.text(),
+            None => Disk::new(&self.root_dir)
+                .read(&self.root)
+                .unwrap_or_default(),
+        };
+        crate::preamble_of(&text).map_or_else(Vec::new, crate::text_commands)
+    }
+
     /// Compares the current text of `source` with its old version and
     /// returns an `open` message with the result for each name of the file.
     /// A file that is gone from the disk is closed and no longer tracked.
@@ -496,7 +508,16 @@ impl Session {
         // A file that the old version does not have counts as empty, so
         // that all of it shows as added.
         let old = self.old.read(source).unwrap_or_default();
-        let result = diff(&old, &new, &self.options);
+        // A file that the root document includes has no preamble of its
+        // own, so its macros with text arguments come from the root's.
+        let options = if source == self.root {
+            self.options.clone()
+        } else {
+            let mut options = self.options.clone();
+            options.text_commands.extend(self.root_text_commands());
+            options
+        };
+        let result = diff(&old, &new, &options);
         let lines = real_lines(&result, &new);
         let format = self.format;
         let tracked = self.files.get_mut(source).expect("checked above");
