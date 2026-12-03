@@ -6,11 +6,14 @@ texliveSmall.withPackages (
   ps: with ps; [
     biblatex
     booktabs
+    cancel
     cleveref
     enumitem
     latexdiff
     listings
+    mathtools
     natbib
+    physics
     siunitx
     ulem
     xcolor

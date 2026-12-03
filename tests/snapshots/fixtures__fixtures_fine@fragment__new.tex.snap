@@ -1,0 +1,7 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/fragment/new.tex
+---
+\section{Chapter}
+A \DIFaddbegin \DIFadd{short }\DIFaddend fragment without a preamble.

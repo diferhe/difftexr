@@ -1,0 +1,56 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/math-fine-packages/new.tex
+---
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{physics}
+%DIF < \usepackage{bm}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftexr)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{{\color{blue}#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\color{red}#1}}
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
+  \let\DIFdel\@gobble\let\DIFdelFL\@gobble
+  \let\DIFaddbegin\@empty\let\DIFaddend\@empty
+  \let\DIFdelbegin\@empty\let\DIFdelend\@empty
+  \let\DIFaddbeginFL\@empty\let\DIFaddendFL\@empty
+  \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
+\makeatother
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+\DIFdelbegin %
+\begin{displaymath}%DIFAUXCMD
+%DIFDELCMD < \begin{equation}
+%%%
+%DIFDELCMD <   %%%
+%DIFDELCMD < y = \cos(x) + \qty(a + b) + \dv{f}{x} + \bm{v}
+%%%
+%
+\end{displaymath}%DIFAUXCMD
+%DIFDELCMD < \end{equation}
+%%%
+\DIFdelend \DIFaddbegin \begin{equation}
+  \DIFadd{y = \cos(2x) + \qty(a + b) + \dv{f}{x} + v}
+\end{equation}
+\DIFaddend Inline \DIFdelbegin \DIFdelFL{$\abs{z} = r$ }\DIFdelend \DIFaddbegin \DIFaddFL{$\abs{z} = s$ }\DIFaddend and $\sin(\theta) = 0$.
+\end{document}

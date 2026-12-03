@@ -31,7 +31,7 @@ pub enum NodeKind {
     /// Source that TeX reads verbatim, such as `\verb|x|`.
     Verbatim,
     /// `$...$` or `\(...\)`.
-    InlineMath,
+    InlineMath(Delimited),
     Command(Command),
     /// `{...}`
     Group(Delimited),
@@ -251,18 +251,12 @@ impl Parser<'_> {
 
         let kind = match kind {
             TokenKind::BeginGroup => NodeKind::Group(self.delimited(&Until::Group)),
-            TokenKind::MathShift => {
-                self.delimited(&Until::Dollar);
-                NodeKind::InlineMath
-            }
+            TokenKind::MathShift => NodeKind::InlineMath(self.delimited(&Until::Dollar)),
             TokenKind::DisplayMathShift => {
                 NodeKind::DisplayMath(self.delimited(&Until::DoubleDollar))
             }
             TokenKind::ControlSymbol => match self.token_text(self.pos) {
-                "\\(" => {
-                    self.delimited(&Until::ParenMath);
-                    NodeKind::InlineMath
-                }
+                "\\(" => NodeKind::InlineMath(self.delimited(&Until::ParenMath)),
                 "\\[" => NodeKind::DisplayMath(self.delimited(&Until::BracketMath)),
                 "\\)" | "\\]" => {
                     self.pos += 1;
@@ -599,7 +593,7 @@ mod tests {
     fn inline_math_stops_at_a_paragraph_break() {
         let src = "$a\n\nb";
         let nodes = parse(src);
-        assert_eq!(nodes[0].kind, NodeKind::InlineMath);
+        assert!(matches!(&nodes[0].kind, NodeKind::InlineMath(math) if math.close.is_none()));
         assert_eq!(nodes[0].text(src), "$a");
     }
 

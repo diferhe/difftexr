@@ -5,11 +5,14 @@
 # For each fixture it checks that:
 #
 #   1. old.tex and new.tex compile on their own,
-#   2. the output of difftexr compiles, in every style,
-#   3. latexrevise turns the output back into new.tex (accepting all changes)
-#      and into old.tex (declining all changes), and both of those compile.
-#      Comments and the amount of whitespace are ignored when comparing, but
-#      paragraph breaks and the line breaks that comments remove are not.
+#   2. the output of difftexr compiles, in every style and with both kinds of
+#      math markup (whole and fine). Fine math markup is also compiled with
+#      xelatex, if it is installed,
+#   3. latexrevise turns each output back into new.tex (accepting all
+#      changes) and into old.tex (declining all changes), and both of those
+#      compile. Comments and the amount of whitespace are ignored when
+#      comparing, but paragraph breaks and the line breaks that comments
+#      remove are not.
 #
 # Fixtures without \begin{document} are fragments, so only the comparison
 # in step 3 runs for them.
@@ -31,13 +34,14 @@ fail() {
 }
 
 # Compiles a .tex file twice, so that the table of contents and references
-# are complete. Prints the end of the log if compilation fails.
+# are complete. Prints the end of the log if compilation fails. The engine
+# is the second argument, pdflatex by default.
 compile() {
-  local dir file
+  local dir file engine=${2:-pdflatex}
   dir=$(dirname "$1")
   file=$(basename "$1")
   for _ in 1 2; do
-    if ! (cd "$dir" && pdflatex -interaction=nonstopmode -halt-on-error "$file" > /dev/null); then
+    if ! (cd "$dir" && "$engine" -interaction=nonstopmode -halt-on-error "$file" > /dev/null); then
       tail -n 20 "${1%.tex}.log"
       return 1
     fi
@@ -71,28 +75,55 @@ check() {
     compile "$dir/new.tex" || fail "$name: new.tex does not compile"
   fi
 
-  for style in underline cfont; do
-    "$difftexr" --style "$style" old.tex new.tex -o "diff-$style.tex" 2> /dev/null
-    if $full_document; then
-      compile "$dir/diff-$style.tex" || fail "$name: output in $style style does not compile"
-    fi
+  local style math out
+  for math in whole fine; do
+    for style in underline cfont; do
+      out="diff-$style-$math"
+      "$difftexr" --style "$style" --math-markup "$math" old.tex new.tex -o "$out.tex" 2> /dev/null
+      if $full_document; then
+        compile "$dir/$out.tex" || fail "$name: output in $style style, $math math, does not compile"
+        if [[ $math == fine ]] && command -v xelatex > /dev/null; then
+          compile "$dir/$out.tex" xelatex \
+            || fail "$name: output in $style style, $math math, does not compile with xelatex"
+        fi
+      fi
+      check_revisions "$dir" "$name ($style style, $math math)" "$out.tex" "$full_document" "$math"
+    done
   done
+  cd - > /dev/null
+}
 
-  latexrevise -a -q diff-underline.tex > accepted.tex 2> /dev/null
-  latexrevise -d -q diff-underline.tex > declined.tex 2> /dev/null
-  if [[ "$(normalise accepted.tex)" != "$(normalise new.tex)" ]]; then
-    fail "$name: accepting all changes does not give new.tex"
-    diff <(normalise new.tex | fold -w 80) <(normalise accepted.tex | fold -w 80) | head -n 6 || true
+# Prints file $1 the way check_revisions compares it. With fine math markup
+# ($2 is fine), spaces are removed as well: TeX ignores them inside
+# mathematics, and the spacing inside a changed equation follows the new
+# version, so declining all changes may move them.
+form() {
+  if [[ $2 == fine ]]; then
+    normalise "$1" | tr -d ' '
+  else
+    normalise "$1"
   fi
-  if [[ "$(normalise declined.tex)" != "$(normalise old.tex)" ]]; then
+}
+
+# Checks that latexrevise turns the output $3 in directory $1 back into
+# new.tex and old.tex. $4 says whether the files are full documents, and $5
+# is the math markup.
+check_revisions() {
+  local dir=$1 name=$2 output=$3 full_document=$4 math=$5
+  latexrevise -a -q "$output" > accepted.tex 2> /dev/null
+  latexrevise -d -q "$output" > declined.tex 2> /dev/null
+  if [[ "$(form accepted.tex "$math")" != "$(form new.tex "$math")" ]]; then
+    fail "$name: accepting all changes does not give new.tex"
+    diff <(form new.tex "$math" | fold -w 80) <(form accepted.tex "$math" | fold -w 80) | head -n 6 || true
+  fi
+  if [[ "$(form declined.tex "$math")" != "$(form old.tex "$math")" ]]; then
     fail "$name: declining all changes does not give old.tex"
-    diff <(normalise old.tex | fold -w 80) <(normalise declined.tex | fold -w 80) | head -n 6 || true
+    diff <(form old.tex "$math" | fold -w 80) <(form declined.tex "$math" | fold -w 80) | head -n 6 || true
   fi
   if $full_document; then
     compile "$dir/accepted.tex" || fail "$name: the accepted document does not compile"
     compile "$dir/declined.tex" || fail "$name: the declined document does not compile"
   fi
-  cd - > /dev/null
 }
 
 for dir in "$fixtures"/*/; do
@@ -109,8 +140,8 @@ if [[ -f "$fixtures/roundtrip-cases.txt" ]]; then
     number=$((number + 1))
     dir="$work/case-$number"
     mkdir -p "$dir"
-    printf '\\documentclass{article}\n\\begin{document}\n%b\n\\end{document}\n' "$old" > "$dir/old.tex"
-    printf '\\documentclass{article}\n\\begin{document}\n%b\n\\end{document}\n' "$new" > "$dir/new.tex"
+    printf '\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n%b\n\\end{document}\n' "$old" > "$dir/old.tex"
+    printf '\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n%b\n\\end{document}\n' "$new" > "$dir/new.tex"
     check "$dir" "case $number ($old | $new)"
   done < "$fixtures/roundtrip-cases.txt"
 fi

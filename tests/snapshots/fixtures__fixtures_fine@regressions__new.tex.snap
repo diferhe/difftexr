@@ -1,0 +1,75 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/regressions/new.tex
+---
+\documentclass{article}
+\usepackage{ulem}
+%DIF < \newcommand{\gone}{G}
+\newcommand{\wrap}[1]{#1}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftexr)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\RequirePackage{cancel}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{\ifmmode\begingroup\color{blue}#1\endgroup\else{\color{blue}#1}\fi}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\color{red}\ifmmode\cancel{#1}\else #1\fi}}
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
+  \let\DIFdel\@gobble\let\DIFdelFL\@gobble
+  \let\DIFaddbegin\@empty\let\DIFaddend\@empty
+  \let\DIFdelbegin\@empty\let\DIFdelend\@empty
+  \let\DIFaddbeginFL\@empty\let\DIFaddendFL\@empty
+  \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
+\makeatother
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+\DIFdelbegin %DIFDELCMD < \setcounter{section}{1}
+%%%
+\DIFdelend \DIFaddbegin \setcounter{section}{2}
+\DIFaddend \begin{itemize}
+\item a
+\DIFdelbegin %DIFDELCMD < \item %%%
+\DIFdel{b
+}\DIFdelend \end{itemize}
+\DIFdelbegin %DIFDELCMD < \begin{minipage}{3cm}%%%
+\DIFdelend \DIFaddbegin \begin{minipage}{4cm}\DIFaddend 
+Same words here.
+\end{minipage}
+
+Inline \DIFdelbegin %DIFDELCMD < $\stepcounter{section}x$ %%%
+\DIFdelend \DIFaddbegin \DIFaddFL{$y$ }\DIFaddend \DIFdelbegin \DIFdel{and }%DIFDELCMD < $\gone$ %%%
+\DIFdelend math.
+\[ \DIFdelbeginFL %DIFDELCMD < \gone%%%
+\DIFdelendFL \DIFaddbeginFL \DIFaddFL{x}\DIFaddendFL  + 1 \]
+\DIFdelbegin %DIFDELCMD < \wrap{a%hi
+%%%
+%DIFDELCMD < b}%%%
+\DIFdelend \DIFaddbegin \DIFadd{Plain text.}\DIFaddend 
+
+\begin{tabular}{ll}\DIFdelbegin %DIFDELCMD < 
+%%%
+%DIFDELCMD < a & b \\%%%
+\DIFdelend \DIFaddbegin 
+\multicolumn{1}{c}{\DIFadd{a}} & \DIFadd{b }\\\DIFaddend \DIFdelbegin %DIFDELCMD < 
+%%%
+%DIFDELCMD < \multicolumn{1}{l}{c} & d \\%%%
+\DIFdelend \DIFaddbegin 
+\multicolumn{1}{c}{\DIFadd{c}} & \DIFadd{d }\\\DIFaddend 
+\end{tabular}
+\end{document}

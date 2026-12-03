@@ -65,6 +65,9 @@ struct Cli {
     /// out deleted ones.
     #[arg(long)]
     no_citation_markup: bool,
+    /// How changes inside equations are marked.
+    #[arg(long, value_enum, env = "DIFFTEXR_MATH_MARKUP", default_value_t = MathArg::Whole)]
+    math_markup: MathArg,
 }
 
 #[derive(Debug, clap::Subcommand)]
@@ -101,6 +104,9 @@ enum Tool {
         /// How changes look in the rendered document.
         #[arg(long, value_enum, env = "DIFFTEXR_STYLE", default_value_t = StyleArg::Underline)]
         style: StyleArg,
+        /// How changes inside equations are marked.
+        #[arg(long, value_enum, env = "DIFFTEXR_MATH_MARKUP", default_value_t = MathArg::Whole)]
+        math_markup: MathArg,
         /// The texpresso program to run.
         #[arg(long, env = "DIFFTEXR_TEXPRESSO", default_value = "texpresso")]
         texpresso: String,
@@ -122,6 +128,25 @@ enum StyleArg {
     Underline,
     /// Added text in blue sans serif, deleted text in small red letters.
     Cfont,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum MathArg {
+    /// Show a changed equation whole: the old one deleted, the new one added.
+    Whole,
+    /// Mark the changed terms inside an equation. Deleted terms are red and
+    /// crossed out (needs the cancel package), added terms blue. Equations
+    /// that changed a lot are shown whole.
+    Fine,
+}
+
+impl From<MathArg> for difftexr::MathMarkup {
+    fn from(math: MathArg) -> Self {
+        match math {
+            MathArg::Whole => Self::Whole,
+            MathArg::Fine => Self::Fine,
+        }
+    }
 }
 
 impl From<StyleArg> for difftexr::Style {
@@ -251,6 +276,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         Some(Tool::Texpresso {
             git,
             style,
+            math_markup,
             texpresso,
             old: old_root,
             args,
@@ -297,6 +323,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             let options = difftexr::Options {
                 style: (*style).into(),
                 citation_markup: true,
+                math_markup: (*math_markup).into(),
             };
             let code = proxy::run(texpresso, args, old, options)?;
             return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
@@ -351,6 +378,7 @@ fn compare(cli: &Cli, old: &Version, new: &Version) -> Result<Comparison> {
     let options = difftexr::Options {
         style: cli.style.into(),
         citation_markup: !cli.no_citation_markup,
+        math_markup: cli.math_markup.into(),
     };
     let result = difftexr::diff(&old_document.text, &new_document.text, &options);
     if result.is_fragment {

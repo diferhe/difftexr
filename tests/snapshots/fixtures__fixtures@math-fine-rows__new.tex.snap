@@ -1,0 +1,148 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/math-fine-rows/new.tex
+---
+\documentclass{article}
+\usepackage{amsmath}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftexr)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{{\color{blue}#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\color{red}#1}}
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
+  \let\DIFdel\@gobble\let\DIFdelFL\@gobble
+  \let\DIFaddbegin\@empty\let\DIFaddend\@empty
+  \let\DIFdelbegin\@empty\let\DIFdelend\@empty
+  \let\DIFaddbeginFL\@empty\let\DIFaddendFL\@empty
+  \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
+\makeatother
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+\DIFdelbegin %
+\begin{align*}%DIFAUXCMD
+%DIFDELCMD < \begin{align}
+%%%
+%DIFDELCMD <   %%%
+\DIFdel{a} &\DIFdel{= 1} %DIFDELCMD < \label{eq:a} %%%
+\\
+  \DIFdel{b} &\DIFdel{= 2} \\
+  \DIFdel{c} &\DIFdel{= 3} %DIFDELCMD < \label{eq:c}
+%%%
+%
+\end{align*}%DIFAUXCMD
+%DIFDELCMD < \end{align}
+%%%
+\DIFdelend \DIFaddbegin \begin{align}
+  \DIFadd{a} &\DIFadd{= 1} \label{eq:a} \\
+  \DIFadd{c} &\DIFadd{= 3} \label{eq:c}
+\end{align}
+\DIFaddend See \eqref{eq:a} and \eqref{eq:c}.
+\DIFdelbegin %
+\begin{align*}%DIFAUXCMD
+%DIFDELCMD < \begin{align}
+%%%
+%DIFDELCMD <   %%%
+\DIFdel{x} &\DIFdel{= 1} \\
+  \DIFdel{y} &\DIFdel{= 2} \\
+  \DIFdel{z} &\DIFdel{= 3}
+\end{align*}%DIFAUXCMD
+%DIFDELCMD < \end{align}
+%%%
+%
+\begin{gather*}%DIFAUXCMD
+%DIFDELCMD < \begin{gather}
+%%%
+%DIFDELCMD <   %%%
+\DIFdel{u = 1} \\[2pt]
+  \DIFdel{v = 2}
+\end{gather*}%DIFAUXCMD
+%DIFDELCMD < \end{gather}
+%%%
+%
+\begin{alignat*}{2}%DIFAUXCMD
+%DIFDELCMD < \begin{alignat}{2}
+%%%
+%DIFDELCMD <   %%%
+\DIFdel{p} &\DIFdel{= 1} &\DIFdel{\quad q} &\DIFdel{= 2} \\
+  \DIFdel{r} &\DIFdel{= 3} &\DIFdel{\quad s} &\DIFdel{= 4}
+\end{alignat*}%DIFAUXCMD
+%DIFDELCMD < \end{alignat}
+%%%
+%
+\begin{eqnarray*}%DIFAUXCMD
+%DIFDELCMD < \begin{eqnarray}
+%%%
+%DIFDELCMD <   %%%
+\DIFdel{m} &\DIFdel{=}& \DIFdel{1} \\
+  \DIFdel{n} &\DIFdel{=}& \DIFdel{2}
+\end{eqnarray*}%DIFAUXCMD
+%DIFDELCMD < \end{eqnarray}
+%%%
+%
+\begin{multline*}%DIFAUXCMD
+%DIFDELCMD < \begin{multline}
+%%%
+%DIFDELCMD <   %%%
+\DIFdel{a + b + c} \\
+  \DIFdel{+ d + e}
+\end{multline*}%DIFAUXCMD
+%DIFDELCMD < \end{multline}
+%%%
+%
+\begin{displaymath}%DIFAUXCMD
+%DIFDELCMD < \begin{equation}
+%%%
+%DIFDELCMD <   %%%
+\DIFdel{\begin{split}
+    k &= l + m \\
+      &= n
+  \end{split}}
+\end{displaymath}%DIFAUXCMD
+%DIFDELCMD < \end{equation}
+%%%
+\DIFdelend \DIFaddbegin \begin{align}
+  \DIFadd{w} &\DIFadd{= 0} \\
+  \DIFadd{x} &\DIFadd{= 1} \\
+  \DIFadd{y} &\DIFadd{= 2} \\
+  \DIFadd{z} &\DIFadd{= 3} \\
+  \DIFadd{t} &\DIFadd{= 4}
+\end{align}
+\begin{gather}
+  \DIFadd{u = 1}
+\end{gather}
+\begin{alignat}{2}
+  \DIFadd{p} &\DIFadd{= 1} &\DIFadd{\quad q} &\DIFadd{= 5} \\
+  \DIFadd{r} &\DIFadd{= 3} &\DIFadd{\quad s} &\DIFadd{= 4}
+\end{alignat}
+\begin{eqnarray}
+  \DIFadd{m} &\DIFadd{=}& \DIFadd{1}
+\end{eqnarray}
+\begin{multline}
+  \DIFadd{a + b + c} \\
+  \DIFadd{+ d + f}
+\end{multline}
+\begin{equation}
+  \DIFadd{\begin{split}
+    k &= l + o \\
+      &= n
+  \end{split}}
+\end{equation}
+\DIFaddend \end{document}

@@ -1,0 +1,48 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/citations/new.tex
+---
+\documentclass{article}
+\usepackage[numbers]{natbib}
+\usepackage{hyperref}
+\usepackage{cleveref}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftexr)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\RequirePackage{cancel}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{\ifmmode\begingroup\color{blue}#1\endgroup\else{\color{blue}#1}\fi}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\color{red}\ifmmode\cancel{#1}\else #1\fi}}
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
+  \let\DIFdel\@gobble\let\DIFdelFL\@gobble
+  \let\DIFaddbegin\@empty\let\DIFaddend\@empty
+  \let\DIFdelbegin\@empty\let\DIFdelend\@empty
+  \let\DIFaddbeginFL\@empty\let\DIFaddendFL\@empty
+  \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
+\makeatother
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+\section{Results about \DIFdelbegin \DIFdel{light}\DIFdelend \DIFaddbegin \DIFadd{atoms}\DIFaddend }\label{sec:r}
+As shown by \DIFdelbegin \DIFdelFL{\citet{a}}\DIFdelend \DIFaddbegin \DIFaddFL{\citet{b}}\DIFaddend , the effect is \DIFdelbegin \DIFdel{small}\DIFdelend \DIFaddbegin \DIFadd{large}\DIFaddend ~\DIFdelbegin \DIFdelFL{\citep[p.~3]{b}}\DIFdelend \DIFaddbegin \DIFaddFL{\citep[p.~4]{b}}\DIFaddend .
+See \DIFdelbegin \DIFdelFL{\cref{sec:r} }\DIFdelend \DIFaddbegin \DIFaddFL{\Cref{sec:r} }\DIFaddend and the \DIFdelbegin \DIFdel{old }\DIFdelend \DIFaddbegin \DIFadd{new }\DIFaddend remark \DIFdelbegin \DIFdelFL{\cite{c}}\DIFdelend \DIFaddbegin \DIFaddFL{\cite{d}}\DIFaddend .
+\emph{Emphasis with \DIFdelbegin \DIFdelFL{\cite{a} }\DIFdelend \DIFaddbegin \DIFaddFL{\cite{b} }\DIFaddend inside.}
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}

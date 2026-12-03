@@ -41,6 +41,12 @@ Options:
   In the `underline` style, citations, cross references from `cleveref` and
   the contents of floats are marked by colour only, because the `ulem`
   package that draws the lines cannot handle them.
+- `--math-markup whole|fine`: how changed equations look. With `whole` (the
+  default, like latexdiff's `--math-markup=whole`), a changed equation is
+  shown twice: the old one deleted and the new one added. With `fine`, only
+  the changed terms are marked: deleted terms in red and crossed out with
+  `\cancel` (from the `cancel` package), added terms in blue. See
+  [Fine markup in equations](#fine-markup-in-equations).
 
 If `new.tex` has no `\begin{document}`, difftexr treats it as a fragment and
 prints a warning. The document that includes the output must then define
@@ -89,11 +95,13 @@ also installs `difftexr-texpresso`, which takes exactly texpresso's
 arguments. Set it as the plugin's texpresso program, and choose the revision
 and style with environment variables:
 
-| Variable            | Meaning                               | Default     |
-| ------------------- | ------------------------------------- | ----------- |
-| `DIFFTEXR_GIT`       | the git revision to compare with      | `HEAD`      |
-| `DIFFTEXR_STYLE`     | `underline` or `cfont`                | `underline` |
-| `DIFFTEXR_TEXPRESSO` | the texpresso program to start        | `texpresso` |
+| Variable               | Meaning                                  | Default     |
+| ---------------------- | ---------------------------------------- | ----------- |
+| `DIFFTEXR_GIT`         | the git revision to compare with         | `HEAD`      |
+| `DIFFTEXR_OLD`         | a file to compare the root document with | none        |
+| `DIFFTEXR_STYLE`       | `underline` or `cfont`                   | `underline` |
+| `DIFFTEXR_MATH_MARKUP` | `whole` or `fine`                        | `whole`     |
+| `DIFFTEXR_TEXPRESSO`   | the texpresso program to start           | `texpresso` |
 
 Messages in texpresso's log, such as the line of a TeX error, refer to the
 marked-up text, not to the file you edit.
@@ -129,6 +137,34 @@ watchexec --postpone --watch diff.tex -- echo '(rescan)' | texpresso diff.tex
 
 A proxy that updates the diff while you type in an editor with texpresso is
 planned.
+
+## Fine markup in equations
+
+With `--math-markup fine`, an equation that both versions have is compared
+term by term. A term is a symbol together with its scripts and primes, such
+as `c^2`, or a construct such as `\frac{a}{b}` or `\left( ... \right)`, whose
+contents are compared in turn. For `E = mc^2` → `E = mc^3`, only `c^2` and
+`c^3` are marked. Rows of `align`, `gather`, `alignat`, `flalign` and
+`eqnarray`, and of `cases` and matrices inside an equation, can be added and
+deleted. A deleted row gets `\nonumber`, so that the numbers of the other
+equations do not change.
+
+Only what is known to be safe is marked term by term. An equation is shown
+whole, as without the option, if:
+
+- more than about half of it changed, because many small changes are then
+  harder to read than the old and the new equation,
+- it uses something that cannot be marked safely, such as `\over`, a
+  command whose argument has no braces (`\frac12`), or a changed `\middle`,
+- rows were added or deleted in `multline` or `split`, or the environment or
+  its arguments changed.
+
+Commands that difftexr does not know, such as `\cos(x)` or `\qty(...)` from
+the physics package, are compared as a whole together with the groups and
+parentheses that follow them. Text inside `\text{...}` is also compared as a
+whole. Inside equations, the spacing of the new version is kept, so
+`latexrevise -d` may give back the old equation with different spaces, which
+TeX ignores in mathematics.
 
 ## How it works
 

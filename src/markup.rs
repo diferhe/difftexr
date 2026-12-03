@@ -26,11 +26,35 @@ pub enum Style {
     Cfont,
 }
 
+/// How changes inside mathematics are marked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MathMarkup {
+    /// A changed equation is shown whole: the old one deleted and the new
+    /// one added. This is what latexdiff's `--math-markup=whole` does.
+    #[default]
+    Whole,
+    /// Changed terms inside an equation are marked one by one. Deleted terms
+    /// are red and crossed out with `\cancel`, added terms are blue.
+    /// Equations that changed a lot, or that use constructs that cannot be
+    /// marked safely, are shown whole.
+    Fine,
+}
+
 /// Where in the document the markup goes.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Context {
     /// True inside a figure or table float.
     pub float: bool,
+}
+
+impl Context {
+    /// The context for markup inside mathematics in fine mode. It uses the
+    /// `FL` commands, which colour without `ulem`. `ulem` breaks commands
+    /// that look ahead for their arguments, such as `\cos` from the physics
+    /// package, and in fine mode `\DIFdelFL` crosses out deleted mathematics.
+    pub fn math() -> Self {
+        Self { float: true }
+    }
 }
 
 /// A piece of the output that is a copy of the new version's source. The
@@ -77,6 +101,13 @@ impl Writer {
             source,
             len: 0,
         });
+    }
+
+    /// Returns true if the output ends with the line break of a comment line
+    /// that difftexr wrote, such as commented-out deleted source. Another
+    /// line break right after it would form a blank line.
+    pub fn ends_after_comment_line(&self) -> bool {
+        self.buf.ends_with("%%%\n") || self.buf.ends_with("%DIFAUXCMD\n")
     }
 
     /// Returns the end of the last piece of the new version written so far.
@@ -234,13 +265,13 @@ fn has_comment(line: &str) -> bool {
 const EXTENSION_BEGIN: &str = "%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
 const EXTENSION_END: &str = "%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
 
-/// Returns the definitions of the markup commands for `style`.
+/// Returns the definitions of the markup commands for `style` and `math`.
 ///
 /// The commands are defined with `\providecommand` and
 /// `\ProvideDocumentCommand`, so definitions that the document already has
 /// take precedence. `\DIFadd` and `\DIFdel` are robust, so they also work in
 /// section titles and captions.
-pub fn preamble_extension(style: Style) -> String {
+pub fn preamble_extension(style: Style, math: MathMarkup) -> String {
     let (packages, add, del) = match style {
         Style::Underline => (
             // Loading ulem again with different options would be an error,
@@ -262,6 +293,9 @@ pub fn preamble_extension(style: Style) -> String {
         Style::Cfont => "%DIF CFONT PREAMBLE (difftexr)\n",
     });
     text.push_str(packages);
+    if math == MathMarkup::Fine {
+        text.push_str("\\RequirePackage{cancel}\n");
+    }
     text.push_str(&format!(
         "\\ProvideDocumentCommand\\DIFadd{{+m}}{{{add}}}\n"
     ));
@@ -282,16 +316,32 @@ pub fn preamble_extension(style: Style) -> String {
     ] {
         text.push_str(&format!("\\providecommand\\{name}{{}}\n"));
     }
-    text.push_str(match style {
+    text.push_str(match (style, math) {
         // In floats and around citations, changes are shown by colour only:
         // `ulem` cannot process floats' contents or citation commands.
-        Style::Underline => concat!(
+        (Style::Underline, MathMarkup::Whole) => concat!(
             "\\ProvideDocumentCommand\\DIFaddFL{+m}{{\\color{blue}#1}}\n",
             "\\ProvideDocumentCommand\\DIFdelFL{+m}{{\\color{red}#1}}\n",
         ),
-        Style::Cfont => concat!(
+        (Style::Cfont, MathMarkup::Whole) => concat!(
             "\\ProvideDocumentCommand\\DIFaddFL{+m}{\\DIFadd{#1}}\n",
             "\\ProvideDocumentCommand\\DIFdelFL{+m}{\\DIFdel{#1}}\n",
+        ),
+        // In fine mode, deleted mathematics is also crossed out. Added
+        // mathematics is coloured inside `\begingroup` and `\endgroup`,
+        // which unlike braces do not make it one symbol, so that TeX keeps
+        // the spacing around an added relation such as `=`.
+        (Style::Underline, MathMarkup::Fine) => concat!(
+            "\\ProvideDocumentCommand\\DIFaddFL{+m}\
+             {\\ifmmode\\begingroup\\color{blue}#1\\endgroup\\else{\\color{blue}#1}\\fi}\n",
+            "\\ProvideDocumentCommand\\DIFdelFL{+m}\
+             {{\\color{red}\\ifmmode\\cancel{#1}\\else #1\\fi}}\n",
+        ),
+        (Style::Cfont, MathMarkup::Fine) => concat!(
+            "\\ProvideDocumentCommand\\DIFaddFL{+m}\
+             {\\ifmmode\\begingroup\\color{blue}#1\\endgroup\\else\\DIFadd{#1}\\fi}\n",
+            "\\ProvideDocumentCommand\\DIFdelFL{+m}\
+             {\\ifmmode{\\color{red}\\cancel{#1}}\\else\\DIFdel{#1}\\fi}\n",
         ),
     });
     // With hyperref, section titles also go into the PDF bookmarks, which

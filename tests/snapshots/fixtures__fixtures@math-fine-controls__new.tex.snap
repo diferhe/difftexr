@@ -1,0 +1,74 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/math-fine-controls/new.tex
+---
+\documentclass{article}
+\usepackage{amsmath}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftexr)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{{\color{blue}#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\color{red}#1}}
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
+  \let\DIFdel\@gobble\let\DIFdelFL\@gobble
+  \let\DIFaddbegin\@empty\let\DIFaddend\@empty
+  \let\DIFdelbegin\@empty\let\DIFdelend\@empty
+  \let\DIFaddbeginFL\@empty\let\DIFaddendFL\@empty
+  \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
+\makeatother
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+\DIFdelbegin %
+\begin{displaymath}%DIFAUXCMD
+%DIFDELCMD < \begin{equation}
+%%%
+%DIFDELCMD <   %%%
+\DIFdel{a = b + c} %DIFDELCMD < \label{eq:one}
+%%%
+%
+\end{displaymath}%DIFAUXCMD
+%DIFDELCMD < \end{equation}
+%%%
+%
+\begin{align*}%DIFAUXCMD
+%DIFDELCMD < \begin{align}
+%%%
+%DIFDELCMD <   %%%
+\DIFdel{x} &\DIFdel{= y} %DIFDELCMD < \tag{T} %%%
+\\
+  \DIFdel{u} &\DIFdel{= v} %DIFDELCMD < \nonumber %%%
+\\
+  \DIFdel{s} &\DIFdel{= t} %DIFDELCMD < % a note
+%%%
+%
+\end{align*}%DIFAUXCMD
+%DIFDELCMD < \end{align}
+%%%
+\DIFdelend \DIFaddbegin \begin{equation}
+  \DIFadd{a = b + d} \label{eq:first}
+\end{equation}
+\begin{align}
+  \DIFadd{x} &\DIFadd{= z} \tag{U} \\
+  \DIFadd{u} &\DIFadd{= w} \\
+  \DIFadd{s} &\DIFadd{= t} % a note
+\end{align}
+\DIFaddend See \DIFdelbegin \DIFdel{\eqref{eq:one}}\DIFdelend \DIFaddbegin \DIFadd{\eqref{eq:first}}\DIFaddend .
+\end{document}

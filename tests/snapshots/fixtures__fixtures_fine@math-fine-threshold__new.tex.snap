@@ -1,0 +1,55 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/math-fine-threshold/new.tex
+---
+\documentclass{article}
+\usepackage{amsmath}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftexr)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\RequirePackage{cancel}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{\ifmmode\begingroup\color{blue}#1\endgroup\else{\color{blue}#1}\fi}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\color{red}\ifmmode\cancel{#1}\else #1\fi}}
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
+  \let\DIFdel\@gobble\let\DIFdelFL\@gobble
+  \let\DIFaddbegin\@empty\let\DIFaddend\@empty
+  \let\DIFdelbegin\@empty\let\DIFdelend\@empty
+  \let\DIFaddbeginFL\@empty\let\DIFaddendFL\@empty
+  \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
+\makeatother
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+\DIFdelbegin %
+\begin{displaymath}%DIFAUXCMD
+%DIFDELCMD < \begin{equation}
+%%%
+%DIFDELCMD <   %%%
+\DIFdelFL{a + b = c}
+\end{displaymath}%DIFAUXCMD
+%DIFDELCMD < \end{equation}
+%%%
+\DIFdelend \DIFaddbegin \begin{equation}
+  \DIFaddFL{x \cdot y \neq z}
+\end{equation}
+\DIFaddend \begin{equation}
+  \alpha + \beta + \gamma + \delta + \epsilon = \DIFdelbeginFL \DIFdelFL{\zeta}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{\eta}\DIFaddendFL 
+\end{equation}
+\end{document}

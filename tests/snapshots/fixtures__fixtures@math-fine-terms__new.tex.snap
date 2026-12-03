@@ -1,0 +1,93 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/math-fine-terms/new.tex
+---
+\documentclass{article}
+\usepackage{amsmath}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftexr)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{{\color{blue}#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\color{red}#1}}
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
+  \let\DIFdel\@gobble\let\DIFdelFL\@gobble
+  \let\DIFaddbegin\@empty\let\DIFaddend\@empty
+  \let\DIFdelbegin\@empty\let\DIFdelend\@empty
+  \let\DIFaddbeginFL\@empty\let\DIFaddendFL\@empty
+  \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
+\makeatother
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+Energy \DIFdelbegin \DIFdelFL{$E = mc^2$ }\DIFdelend \DIFaddbegin \DIFaddFL{$E = mc^3$ }\DIFaddend and momentum \DIFdelbegin \DIFdelFL{$p = mv$ }\DIFdelend \DIFaddbegin \DIFaddFL{$p = m v + \delta$ }\DIFaddend in text.
+\DIFdelbegin %
+\begin{displaymath}%DIFAUXCMD
+%DIFDELCMD < \begin{equation}
+%%%
+%DIFDELCMD <   %%%
+\DIFdel{f(x) = \frac{a + b}{c} + \sqrt[3]{x} + \mathbf{v} \cdot \hat{n}}
+\end{displaymath}%DIFAUXCMD
+%DIFDELCMD < \end{equation}
+%%%
+%
+\begin{displaymath}%DIFAUXCMD
+%DIFDELCMD < \begin{equation*}
+%%%
+%DIFDELCMD <   %%%
+\DIFdel{g'(x) = \left( x^{2n} + y_{i,j} \right) \sum\limits_{k=1}^{N} \bigl( k \bigr)}
+\end{displaymath}%DIFAUXCMD
+%DIFDELCMD < \end{equation*}
+%%%
+%
+\begin{displaymath}%DIFAUXCMD
+%DIFDELCMD < \[
+%%%
+%DIFDELCMD <   %%%
+\DIFdel{h(x) = \begin{cases}
+    0 & x < 0 \\
+    1 & x \geq 0
+  \end{cases}}
+\end{displaymath}%DIFAUXCMD
+%DIFDELCMD < \]
+%%%
+%
+\begin{displaymath}%DIFAUXCMD
+%DIFDELCMD < \[ %%%
+\DIFdel{M = \begin{pmatrix} a & b \\ c & d \end{pmatrix}, \quad
+   q = 1 \text{ if } x > 0} %
+\end{displaymath}%DIFAUXCMD
+%DIFDELCMD < \]
+%%%
+\DIFdelend \DIFaddbegin \begin{equation}
+  \DIFadd{f(x) = \frac{a + d}{c} + \sqrt[4]{x} + \mathbf{w} \cdot \hat{n}}
+\end{equation}
+\begin{equation*}
+  \DIFadd{g''(x) = \left( x^{2m} + y_{i,k} \right) \sum\limits_{k=0}^{N} \bigl[ k \bigr]}
+\end{equation*}
+\[
+  \DIFadd{h(x) = \begin{cases}
+    0 & x < 0 \\
+    \tfrac{1}{2} & x = 0 \\
+    1 & x > 0
+  \end{cases}}
+\]
+\[ \DIFadd{M = \begin{pmatrix} a & e \\ c & d \end{pmatrix}, \quad
+   q = 1 \text{ when } x > 0} \]
+\DIFaddend \end{document}

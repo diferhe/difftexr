@@ -1,18 +1,43 @@
 //! Snapshot tests: runs difftexr on every pair in `tests/fixtures/*/` and
-//! compares the output with the stored snapshot.
+//! compares the output with the stored snapshot. Each pair runs twice, with
+//! whole and with fine math markup.
 //!
 //! After an intended change in the output, review and accept the new
 //! snapshots with `cargo insta review`.
 
 use std::fs;
+use std::path::Path;
+
+use difftexr::{MathMarkup, Options};
+
+fn read_pair(new_path: &Path) -> (String, String) {
+    let dir = new_path.parent().expect("fixture files sit in a directory");
+    let old = fs::read_to_string(dir.join("old.tex")).expect("every fixture has old.tex");
+    let new = fs::read_to_string(new_path).expect("glob only yields existing files");
+    (old, new)
+}
+
+fn options(math_markup: MathMarkup) -> Options {
+    Options {
+        math_markup,
+        ..Options::default()
+    }
+}
 
 #[test]
 fn fixtures() {
     insta::glob!("fixtures/*/new.tex", |new_path| {
-        let dir = new_path.parent().expect("fixture files sit in a directory");
-        let old = fs::read_to_string(dir.join("old.tex")).expect("every fixture has old.tex");
-        let new = fs::read_to_string(new_path).expect("glob only yields existing files");
-        let result = difftexr::diff(&old, &new, &difftexr::Options::default());
+        let (old, new) = read_pair(new_path);
+        let result = difftexr::diff(&old, &new, &Options::default());
+        insta::assert_snapshot!(result.text);
+    });
+}
+
+#[test]
+fn fixtures_fine() {
+    insta::glob!("fixtures/*/new.tex", |new_path| {
+        let (old, new) = read_pair(new_path);
+        let result = difftexr::diff(&old, &new, &options(MathMarkup::Fine));
         insta::assert_snapshot!(result.text);
     });
 }
@@ -21,20 +46,57 @@ fn fixtures() {
 /// the new version, because SyncTeX positions are traced back through them.
 #[test]
 fn anchors_point_at_identical_text() {
-    insta::glob!("fixtures/*/new.tex", |new_path| {
-        let dir = new_path.parent().expect("fixture files sit in a directory");
-        let old = fs::read_to_string(dir.join("old.tex")).unwrap();
-        let new = fs::read_to_string(new_path).unwrap();
-        let result = difftexr::diff(&old, &new, &difftexr::Options::default());
-        let mut previous_end = 0;
-        for anchor in &result.anchors {
-            assert!(anchor.output >= previous_end, "anchors overlap in {dir:?}");
-            previous_end = anchor.output + anchor.len;
-            assert_eq!(
-                result.text[anchor.output..previous_end],
-                new[anchor.source..anchor.source + anchor.len],
-                "anchor {anchor:?} in {dir:?}"
-            );
+    for math_markup in [MathMarkup::Whole, MathMarkup::Fine] {
+        insta::glob!("fixtures/*/new.tex", |new_path| {
+            let dir = new_path.parent().unwrap();
+            let (old, new) = read_pair(new_path);
+            let result = difftexr::diff(&old, &new, &options(math_markup));
+            let mut previous_end = 0;
+            for anchor in &result.anchors {
+                assert!(anchor.output >= previous_end, "anchors overlap in {dir:?}");
+                previous_end = anchor.output + anchor.len;
+                assert_eq!(
+                    result.text[anchor.output..previous_end],
+                    new[anchor.source..anchor.source + anchor.len],
+                    "anchor {anchor:?} in {dir:?} ({math_markup:?})"
+                );
+            }
+        });
+    }
+}
+
+/// The fixtures for fine math markup must really be marked term by term,
+/// and not fall back to whole equations without anyone noticing.
+#[test]
+fn fine_fixtures_take_the_fine_path() {
+    insta::glob!("fixtures/math-fine-*/new.tex", |new_path| {
+        let dir = new_path.parent().unwrap();
+        if dir.ends_with("math-fine-threshold") {
+            return;
         }
+        let (old, new) = read_pair(new_path);
+        let whole = difftexr::diff(&old, &new, &options(MathMarkup::Whole)).text;
+        let fine = difftexr::diff(&old, &new, &options(MathMarkup::Fine)).text;
+        let shown_whole = |text: &str| text.matches("\\begin{displaymath}%DIFAUXCMD").count();
+        assert!(
+            shown_whole(&fine) < shown_whole(&whole).max(1),
+            "{dir:?} shows equations whole in fine mode"
+        );
+        assert!(fine.contains("\\DIFaddFL{"), "{dir:?} has no fine markup");
     });
+}
+
+/// An equation that changed a lot is shown whole even in fine mode, and one
+/// with a small change is not.
+#[test]
+fn equations_that_changed_a_lot_are_shown_whole() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/math-fine-threshold");
+    let (old, new) = read_pair(&dir.join("new.tex"));
+    let fine = difftexr::diff(&old, &new, &options(MathMarkup::Fine)).text;
+    assert_eq!(
+        fine.matches("\\begin{displaymath}%DIFAUXCMD").count(),
+        1,
+        "{fine}"
+    );
+    assert!(fine.contains("\\DIFdelFL{\\zeta}"), "{fine}");
 }

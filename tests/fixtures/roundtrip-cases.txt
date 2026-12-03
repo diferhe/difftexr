@@ -11,3 +11,9 @@ one two three|one three
 x\n\ny|x y
 x y|x\n\ny
 p %c\nq r|p q %c\nr
+Math $a+b$ here.|Math $a+c$ here.
+$x^2$ and $y$|$x^{3}$ and $y$
+\\[ a = b \\]|\\[ a = c + d \\]
+\\begin{align}a &= 1 \\\\\n  b &= 2\n\\end{align}|\\begin{align}a &= 1\n\\end{align}
+\\begin{align}\n  a &= 1\n\\end{align}|\\begin{align}\n  z &= 0 \\\\\n  a &= 1\n\\end{align}
+\\begin{equation}\n  f = \\frac{a}{b} \\label{e}\n\\end{equation}|\\begin{equation}\n  f = \\frac{a}{c} \\label{e}\n\\end{equation}

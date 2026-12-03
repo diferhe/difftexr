@@ -271,7 +271,17 @@ pub fn defining_packages(name: &str) -> &'static [&'static str] {
         | "Parencite" | "Textcite" | "Autocite" | "Smartcite" => &["biblatex"],
         "cref" | "Cref" | "cpageref" | "Cpageref" | "labelcref" | "namecref" | "nameCref"
         | "crefrange" | "Crefrange" => &["cleveref"],
-        "SI" | "si" | "qty" | "unit" | "num" | "ang" => &["siunitx"],
+        "SI" | "si" | "unit" | "num" | "ang" => &["siunitx"],
+        "qty" => &["siunitx", "physics"],
+        "bm" => &["bm"],
+        "mathbb" | "mathfrak" => &["amssymb", "amsfonts"],
+        "mathscr" => &["mathrsfs"],
+        "dv" | "pdv" | "fdv" | "dd" | "abs" | "norm" | "ket" | "bra" | "braket" | "ketbra"
+        | "expval" | "ev" | "mel" | "matrixel" | "comm" | "acomm" | "pb" | "vb" | "vu" | "va"
+        | "vdot" | "cross" | "grad" | "curl" | "laplacian" | "Tr" | "tr" | "Res" | "order"
+        | "eval" | "var" | "mqty" | "pmqty" | "bmqty" | "vqty" | "Bqty" | "pqty" | "bqty" => {
+            &["physics"]
+        }
         _ => &[],
     }
 }

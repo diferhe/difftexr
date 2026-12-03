@@ -24,6 +24,7 @@ use similar::{Algorithm, DiffOp, DiffTag};
 
 use crate::commands::{self, EnvClass, Safety};
 use crate::markup::{Context, Writer};
+use crate::math;
 use crate::parse::{ArgKind, Command, Env, Node, NodeKind, text_of};
 
 /// How long one call of the diff algorithm may run before it returns a
@@ -72,6 +73,9 @@ pub struct Differ<'a> {
     /// In the new version, `\autocite` puts citations in footnotes, so a
     /// deleted one is commented out.
     pub autocite_footnotes: bool,
+    /// Changes inside equations are marked term by term
+    /// (see [`crate::MathMarkup::Fine`]).
+    pub fine_math: bool,
 }
 
 /// A node together with the whitespace that follows it.
@@ -288,7 +292,7 @@ fn push_node_key(src: &str, node: &Node, key: &mut String) {
                 key.push('}');
             }
         }
-        NodeKind::InlineMath => {
+        NodeKind::InlineMath(_) => {
             for (i, word) in node.text(src).split_whitespace().enumerate() {
                 if i > 0 {
                     key.push(' ');
@@ -304,7 +308,25 @@ fn push_node_key(src: &str, node: &Node, key: &mut String) {
 /// Returns a label for atoms that can be compared from the inside when they
 /// change: commands with text arguments, groups, and environments with text
 /// inside. Atoms with the same label are compared recursively.
-fn shape(atom: &Atom) -> Option<String> {
+fn shape(atom: &Atom, fine_math: bool) -> Option<String> {
+    if fine_math {
+        // In fine mode, two versions of an equation are compared term by
+        // term. Their delimiters and arguments are checked then.
+        match &atom.node.kind {
+            NodeKind::Env(env)
+                if env.end.is_some() && commands::environment(&env.name) == EnvClass::Math =>
+            {
+                return Some(format!("m:{}", env.name));
+            }
+            NodeKind::DisplayMath(math) if math.close.is_some() => {
+                return Some("m:display".to_owned());
+            }
+            NodeKind::InlineMath(math) if math.close.is_some() => {
+                return Some("m:inline".to_owned());
+            }
+            _ => {}
+        }
+    }
     match &atom.node.kind {
         NodeKind::Command(command) => commands::command(&command.name)
             .filter(|spec| !spec.text_args.is_empty())
@@ -326,7 +348,7 @@ fn shape(atom: &Atom) -> Option<String> {
 /// argument token by token, which breaks commands that look ahead for their
 /// arguments, such as `\cos` from the physics package.
 fn is_colour_only(node: &Node) -> bool {
-    node.kind == NodeKind::InlineMath
+    matches!(node.kind, NodeKind::InlineMath(_))
         || node
             .as_command()
             .and_then(|c| commands::command(&c.name))
@@ -497,13 +519,15 @@ fn atom_keys(src: &str, atoms: &[Atom]) -> Vec<String> {
 /// names and so on, including those inside arguments and environments.
 /// Similarity is measured on these, so that two paragraphs that each hold
 /// one large environment can still be recognised as versions of each other.
-fn leaves<'s>(src: &'s str, nodes: &[Node]) -> Vec<&'s str> {
+/// In fine math mode, inline mathematics is split too, so that a paragraph
+/// whose only change is inside a formula is compared with its old version.
+fn leaves<'s>(src: &'s str, nodes: &[Node], fine_math: bool) -> Vec<&'s str> {
     let mut leaves = Vec::new();
-    push_leaves(src, nodes, &mut leaves);
+    push_leaves(src, nodes, fine_math, &mut leaves);
     leaves
 }
 
-fn push_leaves<'s>(src: &'s str, nodes: &[Node], leaves: &mut Vec<&'s str>) {
+fn push_leaves<'s>(src: &'s str, nodes: &[Node], fine_math: bool, leaves: &mut Vec<&'s str>) {
     for node in nodes {
         match &node.kind {
             NodeKind::Space | NodeKind::ParBreak | NodeKind::Comment => {}
@@ -512,16 +536,20 @@ fn push_leaves<'s>(src: &'s str, nodes: &[Node], leaves: &mut Vec<&'s str>) {
                 for arg in &command.args {
                     match arg.kind {
                         ArgKind::Verbatim => leaves.push(&src[arg.span.clone()]),
-                        _ => push_leaves(src, &arg.body, leaves),
+                        _ => push_leaves(src, &arg.body, fine_math, leaves),
                     }
                 }
             }
             NodeKind::Group(group) | NodeKind::DisplayMath(group) => {
-                push_leaves(src, &group.body, leaves);
+                push_leaves(src, &group.body, fine_math, leaves);
             }
             NodeKind::Env(env) => {
                 leaves.push(&src[env.begin.clone()]);
-                push_leaves(src, &env.body, leaves);
+                push_leaves(src, &env.body, fine_math, leaves);
+            }
+            NodeKind::InlineMath(math) if fine_math => {
+                leaves.push(&src[math.open.clone()]);
+                push_leaves(src, &math.body, fine_math, leaves);
             }
             _ => leaves.push(node.text(src)),
         }
@@ -544,6 +572,7 @@ impl<'a> Differ<'a> {
             new_packages: HashSet::new(),
             removed_packages: HashSet::new(),
             autocite_footnotes: false,
+            fine_math: false,
         }
     }
 
@@ -613,7 +642,7 @@ impl<'a> Differ<'a> {
             | NodeKind::Other
             | NodeKind::Space
             | NodeKind::Symbol
-            | NodeKind::InlineMath => true,
+            | NodeKind::InlineMath(_) => true,
             NodeKind::Command(command) => {
                 let closed = command
                     .args
@@ -788,11 +817,11 @@ impl<'a> Differ<'a> {
                     let new_blocks = &new_blocks[new.clone()];
                     let old_leaves: Vec<Vec<&str>> = old_blocks
                         .iter()
-                        .map(|b| leaves(self.old, b.nodes))
+                        .map(|b| leaves(self.old, b.nodes, self.fine_math))
                         .collect();
                     let new_leaves: Vec<Vec<&str>> = new_blocks
                         .iter()
-                        .map(|b| leaves(self.new, b.nodes))
+                        .map(|b| leaves(self.new, b.nodes, self.fine_math))
                         .collect();
                     let deadline = self.deadline;
                     let pairs = align(old_blocks.len(), new_blocks.len(), |i, j| {
@@ -1004,15 +1033,16 @@ impl<'a> Differ<'a> {
     /// Atoms with the same shape are compared from the inside, and the rest
     /// are shown as deleted and added.
     fn changed_atoms(&mut self, old: &[Atom], new: &[Atom], cx: Context) {
+        let fine = self.fine_math;
         let old_shapes: Vec<String> = old
             .iter()
             .enumerate()
-            .map(|(i, a)| shape(a).unwrap_or_else(|| format!("\0old{i}")))
+            .map(|(i, a)| shape(a, fine).unwrap_or_else(|| format!("\0old{i}")))
             .collect();
         let new_shapes: Vec<String> = new
             .iter()
             .enumerate()
-            .map(|(i, a)| shape(a).unwrap_or_else(|| format!("\0new{i}")))
+            .map(|(i, a)| shape(a, fine).unwrap_or_else(|| format!("\0new{i}")))
             .collect();
         let ops = diff_slices(Algorithm::Myers, &old_shapes, &new_shapes, self.deadline);
         for op in ops {
@@ -1049,6 +1079,21 @@ impl<'a> Differ<'a> {
                     _ => false,
                 },
                 (NodeKind::Env(o), NodeKind::Env(n)) => self.modified_env(o, n, cx),
+                (NodeKind::DisplayMath(o), NodeKind::DisplayMath(n))
+                | (NodeKind::InlineMath(o), NodeKind::InlineMath(n))
+                    if self.fine_math =>
+                {
+                    match (&o.close, &n.close) {
+                        (Some(o_close), Some(n_close)) => self.fine_math_body(
+                            o.open.end..o_close.start,
+                            n.open.end..n_close.start,
+                            None,
+                            n.open.clone(),
+                            n_close.clone(),
+                        ),
+                        _ => false,
+                    }
+                }
                 _ => false,
             };
         if done {
@@ -1141,8 +1186,145 @@ impl<'a> Differ<'a> {
                 self.raw_new(end.clone());
                 true
             }
+            EnvClass::Math if self.fine_math => {
+                let old_args: Vec<String> = old.args.iter().map(|a| arg_key(self.old, a)).collect();
+                let new_args: Vec<String> = new.args.iter().map(|a| arg_key(self.new, a)).collect();
+                let old_end = old.end.as_ref().expect("checked above");
+                old_args == new_args
+                    && self.fine_math_body(
+                        old.begin.end..old_end.start,
+                        new.begin.end..end.start,
+                        Some(&new.name),
+                        new.begin.clone(),
+                        end.clone(),
+                    )
+            }
             EnvClass::Math | EnvClass::Verbatim | EnvClass::Opaque => false,
         }
+    }
+
+    // --- Fine markup inside mathematics -------------------------------------------
+
+    /// Compares two versions of the body of an equation term by term (see
+    /// [`crate::math`]) and writes the new equation with `open` and `close`
+    /// around it. Returns false, without writing anything, if the equation
+    /// cannot be marked term by term or changed too much.
+    fn fine_math_body(
+        &mut self,
+        old_body: Range<usize>,
+        new_body: Range<usize>,
+        env: Option<&str>,
+        open: Range<usize>,
+        close: Range<usize>,
+    ) -> bool {
+        let Some(analysis) = math::analyse(self.old, old_body, self.new, new_body, env) else {
+            return false;
+        };
+        if analysis.similarity < math::THRESHOLD {
+            return false;
+        }
+        self.raw_new(open);
+        self.write_math(&analysis.ops);
+        self.copy_math(close);
+        true
+    }
+
+    /// Writes the steps of a term-by-term comparison. Neighbouring deletions
+    /// form one deleted region and neighbouring additions one added region.
+    fn write_math(&mut self, ops: &[math::Op]) {
+        let cx = Context::math();
+        let mut i = 0;
+        while i < ops.len() {
+            if let math::Op::Copy(range) = &ops[i] {
+                self.copy_math(range.clone());
+                i += 1;
+                continue;
+            }
+            let deletion = ops[i].is_deletion();
+            let len = ops[i..]
+                .iter()
+                .take_while(|op| !matches!(op, math::Op::Copy(_)) && op.is_deletion() == deletion)
+                .count();
+            let region = &ops[i..i + len];
+            i += len;
+            if deletion {
+                let place = ops[i..]
+                    .iter()
+                    .find_map(math::Op::new_start)
+                    .unwrap_or_else(|| self.out.source_end());
+                self.out.point(place);
+                self.out.begin_deleted(cx);
+                for op in region {
+                    match op {
+                        math::Op::Delete(range) => {
+                            let text = &self.old[range.clone()];
+                            if self.may_show_deleted(text) {
+                                self.out.open_deleted(cx);
+                                self.out.raw(text);
+                                self.out.close();
+                            } else {
+                                self.out.comment_out(text);
+                            }
+                        }
+                        math::Op::DeleteHidden(range) => {
+                            self.out.comment_out(&self.old[range.clone()]);
+                        }
+                        // The auxiliary line comes first: latexrevise joins
+                        // a restored `%DIFDELCMD` line with the line after
+                        // it, and then removes that line if it ends in
+                        // `%DIFAUXCMD`.
+                        math::Op::DeleteSeparator { old, live } => {
+                            self.out.auxiliary_line(live);
+                            self.out.comment_out(&self.old[old.clone()]);
+                        }
+                        math::Op::DeleteAux(command) => self.out.auxiliary_line(command),
+                        _ => unreachable!("the region holds deletions only"),
+                    }
+                }
+                self.out.end_deleted(cx);
+            } else {
+                self.out.begin_added(cx);
+                for op in region {
+                    match op {
+                        math::Op::Add(range) => {
+                            self.out.open_added(cx);
+                            self.raw_new(range.clone());
+                            self.out.close();
+                        }
+                        math::Op::AddRaw(range) => self.raw_new(range.clone()),
+                        _ => unreachable!("the region holds additions only"),
+                    }
+                }
+                self.out.end_added(cx);
+            }
+        }
+    }
+
+    /// Copies source of the new version inside an equation. Right after a
+    /// commented-out line, a line break at the start of `range` is left
+    /// out, because together with the line break of the comment it would
+    /// form a blank line, which is an error inside mathematics.
+    fn copy_math(&mut self, range: Range<usize>) {
+        let mut start = range.start;
+        if self.out.ends_after_comment_line() {
+            let text = &self.new[range.clone()];
+            let space = text.len() - text.trim_start_matches([' ', '\t']).len();
+            if text[space..].starts_with('\n') {
+                start += space + 1;
+            } else if text[space..].starts_with("\r\n") {
+                start += space + 2;
+            }
+        }
+        if start < range.end {
+            self.raw_new(start..range.end);
+        }
+    }
+
+    /// The context for the markup inside an equation that is shown whole.
+    /// In fine mode it is [`Context::math`], so that deleted equations are
+    /// crossed out like deleted terms.
+    fn whole_math_context(&self, cx: Context) -> Context {
+        if self.fine_math { Context::math() } else { cx }
     }
 
     // --- Lists -----------------------------------------------------------------
@@ -1172,10 +1354,14 @@ impl<'a> Differ<'a> {
                     let all_new_items = &new_items;
                     let old_items = &old_items[old];
                     let new_items = &new_items[new.clone()];
-                    let old_leaves: Vec<Vec<&str>> =
-                        old_items.iter().map(|i| leaves(self.old, i)).collect();
-                    let new_leaves: Vec<Vec<&str>> =
-                        new_items.iter().map(|i| leaves(self.new, i)).collect();
+                    let old_leaves: Vec<Vec<&str>> = old_items
+                        .iter()
+                        .map(|i| leaves(self.old, i, self.fine_math))
+                        .collect();
+                    let new_leaves: Vec<Vec<&str>> = new_items
+                        .iter()
+                        .map(|i| leaves(self.new, i, self.fine_math))
+                        .collect();
                     let deadline = self.deadline;
                     let pairs = align(old_items.len(), new_items.len(), |i, j| {
                         key_similarity(&old_leaves[i], &new_leaves[j], deadline)
@@ -1246,10 +1432,14 @@ impl<'a> Differ<'a> {
                     let all_new_rows = &new_rows;
                     let old_rows = &old_rows[old];
                     let new_rows = &new_rows[new.clone()];
-                    let old_leaves: Vec<Vec<&str>> =
-                        old_rows.iter().map(|r| leaves(self.old, r)).collect();
-                    let new_leaves: Vec<Vec<&str>> =
-                        new_rows.iter().map(|r| leaves(self.new, r)).collect();
+                    let old_leaves: Vec<Vec<&str>> = old_rows
+                        .iter()
+                        .map(|r| leaves(self.old, r, self.fine_math))
+                        .collect();
+                    let new_leaves: Vec<Vec<&str>> = new_rows
+                        .iter()
+                        .map(|r| leaves(self.new, r, self.fine_math))
+                        .collect();
                     let deadline = self.deadline;
                     let pairs = align(old_rows.len(), new_rows.len(), |i, j| {
                         if cell_count(old_rows[i]) == cell_count(new_rows[j]) {
@@ -1409,7 +1599,7 @@ impl<'a> Differ<'a> {
                         let (before, text, after) = trim_spaces(nodes);
                         self.copy_nodes(before);
                         if !text.is_empty() {
-                            self.out.open_added(cx);
+                            self.out.open_added(self.whole_math_context(cx));
                             self.copy_nodes(text);
                             self.out.close();
                         }
@@ -1467,7 +1657,7 @@ impl<'a> Differ<'a> {
                         }
                         if text.is_empty() || self.may_show_deleted(text) {
                             if !text.is_empty() {
-                                self.out.open_deleted(cx);
+                                self.out.open_deleted(self.whole_math_context(cx));
                                 self.out.raw(text);
                                 self.out.close();
                             }

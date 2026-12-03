@@ -13,12 +13,13 @@ pub mod commands;
 mod diff;
 pub mod lex;
 mod markup;
+mod math;
 pub mod parse;
 pub mod project;
 pub mod proxy;
 pub mod synctex;
 
-pub use markup::{Anchor, Style};
+pub use markup::{Anchor, MathMarkup, Style};
 
 use markup::Context;
 use parse::{Env, Node, NodeKind};
@@ -31,6 +32,8 @@ pub struct Options {
     /// they stay outside markup: an added citation is not highlighted and a
     /// deleted one is commented out.
     pub citation_markup: bool,
+    /// Whether changes inside equations are marked term by term.
+    pub math_markup: MathMarkup,
 }
 
 impl Default for Options {
@@ -38,6 +41,7 @@ impl Default for Options {
         Self {
             style: Style::default(),
             citation_markup: true,
+            math_markup: MathMarkup::default(),
         }
     }
 }
@@ -70,10 +74,10 @@ impl Diff {
     }
 }
 
-/// Returns the definitions of the markup commands for `style`, as they are
-/// added to the preamble of a full document.
-pub fn preamble_extension(style: Style) -> String {
-    markup::preamble_extension(style)
+/// Returns the definitions of the markup commands for the style and math
+/// markup in `options`, as they are added to the preamble of a full document.
+pub fn preamble_extension(options: &Options) -> String {
+    markup::preamble_extension(options.style, options.math_markup)
 }
 
 /// Compares `old` with `new` and returns `new` with the changes marked up.
@@ -83,6 +87,7 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
     let mut differ = diff::Differ::new(old, new);
     differ.citation_markup = options.citation_markup;
     differ.underline_style = options.style == Style::Underline;
+    differ.fine_math = options.math_markup == MathMarkup::Fine;
     let cx = Context::default();
 
     let Some((new_start, new_env)) = find_document(&new_nodes) else {
@@ -102,7 +107,7 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
     };
 
     markup::mark_preamble(old_preamble, &new[..new_start], &mut differ.out);
-    differ.out.raw(&markup::preamble_extension(options.style));
+    differ.out.raw(&preamble_extension(options));
     differ
         .out
         .copy(&new[new_env.begin.clone()], new_env.begin.start);

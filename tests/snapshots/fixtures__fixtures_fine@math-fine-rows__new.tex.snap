@@ -1,0 +1,95 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/math-fine-rows/new.tex
+---
+\documentclass{article}
+\usepackage{amsmath}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftexr)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\RequirePackage{cancel}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{\ifmmode\begingroup\color{blue}#1\endgroup\else{\color{blue}#1}\fi}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\color{red}\ifmmode\cancel{#1}\else #1\fi}}
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
+  \let\DIFdel\@gobble\let\DIFdelFL\@gobble
+  \let\DIFaddbegin\@empty\let\DIFaddend\@empty
+  \let\DIFdelbegin\@empty\let\DIFdelend\@empty
+  \let\DIFaddbeginFL\@empty\let\DIFaddendFL\@empty
+  \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
+\makeatother
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+\begin{align}
+  a &= 1 \label{eq:a} \\
+  \DIFdelbeginFL \DIFdelFL{b}%
+&%DIFAUXCMD
+%DIFDELCMD <  &%%%
+\DIFdelFL{= 2}%
+\nonumber%DIFAUXCMD
+\\%DIFAUXCMD
+%DIFDELCMD <  \\%%%
+\DIFdelendFL c &= 3 \label{eq:c}
+\end{align}
+See \eqref{eq:a} and \eqref{eq:c}.
+\begin{align}\DIFaddbeginFL 
+  \DIFaddFL{w} &\DIFaddFL{= 0} \\\DIFaddendFL 
+  x &= 1 \\
+  y &= 2 \\
+  z &= 3 \DIFaddbeginFL \\
+  \DIFaddFL{t} &\DIFaddFL{= 4}\DIFaddendFL 
+\end{align}
+\begin{gather}
+  u = 1
+\DIFdelbeginFL %
+\\[2pt]%DIFAUXCMD
+%DIFDELCMD < \\[2pt]%%%
+\DIFdelFL{v = 2}%
+\nonumber%DIFAUXCMD
+\DIFdelendFL \end{gather}
+\begin{alignat}{2}
+  p &= 1 &\quad q &= \DIFdelbeginFL \DIFdelFL{2}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{5}\DIFaddendFL  \\
+  r &= 3 &\quad s &= 4
+\end{alignat}
+\begin{eqnarray}
+  m &=& 1
+\DIFdelbeginFL %
+\\%DIFAUXCMD
+%DIFDELCMD < \\%%%
+\DIFdelFL{n}%
+&%DIFAUXCMD
+%DIFDELCMD <  &%%%
+\DIFdelFL{=}%
+&%DIFAUXCMD
+%DIFDELCMD < &%%%
+\DIFdelFL{ 2}%
+\nonumber%DIFAUXCMD
+\DIFdelendFL \end{eqnarray}
+\begin{multline}
+  a + b + c \\
+  + d + \DIFdelbeginFL \DIFdelFL{e}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{f}\DIFaddendFL 
+\end{multline}
+\begin{equation}
+  \begin{split}
+    k &= l + \DIFdelbeginFL \DIFdelFL{m}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{o}\DIFaddendFL  \\
+      &= n
+  \end{split}
+\end{equation}
+\end{document}

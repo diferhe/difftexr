@@ -1,0 +1,56 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/math-fine-terms/new.tex
+---
+\documentclass{article}
+\usepackage{amsmath}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftexr)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\RequirePackage{cancel}
+\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{\ifmmode\begingroup\color{blue}#1\endgroup\else{\color{blue}#1}\fi}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\color{red}\ifmmode\cancel{#1}\else #1\fi}}
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
+  \let\DIFdel\@gobble\let\DIFdelFL\@gobble
+  \let\DIFaddbegin\@empty\let\DIFaddend\@empty
+  \let\DIFdelbegin\@empty\let\DIFdelend\@empty
+  \let\DIFaddbeginFL\@empty\let\DIFaddendFL\@empty
+  \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
+\makeatother
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+Energy $E = m\DIFdelbeginFL \DIFdelFL{c^2}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{c^3}\DIFaddendFL $ and momentum $p = m v \DIFaddbeginFL \DIFaddFL{+ \delta}\DIFaddendFL $ in text.
+\begin{equation}
+  f(x) = \frac{a + \DIFdelbeginFL \DIFdelFL{b}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{d}\DIFaddendFL }{c} + \sqrt[\DIFdelbeginFL \DIFdelFL{3}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{4}\DIFaddendFL ]{x} + \mathbf{\DIFdelbeginFL \DIFdelFL{v}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{w}\DIFaddendFL } \cdot \hat{n}
+\end{equation}
+\begin{equation*}
+  \DIFdelbeginFL \DIFdelFL{g'}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{g''}\DIFaddendFL (x) = \left( x^{2\DIFdelbeginFL \DIFdelFL{n}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{m}\DIFaddendFL } + y_{i,\DIFdelbeginFL \DIFdelFL{j}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{k}\DIFaddendFL } \right) \sum\limits_{k=\DIFdelbeginFL \DIFdelFL{1}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{0}\DIFaddendFL }^{N} \DIFdelbeginFL \DIFdelFL{\bigl(}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{\bigl[}\DIFaddendFL  k \DIFdelbeginFL \DIFdelFL{\bigr)}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{\bigr]}\DIFaddendFL 
+\end{equation*}
+\[
+  h(x) = \begin{cases}
+    0 & x < 0 \\
+    \DIFdelbeginFL \DIFdelFL{1}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{\tfrac{1}{2}}\DIFaddendFL  & x \DIFdelbeginFL \DIFdelFL{\geq}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{=}\DIFaddendFL  0 \DIFaddbeginFL \\
+    \DIFaddFL{1} & \DIFaddFL{x > 0}\DIFaddendFL 
+  \end{cases}
+\]
+\[ M = \begin{pmatrix} a & \DIFdelbeginFL \DIFdelFL{b}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{e}\DIFaddendFL  \\ c & d \end{pmatrix}, \quad
+   q = 1 \DIFdelbeginFL \DIFdelFL{\text{ if }}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{\text{ when }}\DIFaddendFL  x > 0 \]
+\end{document}
