@@ -21,6 +21,7 @@
 #
 # Needs pdflatex, latexrevise and perl on the PATH. The difftexr binary is
 # taken from $DIFFTEXR if set, and from the PATH otherwise.
+# Fixtures are checked in parallel. Set $JOBS to limit how many at a time.
 
 set -euo pipefail
 
@@ -149,12 +150,36 @@ check_revisions() {
   fi
 }
 
+# The fixtures are checked in parallel, at most $JOBS at a time: by default
+# as many as Nix allows in a build (NIX_BUILD_CORES), or one per processor.
+# Each check writes its messages to a log and its number of failures to a
+# file. The logs are printed in order at the end, so the output reads as if
+# the fixtures had been checked one by one.
+max_jobs=${JOBS:-${NIX_BUILD_CORES:-0}}
+((max_jobs > 0)) || max_jobs=$(nproc)
+checked=()
+
+# Starts the checks of the fixture in directory $1, named $2 in messages, in
+# the background, once a job slot is free.
+start() {
+  local dir=$1 name=$2
+  while (($(jobs -rp | wc -l) >= max_jobs)); do
+    wait -n || true
+  done
+  (
+    failures=0
+    check "$dir" "$name" > "$dir.log" 2>&1
+    echo "$failures" > "$dir.failures"
+  ) &
+  checked+=("$dir")
+}
+
 for dir in "$fixtures"/*/; do
   name=$(basename "$dir")
   mkdir -p "$work/$name"
   cp "$dir/old.tex" "$dir/new.tex" "$work/$name/"
   if [[ -f "$dir/visible.txt" ]]; then cp "$dir/visible.txt" "$work/$name/"; fi
-  check "$work/$name" "$name"
+  start "$work/$name" "$name"
 done
 
 number=0
@@ -166,9 +191,22 @@ if [[ -f "$fixtures/roundtrip-cases.txt" ]]; then
     mkdir -p "$dir"
     printf '\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n%b\n\\end{document}\n' "$old" > "$dir/old.tex"
     printf '\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n%b\n\\end{document}\n' "$new" > "$dir/new.tex"
-    check "$dir" "case $number ($old | $new)"
+    start "$dir" "case $number ($old | $new)"
   done < "$fixtures/roundtrip-cases.txt"
 fi
+wait
+
+# A check that stopped before it wrote its number of failures, for example
+# because difftexr crashed, counts as one failure.
+for dir in "${checked[@]}"; do
+  cat "$dir.log"
+  if [[ -f "$dir.failures" ]]; then
+    failures=$((failures + $(cat "$dir.failures")))
+  else
+    echo "FAIL $(basename "$dir"): the checks stopped early"
+    failures=$((failures + 1))
+  fi
+done
 
 if ((failures > 0)); then
   echo "$failures check(s) failed"
