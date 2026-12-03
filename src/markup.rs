@@ -347,19 +347,18 @@ pub fn preamble_extension(style: Style, math: MathMarkup, citation_keys: bool) -
     // which is only there for latexrevise. In bookmarks it gives the new
     // citation.
     if citation_keys {
-        text.push_str(concat!(
-            "\\ProvideDocumentCommand\\DIFcitekeys{+m+m}{#1}\n",
-            "\\makeatletter\n",
-            "\\AtBeginDocument{\\@ifpackageloaded{hyperref}{\\pdfstringdefDisableCommands{%\n",
-            "  \\let\\DIFcitekeys\\@secondoftwo}}{}}\n",
-            "\\makeatother\n",
-        ));
+        text.push_str("\\ProvideDocumentCommand\\DIFcitekeys{+m+m}{#1}\n");
     }
     // With hyperref, section titles also go into the PDF bookmarks, which
     // can only hold plain text. There the markup shows the new text only.
     text.push_str(concat!(
         "\\makeatletter\n",
         "\\AtBeginDocument{\\@ifpackageloaded{hyperref}{\\pdfstringdefDisableCommands{%\n",
+    ));
+    if citation_keys {
+        text.push_str("  \\let\\DIFcitekeys\\@secondoftwo\n");
+    }
+    text.push_str(concat!(
         "  \\let\\DIFadd\\@firstofone\\let\\DIFaddFL\\@firstofone\n",
         "  \\let\\DIFdel\\@gobble\\let\\DIFdelFL\\@gobble\n",
         "  \\let\\DIFaddbegin\\@empty\\let\\DIFaddend\\@empty\n",

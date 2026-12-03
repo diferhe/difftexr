@@ -28,10 +28,7 @@ input_file: tests/fixtures/citations-keys-natbib/new.tex
 \ProvideDocumentCommand\DIFcitekeys{+m+m}{#1}
 \makeatletter
 \AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
-  \let\DIFcitekeys\@secondoftwo}}{}}
-\makeatother
-\makeatletter
-\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFcitekeys\@secondoftwo
   \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
   \let\DIFdel\@gobble\let\DIFdelFL\@gobble
   \let\DIFaddbegin\@empty\let\DIFaddend\@empty
