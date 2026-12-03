@@ -61,6 +61,11 @@ Options:
   `\newcommand{\red}[1]{\textcolor{red}{#1}}` or
   `\newcommand{\new}[1]{{\color{blue}#1}}`, are found without it.
 
+The four markup options also read `DIFFTEXR_STYLE`,
+`DIFFTEXR_CITATION_MARKUP`, `DIFFTEXR_MATH_MARKUP`, and
+`DIFFTEXR_TEXT_COMMANDS` from the environment when they are not given on the
+command line.
+
 If `new.tex` has no `\begin{document}`, difftexr treats it as a fragment and
 prints a warning. The document that includes the output must then define
 the `\DIF...` commands.

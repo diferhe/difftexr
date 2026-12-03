@@ -59,9 +59,6 @@ struct Cli {
     /// on the disk changes. Needs --output.
     #[arg(long, requires = "output")]
     watch: bool,
-    /// How changes look in the typeset document.
-    #[arg(long, value_enum, default_value_t = StyleArg::Underline)]
-    style: StyleArg,
     /// The same as `--citation-markup off`.
     #[arg(long, hide = true)]
     no_citation_markup: bool,
@@ -71,6 +68,14 @@ struct Cli {
 
 #[derive(Debug, Clone, clap::Args)]
 struct MarkupArgs {
+    /// How changes look in the typeset document.
+    #[arg(
+        long,
+        value_enum,
+        env = "DIFFTEXR_STYLE",
+        default_value_t = StyleArg::Underline
+    )]
+    style: StyleArg,
     /// How changed citations are marked.
     #[arg(
         long,
@@ -101,9 +106,9 @@ struct MarkupArgs {
 }
 
 impl MarkupArgs {
-    fn to_options(&self, style: StyleArg, no_citation_markup: bool) -> difftexr::Options {
+    fn to_options(&self, no_citation_markup: bool) -> difftexr::Options {
         difftexr::Options {
-            style: style.into(),
+            style: self.style.into(),
             citation_markup: if no_citation_markup {
                 difftexr::CitationMarkup::Off
             } else {
@@ -150,9 +155,6 @@ enum Tool {
             default_value = "HEAD"
         )]
         git: String,
-        /// How changes look in the rendered document.
-        #[arg(long, value_enum, env = "DIFFTEXR_STYLE", default_value_t = StyleArg::Underline)]
-        style: StyleArg,
         #[command(flatten)]
         markup: MarkupArgs,
         /// The texpresso program to run.
@@ -335,7 +337,6 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         }
         Some(Tool::Texpresso {
             git,
-            style,
             markup,
             texpresso,
             old: old_root,
@@ -380,7 +381,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 }
                 None => Box::new(git_files?),
             };
-            let options = markup.to_options(*style, false);
+            let options = markup.to_options(false);
             let code = proxy::run(texpresso, args, old, options)?;
             return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
         }
@@ -431,7 +432,7 @@ struct Comparison {
 fn compare(cli: &Cli, old: &Version, new: &Version) -> Result<Comparison> {
     let old_document = old.load(cli.flatten)?;
     let new_document = new.load(cli.flatten)?;
-    let options = cli.markup.to_options(cli.style, cli.no_citation_markup);
+    let options = cli.markup.to_options(cli.no_citation_markup);
     let result = difftexr::diff(&old_document.text, &new_document.text, &options);
     if result.is_fragment {
         eprintln!(

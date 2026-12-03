@@ -555,3 +555,47 @@ fn text_commands_can_be_named_on_the_command_line() {
     assert!(text.contains("\\hl{\\DIFadd{new}}"), "{text}");
     assert!(text.contains("\\note{\\DIFadd{more}}"), "{text}");
 }
+
+#[test]
+fn main_command_reads_and_validates_difftexr_style_from_env() {
+    let dir = TempDir::new();
+    dir.write(
+        "old.tex",
+        "\\documentclass{article}\n\\begin{document}\nOld.\n\\end{document}\n",
+    );
+    dir.write(
+        "new.tex",
+        "\\documentclass{article}\n\\begin{document}\nNew.\n\\end{document}\n",
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .env("DIFFTEXR_STYLE", "cfont")
+        .args(["old.tex", "new.tex"])
+        .output()
+        .unwrap();
+    let text = stdout(&output);
+    assert!(text.contains("%DIF CFONT PREAMBLE (difftexr)"), "{text}");
+
+    let overridden = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .env("DIFFTEXR_STYLE", "cfont")
+        .args(["--style", "underline", "old.tex", "new.tex"])
+        .output()
+        .unwrap();
+    let text = stdout(&overridden);
+    assert!(
+        text.contains("%DIF UNDERLINE PREAMBLE (difftexr)"),
+        "{text}"
+    );
+
+    let invalid = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .env("DIFFTEXR_STYLE", "invalid")
+        .args(["old.tex", "new.tex"])
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    let message = String::from_utf8_lossy(&invalid.stderr);
+    assert!(message.contains("invalid"), "{message}");
+}
