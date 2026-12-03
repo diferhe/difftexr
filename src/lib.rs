@@ -9,12 +9,12 @@
 //! assert!(result.text.contains("\\DIFadd{New }"));
 //! ```
 
-pub mod commands;
+mod commands;
 mod diff;
-pub mod lex;
+mod lex;
 mod markup;
 mod math;
-pub mod parse;
+mod parse;
 pub mod project;
 pub mod proxy;
 pub mod synctex;

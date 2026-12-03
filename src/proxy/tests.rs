@@ -115,10 +115,10 @@ fn marks_up_what_the_editor_types() {
         vec![Value::Str(name.clone()), Value::Str(MAIN.to_owned())],
         Format::Sexp,
     );
-    assert!(session.from_editor(open).is_empty());
+    assert!(session.handle_editor(open).is_empty());
     // Line 2, column 4 is after "Old ": insert "fresh ".
     let edit = format!("(change-range \"{name}\" 2 4 2 4 \"fresh \")");
-    assert!(session.from_editor(sexp(&edit)).is_empty());
+    assert!(session.handle_editor(sexp(&edit)).is_empty());
     let messages = session.flush();
     let text = opened(&messages, &name).unwrap();
     assert!(text.contains("\\DIFadd{fresh }"), "{text}");
@@ -148,7 +148,7 @@ fn translates_synctex_lines_in_both_directions() {
         ],
         Format::Sexp,
     );
-    let to_editor = session.from_texpresso(click);
+    let to_editor = session.handle_texpresso(click);
     assert_eq!(
         to_editor,
         vec![Message::ToEditor(sexp(&format!(
@@ -159,7 +159,7 @@ fn translates_synctex_lines_in_both_directions() {
     // Forward search from line 5 leads to the marked-up line.
     let forward = sexp(&format!("(synctex-forward \"{name}\" 5)"));
     assert_eq!(
-        session.from_editor(forward),
+        session.handle_editor(forward),
         vec![Message::ToTexpresso(sexp(&format!(
             "(synctex-forward \"{name}\" {marked_line})"
         )))]
@@ -172,13 +172,13 @@ fn closing_a_file_goes_back_to_the_disk_version() {
     let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
     session.start();
     let name = project.path("ch.tex");
-    session.from_editor(sexp(&format!("(open \"{name}\" \"typed\\n\")")));
+    session.handle_editor(sexp(&format!("(open \"{name}\" \"typed\\n\")")));
     let typed = session.flush();
     assert!(opened(&typed, &name).unwrap().contains("\\DIFadd{typed"));
 
     assert!(
         session
-            .from_editor(sexp(&format!("(close \"{name}\")")))
+            .handle_editor(sexp(&format!("(close \"{name}\")")))
             .is_empty()
     );
     let closed = session.flush();
@@ -192,19 +192,19 @@ fn passes_other_messages_through() {
     session.start();
     let theme = sexp("(theme (1.0 1.0 1.0) (0.0 0.0 0.0))");
     assert_eq!(
-        session.from_editor(theme.clone()),
+        session.handle_editor(theme.clone()),
         vec![Message::ToTexpresso(theme)]
     );
     let log = sexp("(append log \"This is XeTeX\")");
     assert_eq!(
-        session.from_texpresso(log.clone()),
+        session.handle_texpresso(log.clone()),
         vec![Message::ToEditor(log)]
     );
     // A file outside the document directory that the document does not use
     // is not marked up.
     let other = sexp("(open \"/elsewhere/x.tex\" \"text\")");
     assert_eq!(
-        session.from_editor(other.clone()),
+        session.handle_editor(other.clone()),
         vec![Message::ToTexpresso(other)]
     );
 }
@@ -218,7 +218,7 @@ fn starts_tracking_files_that_texpresso_reads() {
     ]);
     let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
     session.start();
-    session.from_texpresso(sexp("(input-file 3 \"late.tex\")"));
+    session.handle_texpresso(sexp("(input-file 3 \"late.tex\")"));
     let messages = session.flush();
     let late = opened(&messages, &project.path("late.tex")).unwrap();
     assert!(late.contains("\\DIFadd{late text"), "{late}");
@@ -229,7 +229,7 @@ fn sends_everything_again_after_reset_sync() {
     let project = Project::new(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
     let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
     session.start();
-    session.from_texpresso(sexp("(reset-sync)"));
+    session.handle_texpresso(sexp("(reset-sync)"));
     let messages = session.flush();
     assert!(opened(&messages, &project.path("main.tex")).is_some());
     assert!(opened(&messages, &project.path("ch.tex")).is_some());
@@ -242,7 +242,7 @@ fn reads_disk_files_again_on_rescan_and_closes_deleted_ones() {
     session.start();
     std::fs::write(project.dir.join("ch.tex"), "x changed\n").unwrap();
     // The new marked-up text goes to texpresso before the rescan itself.
-    let messages = session.from_editor(sexp("(rescan)"));
+    let messages = session.handle_editor(sexp("(rescan)"));
     assert_eq!(
         messages.last(),
         Some(&Message::ToTexpresso(sexp("(rescan)")))
@@ -251,7 +251,7 @@ fn reads_disk_files_again_on_rescan_and_closes_deleted_ones() {
     assert!(chapter.contains("\\DIFadd{changed"), "{chapter}");
 
     std::fs::remove_file(project.dir.join("ch.tex")).unwrap();
-    let messages = session.from_editor(sexp("(rescan)"));
+    let messages = session.handle_editor(sexp("(rescan)"));
     let close = sexp(&format!("(close \"{}\")", project.path("ch.tex")));
     assert!(
         messages.contains(&Message::ToTexpresso(close)),
@@ -264,7 +264,7 @@ fn sends_absolute_names_for_relative_editor_names() {
     let project = Project::new(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
     let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
     session.start();
-    session.from_editor(sexp("(open \"ch.tex\" \"y\\n\")"));
+    session.handle_editor(sexp("(open \"ch.tex\" \"y\\n\")"));
     let messages = session.flush();
     assert!(
         opened(&messages, &project.path("ch.tex")).is_some(),
@@ -278,8 +278,8 @@ fn updates_every_name_that_texpresso_uses_for_a_file() {
     let project = Project::new(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
     let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
     session.start();
-    session.from_texpresso(sexp("(input-file 2 \"chapters/../ch.tex\")"));
-    session.from_editor(sexp(&format!(
+    session.handle_texpresso(sexp("(input-file 2 \"chapters/../ch.tex\")"));
+    session.handle_editor(sexp(&format!(
         "(open \"{}\" \"y\\n\")",
         project.path("ch.tex")
     )));
@@ -298,7 +298,7 @@ fn tracks_included_files_above_the_document_directory() {
     assert!(opened(&messages, &wire_name).is_some(), "{messages:?}");
 
     // The editor names the file by its real path.
-    session.from_editor(sexp(&format!(
+    session.handle_editor(sexp(&format!(
         "(open \"{}\" \"shared typed\\n\")",
         project.path("shared.tex")
     )));
@@ -313,7 +313,7 @@ fn finds_files_through_include_directories() {
     let mut session = project.session(&[("main.tex", MAIN)]);
     session.set_include_dirs(vec![project.dir.join("sources")]);
     session.start();
-    session.from_texpresso(sexp("(input-file 3 \"late.tex\")"));
+    session.handle_texpresso(sexp("(input-file 3 \"late.tex\")"));
     let messages = session.flush();
     // texpresso's name for the file gets the marked-up text of the file in
     // the include directory.
@@ -330,7 +330,7 @@ fn drops_edits_of_files_that_the_editor_has_not_opened() {
         "(change \"{}\" 0 1 \"z\")",
         project.path("ch.tex")
     ));
-    assert!(session.from_editor(edit).is_empty());
+    assert!(session.handle_editor(edit).is_empty());
     assert!(session.flush().is_empty());
 }
 
@@ -340,7 +340,7 @@ fn sends_pending_text_before_a_forward_search() {
     let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
     session.start();
     let name = project.path("main.tex");
-    session.from_editor(Value::message(
+    session.handle_editor(Value::message(
         "open",
         vec![
             Value::Str(name.clone()),
@@ -348,7 +348,7 @@ fn sends_pending_text_before_a_forward_search() {
         ],
         Format::Sexp,
     ));
-    let messages = session.from_editor(sexp(&format!("(synctex-forward \"{name}\" 3)")));
+    let messages = session.handle_editor(sexp(&format!("(synctex-forward \"{name}\" 3)")));
     let verbs: Vec<_> = messages
         .iter()
         .map(|m| match m {
@@ -366,7 +366,7 @@ fn checks_the_number_of_arguments_like_texpresso() {
     session.start();
     let short = sexp(&format!("(open \"{}\")", project.path("ch.tex")));
     assert_eq!(
-        session.from_editor(short.clone()),
+        session.handle_editor(short.clone()),
         vec![Message::ToTexpresso(short)]
     );
     assert!(session.flush().is_empty());
@@ -404,7 +404,7 @@ fn translates_the_searches_of_the_headless_preview() {
     let search = json(&format!(
         r#"["preview-search-precise", 7, "{name}", 5, 3, 9, "added"]"#
     ));
-    let sent = session.from_editor(search);
+    let sent = session.handle_editor(search);
     assert_eq!(
         sent,
         vec![Message::ToTexpresso(json(&format!(
@@ -415,7 +415,7 @@ fn translates_the_searches_of_the_headless_preview() {
     let result = json(&format!(
         r#"["preview-inverse-result", 7, 2, 3, 0, {{"file": "{name}", "line": {marked_line}, "column": 4, "word": "added"}}]"#
     ));
-    let to_editor = session.from_texpresso(result);
+    let to_editor = session.handle_texpresso(result);
     assert_eq!(
         to_editor,
         vec![Message::ToEditor(json(&format!(
@@ -430,8 +430,8 @@ fn sends_pending_text_before_other_editor_messages() {
     let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
     session.start();
     let name = project.path("ch.tex");
-    session.from_editor(sexp(&format!("(open \"{name}\" \"y\\n\")")));
-    let messages = session.from_editor(sexp("(preview-barrier 4)"));
+    session.handle_editor(sexp(&format!("(open \"{name}\" \"y\\n\")")));
+    let messages = session.handle_editor(sexp("(preview-barrier 4)"));
     assert!(opened(&messages, &name).is_some());
     assert_eq!(
         messages.last(),
@@ -461,14 +461,14 @@ fn prepares_edits_at_the_start_of_the_marked_up_line() {
         Value::Str(name.clone()),
         Value::Str(new_main.clone()),
     ]);
-    session.from_editor(open);
+    session.handle_editor(open);
     let messages = session.flush();
     let marked = opened(&messages, &name).unwrap();
 
     // An edit inside the added paragraph prepares from the start of a
     // marked-up line after the unchanged text and before the paragraph.
     let offset = new_main.find("added paragraph").unwrap();
-    let sent = session.from_editor(json(&format!(
+    let sent = session.handle_editor(json(&format!(
         r#"["preview-prepare", 3, "{name}", {offset}, 1, 2]"#
     )));
     let [Message::ToTexpresso(message)] = sent.as_slice() else {

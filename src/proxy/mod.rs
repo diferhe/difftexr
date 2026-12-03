@@ -22,7 +22,7 @@
 
 mod buffer;
 mod run;
-pub mod wire;
+mod wire;
 
 pub use run::{root_argument, run};
 
@@ -36,7 +36,7 @@ use wire::{Format, Value};
 
 /// A message for one side of the proxy.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Message {
+enum Message {
     ToTexpresso(Value),
     ToEditor(Value),
     /// A line that is passed on to texpresso exactly as it came.
@@ -47,7 +47,7 @@ pub enum Message {
 }
 
 /// The state of the proxy.
-pub struct Session {
+struct Session {
     /// The directory of the root document, with symbolic links resolved.
     /// texpresso resolves the names of files from here.
     root_dir: PathBuf,
@@ -92,7 +92,7 @@ impl Session {
     /// gets it). `old` gives the old version of the files, with paths
     /// relative to the directory of the root document after symbolic links
     /// are resolved.
-    pub fn new(root: &Path, old: Box<dyn Files>, options: Options, format: Format) -> Self {
+    fn new(root: &Path, old: Box<dyn Files>, options: Options, format: Format) -> Self {
         // texpresso resolves symbolic links in the whole root path.
         let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
         let root_dir = match root.parent() {
@@ -113,7 +113,7 @@ impl Session {
     }
 
     /// Sets the directories that texpresso gets with `-I`.
-    pub fn set_include_dirs(&mut self, dirs: Vec<PathBuf>) {
+    fn set_include_dirs(&mut self, dirs: Vec<PathBuf>) {
         self.include_dirs = dirs
             .into_iter()
             .map(|dir| std::fs::canonicalize(&dir).unwrap_or(dir))
@@ -122,7 +122,7 @@ impl Session {
 
     /// Starts tracking the root document and the files that it includes,
     /// so that texpresso gets their marked-up versions from the start.
-    pub fn start(&mut self) -> Vec<Message> {
+    fn start(&mut self) -> Vec<Message> {
         let disk = Disk::new(&self.root_dir);
         let included = project::read(&disk, &self.root, true)
             .map(|flattened| flattened.files)
@@ -135,7 +135,7 @@ impl Session {
     }
 
     /// Handles a message from the editor.
-    pub fn from_editor(&mut self, message: Value) -> Vec<Message> {
+    fn handle_editor(&mut self, message: Value) -> Vec<Message> {
         let verb = message.verb().unwrap_or("").to_owned();
         // Forward searches name a file and a line of the text as it is
         // now. `preview-search` and `preview-search-precise` come from the
@@ -315,7 +315,7 @@ impl Session {
     /// as `endLine`. The extension looks these lines up in the editor's
     /// text, so they are mapped back to it. A picture whose range maps to
     /// no lines is left out.
-    pub fn image_header(&self, mut header: Value) -> Value {
+    fn image_header(&self, mut header: Value) -> Value {
         let figures = match &mut header {
             Value::List(items) => items
                 .get_mut(1)
@@ -361,7 +361,7 @@ impl Session {
     }
 
     /// Handles a message from texpresso.
-    pub fn from_texpresso(&mut self, message: Value) -> Vec<Message> {
+    fn handle_texpresso(&mut self, message: Value) -> Vec<Message> {
         let args = message.args();
         match message.verb() {
             Some("synctex") => {
@@ -459,7 +459,7 @@ impl Session {
     /// Sends texpresso the new marked-up version of every file that changed.
     /// Call it after handling the messages that arrived together, so that a
     /// burst of edits leads to one comparison.
-    pub fn flush(&mut self) -> Vec<Message> {
+    fn flush(&mut self) -> Vec<Message> {
         let dirty = std::mem::take(&mut self.dirty);
         let mut messages = Vec::new();
         for source in dirty {

@@ -131,12 +131,12 @@ pub fn run(
         for event in std::iter::once(first).chain(events.try_iter()) {
             match event {
                 Event::Editor(Some(line)) => match wire::parse(&line, format) {
-                    Ok(value) => messages.extend(session.from_editor(value)),
+                    Ok(value) => messages.extend(session.handle_editor(value)),
                     Err(_) => messages.push(Message::RawToTexpresso(line)),
                 },
                 Event::Editor(None) => editor_closed = true,
                 Event::Texpresso(Some(line)) => match wire::parse(&line, format) {
-                    Ok(value) => messages.extend(session.from_texpresso(value)),
+                    Ok(value) => messages.extend(session.handle_texpresso(value)),
                     Err(_) => messages.push(Message::RawToEditor(format!("{line}\n").into_bytes())),
                 },
                 Event::TexpressoImage(bytes) => {
