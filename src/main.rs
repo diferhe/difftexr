@@ -62,14 +62,30 @@ struct Cli {
     /// How changes look in the typeset document.
     #[arg(long, value_enum, default_value_t = StyleArg::Underline)]
     style: StyleArg,
-    /// How changed citations are marked.
-    #[arg(long, value_enum, env = "DIFFTEXR_CITATION_MARKUP", default_value_t = CitationArg::Whole)]
-    citation_markup: CitationArg,
     /// The same as `--citation-markup off`.
     #[arg(long, hide = true)]
     no_citation_markup: bool,
+    #[command(flatten)]
+    markup: MarkupArgs,
+}
+
+#[derive(Debug, Clone, clap::Args)]
+struct MarkupArgs {
+    /// How changed citations are marked.
+    #[arg(
+        long,
+        value_enum,
+        env = "DIFFTEXR_CITATION_MARKUP",
+        default_value_t = CitationArg::Whole
+    )]
+    citation_markup: CitationArg,
     /// How changes inside equations are marked.
-    #[arg(long, value_enum, env = "DIFFTEXR_MATH_MARKUP", default_value_t = MathArg::Whole)]
+    #[arg(
+        long,
+        value_enum,
+        env = "DIFFTEXR_MATH_MARKUP",
+        default_value_t = MathArg::Whole
+    )]
     math_markup: MathArg,
     /// A macro of the document whose argument is text, such as `red` for
     /// `\red{...}`, so that changes inside it are marked. Repeat it, or
@@ -82,6 +98,25 @@ struct Cli {
         value_delimiter = ','
     )]
     text_commands: Vec<String>,
+}
+
+impl MarkupArgs {
+    fn to_options(&self, style: StyleArg, no_citation_markup: bool) -> difftexr::Options {
+        difftexr::Options {
+            style: style.into(),
+            citation_markup: if no_citation_markup {
+                difftexr::CitationMarkup::Off
+            } else {
+                self.citation_markup.into()
+            },
+            math_markup: self.math_markup.into(),
+            text_commands: self
+                .text_commands
+                .iter()
+                .map(|n| difftexr::TextCommand::new(n))
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, clap::Subcommand)]
@@ -118,21 +153,8 @@ enum Tool {
         /// How changes look in the rendered document.
         #[arg(long, value_enum, env = "DIFFTEXR_STYLE", default_value_t = StyleArg::Underline)]
         style: StyleArg,
-        /// How changed citations are marked.
-        #[arg(long, value_enum, env = "DIFFTEXR_CITATION_MARKUP", default_value_t = CitationArg::Whole)]
-        citation_markup: CitationArg,
-        /// How changes inside equations are marked.
-        #[arg(long, value_enum, env = "DIFFTEXR_MATH_MARKUP", default_value_t = MathArg::Whole)]
-        math_markup: MathArg,
-        /// A macro of the document whose argument is text (see the main
-        /// command).
-        #[arg(
-            long = "text-command",
-            value_name = "NAME",
-            env = "DIFFTEXR_TEXT_COMMANDS",
-            value_delimiter = ','
-        )]
-        text_commands: Vec<String>,
+        #[command(flatten)]
+        markup: MarkupArgs,
         /// The texpresso program to run.
         #[arg(long, env = "DIFFTEXR_TEXPRESSO", default_value = "texpresso")]
         texpresso: String,
@@ -147,17 +169,42 @@ enum Tool {
     },
 }
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum StyleArg {
+macro_rules! cli_enum {
+    (
+        $name:ident => $target:ty {
+            $(
+                $(#[$meta:meta])*
+                $variant:ident,
+            )+
+        }
+    ) => {
+        #[derive(Debug, Clone, Copy, ValueEnum)]
+        enum $name {
+            $(
+                $(#[$meta])*
+                $variant,
+            )+
+        }
+
+        impl From<$name> for $target {
+            fn from(value: $name) -> Self {
+                match value {
+                    $($name::$variant => Self::$variant,)+
+                }
+            }
+        }
+    };
+}
+
+cli_enum!(StyleArg => difftexr::Style {
     /// Added text in blue with a wavy underline, deleted text in red and
     /// struck out (needs the ulem package).
     Underline,
     /// Added text in blue sans serif, deleted text in small red letters.
     Cfont,
-}
+});
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum CitationArg {
+cli_enum!(CitationArg => difftexr::CitationMarkup {
     /// Show a changed citation whole: the old one deleted, the new one
     /// added.
     Whole,
@@ -167,45 +214,16 @@ enum CitationArg {
     /// Do not mark citations: keep added ones as they are and comment out
     /// deleted ones.
     Off,
-}
+});
 
-impl From<CitationArg> for difftexr::CitationMarkup {
-    fn from(citation: CitationArg) -> Self {
-        match citation {
-            CitationArg::Whole => Self::Whole,
-            CitationArg::Keys => Self::Keys,
-            CitationArg::Off => Self::Off,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum MathArg {
+cli_enum!(MathArg => difftexr::MathMarkup {
     /// Show a changed equation whole: the old one deleted, the new one added.
     Whole,
     /// Mark the changed terms inside an equation. Deleted terms are red and
     /// crossed out (needs the cancel package), added terms blue. Equations
     /// that changed a lot are shown whole.
     Fine,
-}
-
-impl From<MathArg> for difftexr::MathMarkup {
-    fn from(math: MathArg) -> Self {
-        match math {
-            MathArg::Whole => Self::Whole,
-            MathArg::Fine => Self::Fine,
-        }
-    }
-}
-
-impl From<StyleArg> for difftexr::Style {
-    fn from(style: StyleArg) -> Self {
-        match style {
-            StyleArg::Underline => Self::Underline,
-            StyleArg::Cfont => Self::Cfont,
-        }
-    }
-}
+});
 
 /// The old version of a document whose root document comes from a file of
 /// its own, such as `old.tex`, and whose other files come from `rest`.
@@ -318,9 +336,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         Some(Tool::Texpresso {
             git,
             style,
-            citation_markup,
-            math_markup,
-            text_commands,
+            markup,
             texpresso,
             old: old_root,
             args,
@@ -364,15 +380,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 }
                 None => Box::new(git_files?),
             };
-            let options = difftexr::Options {
-                style: (*style).into(),
-                citation_markup: (*citation_markup).into(),
-                math_markup: (*math_markup).into(),
-                text_commands: text_commands
-                    .iter()
-                    .map(|n| difftexr::TextCommand::new(n))
-                    .collect(),
-            };
+            let options = markup.to_options(*style, false);
             let code = proxy::run(texpresso, args, old, options)?;
             return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
         }
@@ -423,20 +431,7 @@ struct Comparison {
 fn compare(cli: &Cli, old: &Version, new: &Version) -> Result<Comparison> {
     let old_document = old.load(cli.flatten)?;
     let new_document = new.load(cli.flatten)?;
-    let options = difftexr::Options {
-        style: cli.style.into(),
-        citation_markup: if cli.no_citation_markup {
-            difftexr::CitationMarkup::Off
-        } else {
-            cli.citation_markup.into()
-        },
-        math_markup: cli.math_markup.into(),
-        text_commands: cli
-            .text_commands
-            .iter()
-            .map(|n| difftexr::TextCommand::new(n))
-            .collect(),
-    };
+    let options = cli.markup.to_options(cli.style, cli.no_citation_markup);
     let result = difftexr::diff(&old_document.text, &new_document.text, &options);
     if result.is_fragment {
         eprintln!(
