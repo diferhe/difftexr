@@ -23,7 +23,6 @@ pub mod synctex;
 pub use markup::{Anchor, MathMarkup, Style};
 
 use markup::Context;
-use parse::Node;
 
 /// Settings for [`diff`].
 #[derive(Debug, Clone, Default)]
@@ -82,12 +81,16 @@ impl TextCommand {
 /// Returns the macros that `preamble` defines in a way that shows that an
 /// argument holds text, such as `\newcommand{\red}[1]{\textcolor{red}{#1}}`.
 pub fn text_commands(preamble: &str) -> Vec<TextCommand> {
-    commands::text_macros(preamble)
-        .into_iter()
+    to_text_commands(&commands::text_macros(preamble))
+}
+
+fn to_text_commands(macros: &[(String, usize, usize)]) -> Vec<TextCommand> {
+    macros
+        .iter()
         .map(|(name, args, text_arg)| TextCommand {
-            name,
-            args,
-            text_arg,
+            name: name.clone(),
+            args: *args,
+            text_arg: *text_arg,
         })
         .collect()
 }
@@ -158,15 +161,10 @@ pub fn preamble_extension(options: &Options) -> String {
 pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
     let old_nodes = parse::parse(old);
     let new_nodes = parse::parse(new);
-    let mut differ = diff::Differ::new(old, new);
-    differ.citation_markup = options.citation_markup != CitationMarkup::Off;
-    differ.citation_keys = options.citation_markup == CitationMarkup::Keys;
-    differ.underline_style = options.style == Style::Underline;
-    differ.fine_math = options.math_markup == MathMarkup::Fine;
-    differ.add_text_commands(&options.text_commands);
+    let mut differ = diff::Differ::new(old, new, options);
     let cx = Context::default();
 
-    let Some((_, new_doc, new_env)) = parse::find_document(&new_nodes) else {
+    let Some((new_doc_index, new_doc, new_env)) = parse::find_document(&new_nodes) else {
         differ.diff_blocks(&old_nodes, &new_nodes, cx);
         let (text, anchors) = differ.out.finish();
         return Diff {
@@ -175,15 +173,23 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
             anchors,
         };
     };
-    let new_start = new_doc.span.start;
+    let new_preamble = &new[..new_doc.span.start];
+    let new_preamble_nodes = &new_nodes[..new_doc_index];
     // If the old version is a fragment, compare its whole text with the new
     // document body.
-    let (old_preamble, old_body) = match parse::find_document(&old_nodes) {
-        Some((_, old_doc, old_env)) => (&old[..old_doc.span.start], old_env.body.as_slice()),
-        None => ("", old_nodes.as_slice()),
+    let (old_preamble, old_preamble_nodes, old_body) = match parse::find_document(&old_nodes) {
+        Some((old_doc_index, old_doc, old_env)) => (
+            &old[..old_doc.span.start],
+            &old_nodes[..old_doc_index],
+            old_env.body.as_slice(),
+        ),
+        None => ("", &[][..], old_nodes.as_slice()),
     };
 
-    markup::mark_preamble(old_preamble, &new[..new_start], &mut differ.out);
+    let old_info = commands::PreambleInfo::new(old_preamble, old_preamble_nodes);
+    let new_info = commands::PreambleInfo::new(new_preamble, new_preamble_nodes);
+
+    markup::mark_preamble(old_preamble, new_preamble, &mut differ.out);
     differ.out.raw(&preamble_extension(options));
     differ
         .out
@@ -192,26 +198,13 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
     // removes together with the line break after them. That gives back the
     // original only if the body starts with a line break.
     if new[new_env.begin.end..].starts_with('\n') {
-        for line in front_matter_repeats(old_preamble, &new[..new_start], options) {
+        for line in front_matter_repeats(&old_info, &new_info, options) {
             differ.out.raw("\n");
             differ.out.raw(&line);
             differ.out.raw("%DIFAUXCMD");
         }
     }
-    differ.add_text_commands(&text_commands(&new[..new_start]));
-    let new_macros = commands::defined_commands(&new[..new_start]);
-    differ.set_defined_commands(new_macros.clone());
-    differ.removed_macros = commands::defined_commands(old_preamble)
-        .into_iter()
-        .filter(|name| !new_macros.contains(name))
-        .collect();
-    let old_packages = commands::loaded_packages(old_preamble);
-    let new_packages = commands::loaded_packages(&new[..new_start]);
-    differ.amsmath_removed =
-        commands::has_amsmath(&old_packages) && !commands::has_amsmath(&new_packages);
-    differ.removed_packages = old_packages.difference(&new_packages).cloned().collect();
-    differ.new_packages = new_packages;
-    differ.autocite_footnotes = commands::autocite_makes_footnotes(&new[..new_start]);
+    differ.set_preamble(&old_info, &new_info);
     differ.diff_blocks(old_body, &new_env.body, cx);
     // Copy `\end{document}` and anything after it, which TeX ignores.
     let body_end = new_env.end.as_ref().map_or(new.len(), |end| end.start);
@@ -239,53 +232,49 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
 ///   is the one that counts,
 /// - the marked-up command needs no comment, so it fits on one line, which
 ///   `latexrevise` removes as a whole.
-fn front_matter_repeats(old: &str, new: &str, options: &Options) -> Vec<String> {
-    let new_packages = commands::loaded_packages(new);
-    let class_of = |packages: &std::collections::HashSet<String>| {
-        packages
-            .iter()
-            .find_map(|p| p.strip_prefix("class:"))
-            .map(str::to_owned)
-    };
-    let Some(class) = class_of(&new_packages) else {
+fn front_matter_repeats(
+    old: &commands::PreambleInfo,
+    new: &commands::PreambleInfo,
+    options: &Options,
+) -> Vec<String> {
+    let Some(class) = new.class_name() else {
         return Vec::new();
     };
-    if class_of(&commands::loaded_packages(old)).as_deref() != Some(class.as_str())
+    if old.class_name() != Some(class)
         || commands::FRONT_MATTER_PACKAGES
             .iter()
-            .any(|p| new_packages.contains(*p))
+            .any(|p| new.packages.contains(*p))
     {
         return Vec::new();
     }
-    let old_nodes = parse::parse(old);
-    let new_nodes = parse::parse(new);
     // The name must appear once in the whole preamble, not only at the top
     // level: `{\title{..}}` or `\AtBeginDocument{\title{..}}` may set the
     // value that counts.
-    let only = |src: &str, nodes: &[Node], name: &str| -> Option<std::ops::Range<usize>> {
-        let uses = lex::tokenize(src)
+    let only = |info: &commands::PreambleInfo, name: &str| -> Option<std::ops::Range<usize>> {
+        let uses = info
+            .tokens
             .iter()
-            .filter(|t| src[t.span.clone()].strip_prefix('\\') == Some(name))
+            .filter(|t| info.src[t.span.clone()].strip_prefix('\\') == Some(name))
             .count();
-        let node = nodes.iter().find(|n| n.is_command(name))?;
+        let node = info.nodes.iter().find(|n| n.is_command(name))?;
         (uses == 1).then(|| node.span.clone())
     };
     let options = Options {
-        text_commands: text_commands(new),
+        text_commands: to_text_commands(&new.text_macros),
         ..options.clone()
     };
     let mut repeats = Vec::new();
     for name in ["title", "subtitle", "author", "date"] {
-        if !commands::overwrites(&class, name) {
+        if !commands::overwrites(class, name) {
             continue;
         }
-        let (Some(o), Some(n)) = (only(old, &old_nodes, name), only(new, &new_nodes, name)) else {
+        let (Some(o), Some(n)) = (only(old, name), only(new, name)) else {
             continue;
         };
-        if old[o.clone()] == new[n.clone()] {
+        if old.src[o.clone()] == new.src[n.clone()] {
             continue;
         }
-        let marked = diff(&old[o], &new[n], &options).text;
+        let marked = diff(&old.src[o], &new.src[n], &options).text;
         if marked.contains('%') || marked.contains("\n\n") {
             continue;
         }

@@ -32,41 +32,57 @@ use crate::parse::{ArgKind, Command, Env, Node, NodeKind, text_of};
 /// correct result, so the output is still valid but coarser.
 const DOCUMENT_TIME_LIMIT: Duration = Duration::from_secs(10);
 
+/// Differences between the old and new preambles that decide which deleted
+/// commands and environments may still be typeset in the output.
+#[derive(Debug, Default)]
+struct PreambleDiff {
+    /// Commands that the old preamble defines and the new one does not.
+    /// Deleted text that uses them is commented out instead of shown,
+    /// because the output has the new preamble.
+    removed_macros: HashSet<String>,
+    /// The old preamble loads amsmath and the new one does not. Deleted
+    /// equations that need amsmath are then commented out.
+    amsmath_removed: bool,
+    /// Packages that the new preamble loads.
+    new_packages: HashSet<String>,
+    /// Packages that the old preamble loads and the new one does not.
+    /// Deleted commands from those packages are commented out.
+    removed_packages: HashSet<String>,
+    /// In the new version, `\autocite` puts citations in footnotes, so a
+    /// deleted one is commented out.
+    autocite_footnotes: bool,
+}
+
+impl PreambleDiff {
+    fn new(old: &commands::PreambleInfo, new: &commands::PreambleInfo) -> Self {
+        let removed_macros = old
+            .defined_commands
+            .difference(&new.defined_commands)
+            .cloned()
+            .collect();
+        let amsmath_removed =
+            commands::has_amsmath(&old.packages) && !commands::has_amsmath(&new.packages);
+        let removed_packages = old.packages.difference(&new.packages).cloned().collect();
+        Self {
+            removed_macros,
+            amsmath_removed,
+            new_packages: new.packages.clone(),
+            removed_packages,
+            autocite_footnotes: new.autocite_footnotes,
+        }
+    }
+}
+
 /// Compares old and new documents and writes the result.
 pub struct Differ<'a> {
     old: &'a str,
     new: &'a str,
+    options: &'a crate::Options,
     pub out: Writer,
     /// When the whole comparison should be finished (see
     /// [`DOCUMENT_TIME_LIMIT`]).
     deadline: Instant,
-    /// Commands that the old preamble defines and the new one does not.
-    /// Deleted text that uses them is commented out instead of shown,
-    /// because the output has the new preamble.
-    pub removed_macros: HashSet<String>,
-    /// Commands such as citations may go inside markup
-    /// (see [`Safety::ColourOnly`]).
-    pub citation_markup: bool,
-    /// The markup style underlines with `ulem`, so colour-only commands need
-    /// their own markup.
-    pub underline_style: bool,
-    /// The old preamble loads amsmath and the new one does not. Deleted
-    /// equations that need amsmath are then commented out.
-    pub amsmath_removed: bool,
-    /// Packages that the new preamble loads.
-    pub new_packages: HashSet<String>,
-    /// Packages that the old preamble loads and the new one does not.
-    /// Deleted commands from those packages are commented out.
-    pub removed_packages: HashSet<String>,
-    /// In the new version, `\autocite` puts citations in footnotes, so a
-    /// deleted one is commented out.
-    pub autocite_footnotes: bool,
-    /// Changed citations are marked key by key
-    /// (see [`crate::CitationMarkup::Keys`]).
-    pub citation_keys: bool,
-    /// Changes inside equations are marked term by term
-    /// (see [`crate::MathMarkup::Fine`]).
-    pub fine_math: bool,
+    preamble: PreambleDiff,
     /// The document's own macros with a text argument
     /// (see [`crate::TextCommand`]).
     text_macros: TextMacros,
@@ -484,39 +500,48 @@ fn push_leaves<'s>(src: &'s str, nodes: &[Node], fine_math: bool, leaves: &mut V
 // --- The differ ----------------------------------------------------------------
 
 impl<'a> Differ<'a> {
-    pub fn new(old: &'a str, new: &'a str) -> Self {
-        Self {
+    pub fn new(old: &'a str, new: &'a str, options: &'a crate::Options) -> Self {
+        let mut differ = Self {
             old,
             new,
+            options,
             out: Writer::default(),
             deadline: Instant::now() + DOCUMENT_TIME_LIMIT,
-            removed_macros: HashSet::new(),
-            citation_markup: true,
-            underline_style: true,
-            amsmath_removed: false,
-            new_packages: HashSet::new(),
-            removed_packages: HashSet::new(),
-            autocite_footnotes: false,
-            fine_math: false,
-            citation_keys: false,
+            preamble: PreambleDiff::default(),
             text_macros: TextMacros::default(),
+        };
+        for m in &options.text_commands {
+            differ.insert_text_macro(&m.name, m.args, m.text_arg);
+        }
+        differ
+    }
+
+    pub fn set_preamble(&mut self, old: &commands::PreambleInfo, new: &commands::PreambleInfo) {
+        for (name, count, text_arg) in &new.text_macros {
+            self.insert_text_macro(name, *count, *text_arg);
+        }
+        self.text_macros.defined = new.defined_commands.clone();
+        self.preamble = PreambleDiff::new(old, new);
+    }
+
+    /// Treats the argument of a macro as text. A macro that difftexr knows
+    /// already, or one with more than nine arguments, is left alone.
+    fn insert_text_macro(&mut self, name: &str, args: usize, text_arg: usize) {
+        if let Some(spec) = commands::text_macro(args, text_arg) {
+            self.text_macros.text.entry(name.to_owned()).or_insert(spec);
         }
     }
 
-    /// Treats the arguments of these macros as text. A macro that difftexr
-    /// knows already, or with more than nine arguments, is left alone.
-    /// Records the commands that the new preamble defines. Those are not
-    /// taken for front matter commands of the same name.
-    pub fn set_defined_commands(&mut self, names: HashSet<String>) {
-        self.text_macros.defined = names;
+    fn fine_math(&self) -> bool {
+        self.options.math_markup == crate::MathMarkup::Fine
     }
 
-    pub fn add_text_commands(&mut self, macros: &[crate::TextCommand]) {
-        for m in macros {
-            if let Some(spec) = commands::text_macro(m.args, m.text_arg) {
-                self.text_macros.text.entry(m.name.clone()).or_insert(spec);
-            }
-        }
+    fn citation_keys(&self) -> bool {
+        self.options.citation_markup == crate::CitationMarkup::Keys
+    }
+
+    fn underline_style(&self) -> bool {
+        self.options.style == crate::Style::Underline
     }
 
     /// Writes source of the new version.
@@ -605,7 +630,9 @@ impl<'a> Differ<'a> {
                     // The arguments of a citation or a quantity are keys,
                     // numbers or units, which go to the package as they are.
                     Safety::ColourOnly => {
-                        closed && self.citation_markup && (top || !self.underline_style)
+                        closed
+                            && self.options.citation_markup != crate::CitationMarkup::Off
+                            && (top || !self.underline_style())
                     }
                     Safety::Unsafe | Safety::FrontMatter => false,
                 }
@@ -638,7 +665,7 @@ impl<'a> Differ<'a> {
             }
             return;
         }
-        let underline = self.underline_style;
+        let underline = self.underline_style();
         let colour_only = move |atom: &Atom| underline && !cx.float && is_colour_only(atom.node);
         let mut i = 0;
         while i < atoms.len() {
@@ -678,12 +705,16 @@ impl<'a> Differ<'a> {
             }
             let name = &text[token.span.start + 1..token.span.end];
             let packages = commands::defining_packages(name);
-            let package_removed = packages.iter().any(|p| self.removed_packages.contains(*p))
-                && !packages.iter().any(|p| self.new_packages.contains(*p));
-            let makes_footnote = self.autocite_footnotes
+            let package_removed = packages
+                .iter()
+                .any(|p| self.preamble.removed_packages.contains(*p))
+                && !packages
+                    .iter()
+                    .any(|p| self.preamble.new_packages.contains(*p));
+            let makes_footnote = self.preamble.autocite_footnotes
                 && matches!(name, "autocite" | "Autocite" | "smartcite" | "Smartcite");
             !commands::has_side_effects(name)
-                && !self.removed_macros.contains(name)
+                && !self.preamble.removed_macros.contains(name)
                 && !package_removed
                 && !makes_footnote
         })
@@ -765,13 +796,14 @@ impl<'a> Differ<'a> {
                     let all_new_blocks = &new_blocks;
                     let old_blocks = &old_blocks[old];
                     let new_blocks = &new_blocks[new.clone()];
+                    let fine_math = self.fine_math();
                     let old_leaves: Vec<Vec<&str>> = old_blocks
                         .iter()
-                        .map(|b| leaves(self.old, b.nodes, self.fine_math))
+                        .map(|b| leaves(self.old, b.nodes, fine_math))
                         .collect();
                     let new_leaves: Vec<Vec<&str>> = new_blocks
                         .iter()
-                        .map(|b| leaves(self.new, b.nodes, self.fine_math))
+                        .map(|b| leaves(self.new, b.nodes, fine_math))
                         .collect();
                     let deadline = self.deadline;
                     let pairs = align(old_blocks.len(), new_blocks.len(), |i, j| {
@@ -983,8 +1015,8 @@ impl<'a> Differ<'a> {
     /// Atoms with the same shape are compared from the inside, and the rest
     /// are shown as deleted and added.
     fn changed_atoms(&mut self, old: &[Atom], new: &[Atom], cx: Context) {
-        let fine = self.fine_math;
-        let keys = self.citation_keys;
+        let fine = self.fine_math();
+        let keys = self.citation_keys();
         let macros = &self.text_macros;
         let old_shapes: Vec<Keyed<Shape>> = old
             .iter()
@@ -1016,7 +1048,7 @@ impl<'a> Differ<'a> {
         // A space that only one version has is shown as deleted or added,
         // which needs the atoms to be shown that way too.
         let has_lead = old.lead.is_some() || new.lead.is_some();
-        if self.citation_keys && !has_lead && self.modified_citation(old, new, cx) {
+        if self.citation_keys() && !has_lead && self.modified_citation(old, new, cx) {
             return;
         }
         let done = !has_lead
@@ -1036,7 +1068,7 @@ impl<'a> Differ<'a> {
                 (NodeKind::Env(o), NodeKind::Env(n)) => self.modified_env(o, n, cx),
                 (NodeKind::DisplayMath(o), NodeKind::DisplayMath(n))
                 | (NodeKind::InlineMath(o), NodeKind::InlineMath(n))
-                    if self.fine_math =>
+                    if self.fine_math() =>
                 {
                     // A change from `$$` to `\[` could not be declined, so
                     // the equation is then shown whole.
@@ -1146,7 +1178,7 @@ impl<'a> Differ<'a> {
                 self.raw_new(end.clone());
                 true
             }
-            EnvClass::Math if self.fine_math => {
+            EnvClass::Math if self.fine_math() => {
                 let old_end = old.end.as_ref().expect("checked above");
                 self.same_env_args(old, new)
                     && self.fine_math_body(
@@ -1362,7 +1394,11 @@ impl<'a> Differ<'a> {
     /// In fine mode it is [`Context::math`], so that deleted equations are
     /// crossed out like deleted terms.
     fn whole_math_context(&self, cx: Context) -> Context {
-        if self.fine_math { Context::math() } else { cx }
+        if self.fine_math() {
+            Context::math()
+        } else {
+            cx
+        }
     }
 
     // --- Lists -----------------------------------------------------------------
@@ -1392,13 +1428,14 @@ impl<'a> Differ<'a> {
                     let all_new_items = &new_items;
                     let old_items = &old_items[old];
                     let new_items = &new_items[new.clone()];
+                    let fine_math = self.fine_math();
                     let old_leaves: Vec<Vec<&str>> = old_items
                         .iter()
-                        .map(|i| leaves(self.old, i, self.fine_math))
+                        .map(|i| leaves(self.old, i, fine_math))
                         .collect();
                     let new_leaves: Vec<Vec<&str>> = new_items
                         .iter()
-                        .map(|i| leaves(self.new, i, self.fine_math))
+                        .map(|i| leaves(self.new, i, fine_math))
                         .collect();
                     let deadline = self.deadline;
                     let pairs = align(old_items.len(), new_items.len(), |i, j| {
@@ -1470,13 +1507,14 @@ impl<'a> Differ<'a> {
                     let all_new_rows = &new_rows;
                     let old_rows = &old_rows[old];
                     let new_rows = &new_rows[new.clone()];
+                    let fine_math = self.fine_math();
                     let old_leaves: Vec<Vec<&str>> = old_rows
                         .iter()
-                        .map(|r| leaves(self.old, r, self.fine_math))
+                        .map(|r| leaves(self.old, r, fine_math))
                         .collect();
                     let new_leaves: Vec<Vec<&str>> = new_rows
                         .iter()
-                        .map(|r| leaves(self.new, r, self.fine_math))
+                        .map(|r| leaves(self.new, r, fine_math))
                         .collect();
                     let deadline = self.deadline;
                     let pairs = align(old_rows.len(), new_rows.len(), |i, j| {
@@ -1832,7 +1870,7 @@ impl<'a> Differ<'a> {
             NodeKind::Env(env)
                 if env.end.is_some()
                     && commands::environment(&env.name) == EnvClass::Math
-                    && !(self.amsmath_removed && needs_amsmath(&env.name)) =>
+                    && !(self.preamble.amsmath_removed && needs_amsmath(&env.name)) =>
             {
                 let math = DeletedMath {
                     open: env.begin.clone(),

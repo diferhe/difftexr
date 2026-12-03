@@ -233,6 +233,44 @@ pub fn text_macro(count: usize, text: usize) -> Option<Spec> {
     (count <= 9 && text < count).then(|| spec(&ARGS[..count], SLOTS[text], Safety::Unsafe))
 }
 
+/// A preamble together with its tokens, packages, and command definitions,
+/// collected from one tokenization and the parsed document tree.
+#[derive(Debug)]
+pub struct PreambleInfo<'a> {
+    pub src: &'a str,
+    pub nodes: &'a [Node],
+    pub tokens: Vec<lex::Token>,
+    pub packages: HashSet<String>,
+    pub defined_commands: HashSet<String>,
+    pub text_macros: Vec<(String, usize, usize)>,
+    pub autocite_footnotes: bool,
+}
+
+impl<'a> PreambleInfo<'a> {
+    pub fn new(src: &'a str, nodes: &'a [Node]) -> Self {
+        let tokens = lex::tokenize(src);
+        let packages = loaded_packages(src, &tokens);
+        let defined_commands = defined_commands(src, &tokens);
+        let mut text_macros = Vec::new();
+        collect_text_macros(src, nodes, &mut text_macros);
+        let autocite_footnotes = autocite_makes_footnotes(src);
+        Self {
+            src,
+            nodes,
+            tokens,
+            packages,
+            defined_commands,
+            text_macros,
+            autocite_footnotes,
+        }
+    }
+
+    /// Returns the document class name from `\documentclass`, if present.
+    pub fn class_name(&self) -> Option<&str> {
+        self.packages.iter().find_map(|p| p.strip_prefix("class:"))
+    }
+}
+
 /// Finds the macros that `preamble` defines with `\newcommand`,
 /// `\renewcommand`, `\providecommand` or `\DeclareRobustCommand`, and whose
 /// definition passes one argument directly to a command with a text argument,
@@ -356,8 +394,7 @@ fn text_parameter(src: &str, body: &[Node], count: usize) -> Option<usize> {
 
 /// Returns the names of the commands that `preamble` defines with
 /// `\newcommand`, `\def` and similar commands.
-pub fn defined_commands(preamble: &str) -> HashSet<String> {
-    let tokens = lex::tokenize(preamble);
+fn defined_commands(preamble: &str, tokens: &[lex::Token]) -> HashSet<String> {
     let mut names = HashSet::new();
     for (i, token) in tokens.iter().enumerate() {
         let text = &preamble[token.span.clone()];
@@ -407,10 +444,9 @@ pub fn defined_commands(preamble: &str) -> HashSet<String> {
 
 /// The packages that `preamble` loads with `\usepackage` or
 /// `\RequirePackage`, plus `class:<name>` for the document class.
-pub fn loaded_packages(preamble: &str) -> HashSet<String> {
-    let tokens = lex::tokenize(preamble);
+fn loaded_packages(preamble: &str, tokens: &[lex::Token]) -> HashSet<String> {
     let mut packages = HashSet::new();
-    for token in &tokens {
+    for token in tokens {
         if token.kind != TokenKind::ControlWord {
             continue;
         }
@@ -466,7 +502,7 @@ pub fn defining_packages(name: &str) -> &'static [&'static str] {
 
 /// Returns true if biblatex is set up so that `\autocite` puts citations in
 /// footnotes, either with `autocite=footnote` or with a footnote style.
-pub fn autocite_makes_footnotes(preamble: &str) -> bool {
+fn autocite_makes_footnotes(preamble: &str) -> bool {
     let compact: String = preamble.chars().filter(|c| !c.is_whitespace()).collect();
     compact.contains("autocite=footnote")
         || [
@@ -635,9 +671,9 @@ mod tests {
 
     #[test]
     fn finds_loaded_packages() {
-        let packages = loaded_packages(
-            "\\documentclass[a4paper]{amsart}\n\\usepackage[numbers]{natbib}\n\\usepackage{a, b}",
-        );
+        let preamble =
+            "\\documentclass[a4paper]{amsart}\n\\usepackage[numbers]{natbib}\n\\usepackage{a, b}";
+        let packages = loaded_packages(preamble, &lex::tokenize(preamble));
         for name in ["class:amsart", "natbib", "a", "b"] {
             assert!(packages.contains(name), "{name} missing from {packages:?}");
         }
@@ -648,7 +684,7 @@ mod tests {
     fn finds_defined_commands() {
         let preamble =
             "\\newcommand*{\\a}{x}\n\\def\\b#1{#1}\n\\DeclareMathOperator{\\c}{c}\n\\usepackage{d}";
-        let names = defined_commands(preamble);
+        let names = defined_commands(preamble, &lex::tokenize(preamble));
         let mut names: Vec<&str> = names.iter().map(String::as_str).collect();
         names.sort_unstable();
         assert_eq!(names, ["a", "b", "c"]);
