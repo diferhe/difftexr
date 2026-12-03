@@ -172,7 +172,7 @@ fn print_json(value: &Value, out: &mut String) {
                 if i > 0 {
                     out.push(',');
                 }
-                print_json(&Value::Str(key.clone()), out);
+                write_json_str(key, out);
                 out.push(':');
                 print_json(member, out);
             }
@@ -188,23 +188,7 @@ fn print_json(value: &Value, out: &mut String) {
             }
             out.push(']');
         }
-        Value::Str(text) => {
-            out.push('"');
-            for c in text.chars() {
-                match c {
-                    '"' => out.push_str("\\\""),
-                    '\\' => out.push_str("\\\\"),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    c if (c as u32) < 0x20 => {
-                        let _ = write!(out, "\\u{:04x}", c as u32);
-                    }
-                    _ => out.push(c),
-                }
-            }
-            out.push('"');
-        }
+        Value::Str(text) => write_json_str(text, out),
         Value::Int(n) => {
             let _ = write!(out, "{n}");
         }
@@ -215,9 +199,27 @@ fn print_json(value: &Value, out: &mut String) {
             "t" | "true" => out.push_str("true"),
             "nil" | "false" => out.push_str("false"),
             "null" => out.push_str("null"),
-            _ => print_json(&Value::Str(name.clone()), out),
+            _ => write_json_str(name, out),
         },
     }
+}
+
+fn write_json_str(text: &str, out: &mut String) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 struct Parser<'a> {
@@ -372,61 +374,8 @@ impl Parser<'_> {
         self.skip_space();
         let &(start, c) = self.chars.peek().ok_or_else(ended)?;
         match c {
-            '[' => {
-                self.chars.next();
-                let mut items = Vec::new();
-                self.skip_space();
-                if let Some(&(_, ']')) = self.chars.peek() {
-                    self.chars.next();
-                    return Ok(Value::List(items));
-                }
-                // Values separated by commas, then the closing bracket.
-                loop {
-                    items.push(self.json()?);
-                    self.skip_space();
-                    match self.chars.next() {
-                        Some((_, ',')) => {}
-                        Some((_, ']')) => return Ok(Value::List(items)),
-                        Some((i, _)) => return Err(format!("expected , or ] at byte {i}")),
-                        None => return Err(ended()),
-                    }
-                }
-            }
-            '{' => {
-                self.chars.next();
-                let mut members = Vec::new();
-                self.skip_space();
-                if let Some(&(_, '}')) = self.chars.peek() {
-                    self.chars.next();
-                    return Ok(Value::Object(members));
-                }
-                // Members separated by commas, then the closing brace.
-                loop {
-                    self.skip_space();
-                    let key = match self.chars.peek() {
-                        Some(&(_, '"')) => match self.string()? {
-                            Value::Str(key) => key,
-                            _ => unreachable!("string() returns strings"),
-                        },
-                        Some(&(i, _)) => return Err(format!("expected a key at byte {i}")),
-                        None => return Err(ended()),
-                    };
-                    self.skip_space();
-                    match self.chars.next() {
-                        Some((_, ':')) => {}
-                        Some((i, _)) => return Err(format!("expected : at byte {i}")),
-                        None => return Err(ended()),
-                    }
-                    members.push((key, self.json()?));
-                    self.skip_space();
-                    match self.chars.next() {
-                        Some((_, ',')) => {}
-                        Some((_, '}')) => return Ok(Value::Object(members)),
-                        Some((i, _)) => return Err(format!("expected , or }} at byte {i}")),
-                        None => return Err(ended()),
-                    }
-                }
-            }
+            '[' => self.json_array(),
+            '{' => self.json_object(),
             '"' => self.string(),
             _ => {
                 let mut end = start;
@@ -443,6 +392,63 @@ impl Parser<'_> {
                     "false" => Value::Symbol("nil".to_owned()),
                     word => atom(word),
                 })
+            }
+        }
+    }
+
+    /// Reads a JSON array starting at `[`.
+    fn json_array(&mut self) -> Result<Value, String> {
+        self.chars.next();
+        let mut items = Vec::new();
+        self.skip_space();
+        if let Some(&(_, ']')) = self.chars.peek() {
+            self.chars.next();
+            return Ok(Value::List(items));
+        }
+        loop {
+            items.push(self.json()?);
+            self.skip_space();
+            match self.chars.next() {
+                Some((_, ',')) => {}
+                Some((_, ']')) => return Ok(Value::List(items)),
+                Some((i, _)) => return Err(format!("expected , or ] at byte {i}")),
+                None => return Err(ended()),
+            }
+        }
+    }
+
+    /// Reads a JSON object starting at `{`.
+    fn json_object(&mut self) -> Result<Value, String> {
+        self.chars.next();
+        let mut members = Vec::new();
+        self.skip_space();
+        if let Some(&(_, '}')) = self.chars.peek() {
+            self.chars.next();
+            return Ok(Value::Object(members));
+        }
+        loop {
+            self.skip_space();
+            let key = match self.chars.peek() {
+                Some(&(_, '"')) => match self.string()? {
+                    Value::Str(key) => key,
+                    _ => unreachable!("string() returns strings"),
+                },
+                Some(&(i, _)) => return Err(format!("expected a key at byte {i}")),
+                None => return Err(ended()),
+            };
+            self.skip_space();
+            match self.chars.next() {
+                Some((_, ':')) => {}
+                Some((i, _)) => return Err(format!("expected : at byte {i}")),
+                None => return Err(ended()),
+            }
+            members.push((key, self.json()?));
+            self.skip_space();
+            match self.chars.next() {
+                Some((_, ',')) => {}
+                Some((_, '}')) => return Ok(Value::Object(members)),
+                Some((i, _)) => return Err(format!("expected , or }} at byte {i}")),
+                None => return Err(ended()),
             }
         }
     }
