@@ -253,7 +253,7 @@ impl<'a> PreambleInfo<'a> {
         let defined_commands = defined_commands(src, &tokens);
         let mut text_macros = Vec::new();
         collect_text_macros(src, nodes, &mut text_macros);
-        let autocite_footnotes = autocite_makes_footnotes(src);
+        let autocite_footnotes = autocite_makes_footnotes(src, &tokens);
         Self {
             src,
             nodes,
@@ -446,19 +446,35 @@ fn defined_commands(preamble: &str, tokens: &[lex::Token]) -> HashSet<String> {
 /// `\RequirePackage`, plus `class:<name>` for the document class.
 fn loaded_packages(preamble: &str, tokens: &[lex::Token]) -> HashSet<String> {
     let mut packages = HashSet::new();
-    for token in tokens {
+    for (i, token) in tokens.iter().enumerate() {
         if token.kind != TokenKind::ControlWord {
             continue;
         }
-        let Some(argument) = first_braced_argument(&preamble[token.span.end..]) else {
+        let command = &preamble[token.span.clone()];
+        if !matches!(
+            command,
+            "\\usepackage" | "\\RequirePackage" | "\\documentclass"
+        ) {
+            continue;
+        }
+        let Some(argument) = first_braced_argument(preamble, tokens, i + 1) else {
             continue;
         };
-        match &preamble[token.span.clone()] {
+        match command {
             "\\usepackage" | "\\RequirePackage" => {
-                packages.extend(argument.split(',').map(|name| name.trim().to_owned()));
+                packages.extend(
+                    argument
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned),
+                );
             }
             "\\documentclass" => {
-                packages.insert(format!("class:{}", argument.trim()));
+                let class = argument.trim();
+                if !class.is_empty() {
+                    packages.insert(format!("class:{class}"));
+                }
             }
             _ => {}
         }
@@ -502,8 +518,16 @@ pub fn defining_packages(name: &str) -> &'static [&'static str] {
 
 /// Returns true if biblatex is set up so that `\autocite` puts citations in
 /// footnotes, either with `autocite=footnote` or with a footnote style.
-fn autocite_makes_footnotes(preamble: &str) -> bool {
-    let compact: String = preamble.chars().filter(|c| !c.is_whitespace()).collect();
+fn autocite_makes_footnotes(preamble: &str, tokens: &[lex::Token]) -> bool {
+    let mut compact = String::new();
+    for token in tokens {
+        if !matches!(
+            token.kind,
+            TokenKind::Comment | TokenKind::Space | TokenKind::ParBreak
+        ) {
+            compact.push_str(&preamble[token.span.clone()]);
+        }
+    }
     compact.contains("autocite=footnote")
         || [
             "style=verbose",
@@ -514,15 +538,63 @@ fn autocite_makes_footnotes(preamble: &str) -> bool {
         .any(|option| compact.contains(option))
 }
 
-/// Returns the text inside the first `{...}` of `text`, skipping
-/// whitespace and one optional `[...]` argument before it.
-fn first_braced_argument(text: &str) -> Option<&str> {
-    let mut rest = text.trim_start();
-    if rest.starts_with('[') {
-        rest = rest[rest.find(']')? + 1..].trim_start();
+fn skip_ignorable(tokens: &[lex::Token], mut pos: usize) -> usize {
+    while tokens
+        .get(pos)
+        .is_some_and(|t| matches!(t.kind, TokenKind::Space | TokenKind::Comment))
+    {
+        pos += 1;
     }
-    let rest = rest.strip_prefix('{')?;
-    Some(&rest[..rest.find('}')?])
+    pos
+}
+
+/// Reads the text inside the first `{...}` starting at token `pos`, skipping
+/// spaces, comments, and one optional `[...]` argument before it.
+fn first_braced_argument(preamble: &str, tokens: &[lex::Token], mut pos: usize) -> Option<String> {
+    pos = skip_ignorable(tokens, pos);
+    if tokens
+        .get(pos)
+        .is_some_and(|t| t.kind == TokenKind::Other && &preamble[t.span.clone()] == "[")
+    {
+        pos += 1;
+        let mut groups = 0usize;
+        loop {
+            let token = tokens.get(pos)?;
+            pos += 1;
+            match token.kind {
+                TokenKind::BeginGroup => groups += 1,
+                TokenKind::EndGroup => groups = groups.saturating_sub(1),
+                TokenKind::Other if groups == 0 && &preamble[token.span.clone()] == "]" => break,
+                _ => {}
+            }
+        }
+        pos = skip_ignorable(tokens, pos);
+    }
+    if tokens.get(pos)?.kind != TokenKind::BeginGroup {
+        return None;
+    }
+    pos += 1;
+    let mut depth = 1usize;
+    let mut argument = String::new();
+    while depth > 0 {
+        let token = tokens.get(pos)?;
+        pos += 1;
+        match token.kind {
+            TokenKind::BeginGroup => {
+                depth += 1;
+                argument.push_str(&preamble[token.span.clone()]);
+            }
+            TokenKind::EndGroup => {
+                depth -= 1;
+                if depth > 0 {
+                    argument.push_str(&preamble[token.span.clone()]);
+                }
+            }
+            TokenKind::Comment | TokenKind::Space | TokenKind::ParBreak => {}
+            _ => argument.push_str(&preamble[token.span.clone()]),
+        }
+    }
+    Some(argument)
 }
 
 /// Returns true for commands whose braced argument TeX reads verbatim, so
@@ -688,5 +760,30 @@ mod tests {
         let mut names: Vec<&str> = names.iter().map(String::as_str).collect();
         names.sort_unstable();
         assert_eq!(names, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn ignores_comments_in_package_and_biblatex_options() {
+        let preamble = "\\documentclass[\n  11pt, % [draft]\n]{amsart}\n\
+                        \\usepackage[\n  numbers, % ] inside comment\n]{natbib}\n\
+                        \\usepackage{\n  bm, % inline note\n  siunitx\n}\n\
+                        % \\usepackage{cleveref}\n";
+        let tokens = lex::tokenize(preamble);
+        let packages = loaded_packages(preamble, &tokens);
+        for name in ["class:amsart", "natbib", "bm", "siunitx"] {
+            assert!(packages.contains(name), "{name} missing from {packages:?}");
+        }
+        assert!(!packages.contains("cleveref"));
+        assert!(has_amsmath(&packages));
+
+        let commented = "% \\usepackage[style=verbose]{biblatex}\n\
+                         \\usepackage[\n  % autocite=footnote,\n  style=numeric\n]{biblatex}\n";
+        assert!(!autocite_makes_footnotes(
+            commented,
+            &lex::tokenize(commented)
+        ));
+
+        let active = "\\usepackage[\n  % note\n  style = verbose\n]{biblatex}\n";
+        assert!(autocite_makes_footnotes(active, &lex::tokenize(active)));
     }
 }

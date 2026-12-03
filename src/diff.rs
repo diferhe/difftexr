@@ -2311,4 +2311,24 @@ mod tests {
             seq_key("Some text\nhere.", &b)
         );
     }
+
+    #[test]
+    fn preamble_comments_do_not_hide_deleted_citations() {
+        let preamble = "\\documentclass{article}\n\
+                        % \\usepackage[style=verbose]{biblatex}\n\
+                        \\usepackage[\n  % autocite=footnote,\n  style=numeric\n]{biblatex}\n\
+                        \\begin{document}\n";
+        let old = format!("{preamble}See \\autocite{{alpha}} here.\n\\end{{document}}\n");
+        let new = format!("{preamble}See here.\n\\end{{document}}\n");
+        let out = crate::diff(&old, &new, &crate::Options::default()).text;
+        assert!(out.contains("\\DIFdelFL{\\autocite{alpha}"), "{out}");
+
+        let old = "\\documentclass{article}\n\\usepackage{natbib}\n\
+                   \\begin{document}\nSee \\citep{alpha} here.\n\\end{document}\n";
+        let new = "\\documentclass{article}\n\
+                   \\usepackage[\n  numbers % ] in comment\n]{natbib}\n\
+                   \\begin{document}\nSee here.\n\\end{document}\n";
+        let out = crate::diff(old, new, &crate::Options::default()).text;
+        assert!(out.contains("\\DIFdelFL{\\citep{alpha}"), "{out}");
+    }
 }
