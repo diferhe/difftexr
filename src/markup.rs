@@ -318,7 +318,7 @@ pub fn preamble_extension(style: Style, math: MathMarkup, citation_keys: bool) -
     }
     text.push_str(match (style, math) {
         // In floats and around citations, changes are shown by colour only:
-        // `ulem` cannot process floats' contents or citation commands.
+        // `ulem` cannot process the contents of floats or citation commands.
         (Style::Underline, MathMarkup::Whole) => concat!(
             "\\ProvideDocumentCommand\\DIFaddFL{+m}{{\\color{blue}#1}}\n",
             "\\ProvideDocumentCommand\\DIFdelFL{+m}{{\\color{red}#1}}\n",

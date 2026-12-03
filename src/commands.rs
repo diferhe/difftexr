@@ -235,7 +235,7 @@ pub fn text_macro(count: usize, text: usize) -> Option<Spec> {
 
 /// Finds the macros that `preamble` defines with `\newcommand`,
 /// `\renewcommand`, `\providecommand` or `\DeclareRobustCommand`, and whose
-/// definition hands one argument straight to a command with a text argument,
+/// definition passes one argument directly to a command with a text argument,
 /// as in `\newcommand{\red}[1]{\textcolor{red}{#1}}`, or to a group of
 /// declarations, as in `\newcommand{\red}[1]{{\color{red}#1}}`. Returns each
 /// name with the number of arguments and the argument that holds text,
@@ -307,8 +307,8 @@ fn collect_text_macros(src: &str, nodes: &[Node], found: &mut Vec<(String, usize
     }
 }
 
-/// Returns which parameter, counted from 0, the body of a macro hands
-/// straight to a text argument, if the body is only that.
+/// Returns which parameter, counted from 0, the body of a macro passes
+/// directly to a text argument, if the body is only that.
 fn text_parameter(src: &str, body: &[Node], count: usize) -> Option<usize> {
     let solid: Vec<&Node> = body
         .iter()

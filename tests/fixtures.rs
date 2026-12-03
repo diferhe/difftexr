@@ -25,8 +25,9 @@ fn options(math_markup: MathMarkup) -> Options {
     }
 }
 
-/// The options for a fixture: `math_markup`, plus what its `options` file
-/// asks for, in the form the check script passes to difftexr.
+/// Returns the options for a fixture: `math_markup`, plus any flags in its
+/// `options` file, written in the format that the check script passes to
+/// difftexr.
 fn fixture_options(new_path: &Path, math_markup: MathMarkup) -> Options {
     let mut options = options(math_markup);
     let file = new_path.with_file_name("options");

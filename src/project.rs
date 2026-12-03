@@ -638,8 +638,8 @@ fn walk(text: &str, nodes: &[Node], found: &mut Vec<(Range<usize>, Found)>) {
     }
 }
 
-/// Returns the inclusion, `\includeonly` or `\endinput` that `node` is, if
-/// any, with the source range that it covers.
+/// If `node` is an inclusion, `\includeonly`, or `\endinput`, returns it
+/// together with the source range that it covers.
 fn special_command(text: &str, node: &Node) -> Option<(Range<usize>, Found)> {
     let command = node.as_command()?;
     let kind = match command.name.as_str() {

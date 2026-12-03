@@ -1632,7 +1632,7 @@ mod tests {
             "[-\\foo {a}-]{+\\baz {a}+}+b"
         );
         assert!(fine("x^\\foo {a}+b", "x^\\baz {a}+b", None).is_none());
-        // A comment swallows the line break after it, so `a%` and `b` on
+        // A comment removes the line break after it, so `a%` and `b` on
         // the next line are `ab`, not `a b`.
         assert_eq!(key("\\text{a% c\n  b}"), "\\text{ab}");
         assert!(

@@ -123,8 +123,6 @@ marked-up text, not to the file you edit.
 
 ## Live preview with other viewers
 
-
-
 `--watch` keeps difftexr running. Each time one of the files it read changes
 on the disk, it compares again and replaces the output file, but only if the
 result changed. The output is written to a temporary file first and then
@@ -141,28 +139,20 @@ for example [watchexec](https://github.com/watchexec/watchexec):
 watchexec --watch diff.tex -- sh -c 'tectonic --synctex diff.tex && difftexr synctex diff.synctex.gz'
 ```
 
-For [texpresso](https://github.com/let-def/texpresso), whose documentation
-does not say that it notices changes on the disk by itself, its editor
-protocol has a `(rescan)` command that reloads changed files. Sending it on
-each change should work, though this has not been tested yet:
-
-```sh
-watchexec --postpone --watch diff.tex -- echo '(rescan)' | texpresso diff.tex
-```
-
-A proxy that updates the diff while you type in an editor with texpresso is
-planned.
+For live preview in [texpresso](https://github.com/let-def/texpresso), use
+`difftexr texpresso` instead (see
+[Live preview with texpresso](#live-preview-with-texpresso)).
 
 ## Fine markup in equations
 
-With `--math-markup fine`, an equation that both versions have is compared
-term by term. A term is a symbol together with its scripts and primes, such
-as `c^2`, or a construct such as `\frac{a}{b}` or `\left( ... \right)`, whose
-contents are compared in turn. For `E = mc^2` → `E = mc^3`, only `c^2` and
-`c^3` are marked. Rows of `align`, `gather`, `alignat`, `flalign` and
-`eqnarray`, and of `cases` and matrices inside an equation, can be added and
-deleted. A deleted row gets `\nonumber`, so that the numbers of the other
-equations do not change.
+With `--math-markup fine`, when an equation appears in both versions, difftexr
+compares it term by term. A term is a symbol together with its scripts and
+primes, such as `c^2`, or a construct such as `\frac{a}{b}` or
+`\left( ... \right)`, whose contents are compared in turn. For `E = mc^2` →
+`E = mc^3`, only `c^2` and `c^3` are marked. Rows of `align`, `gather`,
+`alignat`, `flalign` and `eqnarray`, and of `cases` and matrices inside an
+equation, can be added and deleted. A deleted row gets `\nonumber`, so that
+the numbers of the other equations do not change.
 
 Only what is known to be safe is marked term by term. An equation is shown
 whole, as without the option, if:
@@ -192,8 +182,8 @@ classes, KOMA-Script, memoir, amsart, REVTeX, elsarticle, IEEEtran, llncs,
 acmart, Springer Nature's sn-jnl and the authblk package.
 
 - A deleted author, affiliation or similar command is commented out and not
-  shown. Where a class would print it, or whether it would at all, differs
-  from class to class.
+  shown. Classes differ in where they print these commands, and some do not
+  print them at all.
 - `\email`, `\orcid` and similar links are not marked, and neither are
   key-value arguments such as elsarticle's `\affiliation{organization=...}`.
 - If `\title`, `\subtitle`, `\author` or `\date` is set in the preamble, the

@@ -26,7 +26,8 @@ use notify_debouncer_full::notify::RecursiveMode;
 /// The two versions are either two files (`difftexr old.tex new.tex`) or a
 /// file and a git revision (`difftexr --git HEAD~1 main.tex`). The output
 /// uses latexdiff's markup, so latexdiff's styles and latexrevise work with
-/// it. It is tested with pdflatex.
+/// it. Every fixture is tested with pdflatex, and fine math markup is also
+/// tested with xelatex where the fixture compiles with it.
 #[derive(Debug, Parser)]
 #[command(
     version,
@@ -102,9 +103,9 @@ enum Tool {
     /// while you edit.
     ///
     /// Use it in place of texpresso: the editor talks to difftexr, which
-    /// starts texpresso with the arguments after `--`. Started under the name
-    /// `difftexr-texpresso`, difftexr takes texpresso's arguments directly, so
-    /// that an editor can use it as its texpresso program.
+    /// starts texpresso with the arguments after `--`. When started under the
+    /// name `difftexr-texpresso`, difftexr takes texpresso's arguments
+    /// directly, so that an editor can use it as its texpresso program.
     Texpresso {
         /// The git revision to compare with.
         #[arg(
