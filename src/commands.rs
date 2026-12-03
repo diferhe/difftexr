@@ -35,127 +35,159 @@ pub enum Safety {
 /// The arguments of a command and how to treat them.
 #[derive(Debug, Clone, Copy)]
 pub struct Spec {
-    /// One character per argument: `o` for an optional `[...]` argument,
-    /// `m` for a required `{...}` argument, and `r` for a braced argument
-    /// that TeX reads verbatim (the lexer has already marked it).
+    /// One character per argument: `o` or `O` for an optional `[...]`
+    /// argument, `m` or `M` for a required `{...}` argument, and `r` for a
+    /// braced argument that TeX reads verbatim (the lexer has already marked
+    /// it). Uppercase `O` and `M` mark arguments that hold document text.
     pub args: &'static str,
-    /// Positions in `args` of the arguments that hold document text. Only
+    /// Bitmask of argument positions in `args` that hold document text. Only
     /// these get markup inside them, and the others are copied unchanged.
-    pub text_args: &'static [usize],
+    text_mask: u16,
     pub safety: Safety,
 }
 
-const fn spec(args: &'static str, text_args: &'static [usize], safety: Safety) -> Spec {
+impl Spec {
+    pub const fn has_text_args(&self) -> bool {
+        self.text_mask != 0
+    }
+
+    pub const fn is_text_arg(&self, slot: usize) -> bool {
+        slot < u16::BITS as usize && (self.text_mask & (1u16 << slot)) != 0
+    }
+}
+
+const fn spec(args: &'static str, safety: Safety) -> Spec {
+    let bytes = args.as_bytes();
+    assert!(
+        bytes.len() <= 16,
+        "command signature has too many arguments"
+    );
+    let mut text_mask = 0u16;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'M' | b'O' => text_mask |= 1u16 << i,
+            b'm' | b'o' | b'r' => {}
+            _ => panic!("invalid letter in command signature"),
+        }
+        i += 1;
+    }
     Spec {
         args,
-        text_args,
+        text_mask,
         safety,
     }
 }
 
-const SAFE_SYMBOL: Spec = spec("", &[], Safety::Safe);
-const SAFE_TEXT: Spec = spec("m", &[0], Safety::Safe);
-const SAFE_REF: Spec = spec("m", &[], Safety::Safe);
-const SECTION: Spec = spec("om", &[1], Safety::Unsafe);
-const FRONT_MATTER: Spec = spec("m", &[0], Safety::FrontMatter);
-const FRONT_MATTER_OPTIONAL: Spec = spec("om", &[1], Safety::FrontMatter);
-const UNSAFE_PLAIN: Spec = spec("", &[], Safety::Unsafe);
-const UNSAFE_ONE: Spec = spec("m", &[], Safety::Unsafe);
-const UNSAFE_OPTIONAL: Spec = spec("o", &[], Safety::Unsafe);
-const CITE: Spec = spec("oom", &[], Safety::ColourOnly);
-const COLOUR_ONLY_ONE: Spec = spec("m", &[], Safety::ColourOnly);
+macro_rules! command_specs {
+    (
+        $(
+            $safety:ident ($args:literal): $($name:literal)|+ ;
+        )+
+    ) => {
+        /// Looks up the specification of `\name`. Returns `None` for commands
+        /// that difftexr does not know.
+        pub fn command(name: &str) -> Option<Spec> {
+            Some(match name {
+                $(
+                    $($name)|+ => const { spec($args, Safety::$safety) },
+                )+
+                _ => return None,
+            })
+        }
+    };
+}
 
-/// Looks up the specification of `\name`. Returns `None` for commands that
-/// difftexr does not know.
-pub fn command(name: &str) -> Option<Spec> {
-    Some(match name {
-        // Symbols and logos that typeset a fixed piece of text.
+command_specs! {
+    // Symbols and logos that typeset a fixed piece of text.
+    Safe(""):
         "ldots" | "dots" | "textellipsis" | "LaTeX" | "TeX" | "LaTeXe" | "today" | "S" | "P"
         | "dag" | "ddag" | "copyright" | "textregistered" | "texttrademark" | "pounds"
         | "textendash" | "textemdash" | "textbullet" | "textquoteleft" | "textquoteright"
         | "textquotedblleft" | "textquotedblright" | "textbackslash" | "textasciitilde"
         | "textasciicircum" | "textbar" | "textless" | "textgreater" | "textdegree" | "ss"
         | "ae" | "AE" | "oe" | "OE" | "o" | "O" | "l" | "L" | "i" | "j" | "aa" | "AA"
-        | "xspace" | "slash" | "nobreakspace" | "quad" | "qquad" | "enspace" | "thinspace" => {
-            SAFE_SYMBOL
-        }
+        | "xspace" | "slash" | "nobreakspace" | "quad" | "qquad" | "enspace" | "thinspace";
 
-        // Font changes with a text argument.
+    // Font changes with a text argument.
+    Safe("M"):
         "emph" | "textbf" | "textit" | "texttt" | "textsc" | "textsf" | "textrm" | "textsl"
         | "textup" | "textmd" | "textnormal" | "textsuperscript" | "textsubscript" | "mbox"
-        | "enquote" => SAFE_TEXT,
+        | "enquote";
 
-        // Cross references.
-        "ref" | "eqref" | "pageref" | "autoref" | "vref" | "nameref" => SAFE_REF,
-        "cref" | "Cref" | "cpageref" | "Cpageref" | "labelcref" | "namecref" | "nameCref" => {
-            COLOUR_ONLY_ONE
-        }
-        "crefrange" | "Crefrange" => spec("mm", &[], Safety::ColourOnly),
+    // Cross references.
+    Safe("m"): "ref" | "eqref" | "pageref" | "autoref" | "vref" | "nameref";
+    ColourOnly("m"):
+        "cref" | "Cref" | "cpageref" | "Cpageref" | "labelcref" | "namecref" | "nameCref";
+    ColourOnly("mm"): "crefrange" | "Crefrange";
 
-        // Quantities and units from siunitx.
-        // `\SI[options]{number}[pre-unit]{unit}` and `\qty[options]{number}{unit}`.
-        "SI" => spec("omom", &[], Safety::ColourOnly),
-        "qty" => spec("omm", &[], Safety::ColourOnly),
-        "si" | "unit" | "num" | "ang" => spec("om", &[], Safety::ColourOnly),
+    // Quantities and units from siunitx.
+    // `\SI[options]{number}[pre-unit]{unit}` and `\qty[options]{number}{unit}`.
+    ColourOnly("omom"): "SI";
+    ColourOnly("omm"): "qty";
+    ColourOnly("om"): "si" | "unit" | "num" | "ang";
 
-        // Sectioning commands: `[short title]{title}`.
+    // Sectioning commands: `[short title]{title}`.
+    Unsafe("oM"):
         "part" | "chapter" | "section" | "subsection" | "subsubsection" | "paragraph"
-        | "subparagraph" => SECTION,
+        | "subparagraph";
+    Unsafe("oM"): "caption" | "footnote" | "footnotetext" | "hyperref";
 
-        "caption" | "footnote" | "footnotetext" => spec("om", &[1], Safety::Unsafe),
-        // Front matter of the common classes. Only the syntax counts here:
-        // which arguments hold text. What a class does with the text, such
-        // as storing it for \maketitle or typesetting it at once, differs,
-        // so the commands themselves never go inside markup.
-        //
-        // `[short]{text}`: \title, \author, \date, \subtitle and \institute
-        // (with beamer's short forms), \address and \curraddr (AMS,
-        // elsarticle), \affil (Springer Nature, authblk), \affiliation
-        // (REVTeX and acmart, and elsarticle's `[label]{key=value}`, which
-        // diff.rs does not treat as text), elsarticle's notes, acmart's
-        // \department.
+    // Front matter of the common classes. Only the syntax counts here:
+    // which arguments hold text. What a class does with the text, such
+    // as storing it for \maketitle or typesetting it at once, differs,
+    // so the commands themselves never go inside markup.
+    //
+    // `[short]{text}`: \title, \author, \date, \subtitle and \institute
+    // (with beamer's short forms), \address and \curraddr (AMS,
+    // elsarticle), \affil (Springer Nature, authblk), \affiliation
+    // (REVTeX and acmart, and elsarticle's `[label]{key=value}`, which
+    // diff.rs does not treat as text), elsarticle's notes, acmart's
+    // \department.
+    FrontMatter("oM"):
         "title" | "author" | "address" | "curraddr" | "altaffiliation" | "tnotetext" | "fntext"
-        | "cortext" | "department" | "affil" | "date" | "subtitle" | "institute"
-        | "affiliation" => FRONT_MATTER_OPTIONAL,
-        // `{text}`: the standard and KOMA fields, AMS, REVTeX, IEEEtran,
-        // llncs, the parts of an acmart affiliation and of a Springer Nature
-        // name or affiliation.
+        | "cortext" | "department" | "affil" | "date" | "subtitle" | "institute" | "affiliation";
+    // `{text}`: the standard and KOMA fields, AMS, REVTeX, IEEEtran,
+    // llncs, the parts of an acmart affiliation and of a Springer Nature
+    // name or affiliation.
+    FrontMatter("M"):
         "abstract" | "keywords" | "dedication" | "subject" | "publishers" | "dedicatory"
         | "translator" | "collaboration" | "IEEEauthorblockN" | "IEEEauthorblockA"
         | "titlerunning" | "authorrunning" | "institution" | "streetaddress" | "city" | "state"
         | "postcode" | "country" | "fnm" | "sur" | "pfx" | "sfx" | "tanm" | "dgr" | "orgdiv"
-        | "orgname" | "orgaddress" | "street" => FRONT_MATTER,
-        "marginpar" => spec("om", &[0, 1], Safety::Unsafe),
-        "thanks" | "fbox" => spec("m", &[0], Safety::Unsafe),
-        "textcolor" | "colorbox" => spec("omm", &[2], Safety::Unsafe),
-        "href" => spec("orm", &[2], Safety::Unsafe),
-        "url" | "path" => spec("r", &[], Safety::Unsafe),
-        "multicolumn" => spec("mmm", &[2], Safety::Unsafe),
-        "multirow" => spec("omomm", &[4], Safety::Unsafe),
-        "item" => spec("o", &[0], Safety::Unsafe),
-        "bibitem" => spec("om", &[], Safety::Unsafe),
+        | "orgname" | "orgaddress" | "street";
 
-        // Citations. A whole call is marked as one unit: changing the keys
-        // inside one call would change how the citation package sorts and
-        // compresses them.
+    Unsafe("OM"): "marginpar";
+    Unsafe("M"): "thanks" | "fbox";
+    Unsafe("omM"): "textcolor" | "colorbox";
+    Unsafe("orM"): "href";
+    Unsafe("r"): "url" | "path";
+    Unsafe("mmM"): "multicolumn";
+    Unsafe("omomM"): "multirow";
+    Unsafe("O"): "item";
+    Unsafe("om"): "bibitem" | "includegraphics";
+
+    // Citations. A whole call is marked as one unit: changing the keys
+    // inside one call would change how the citation package sorts and
+    // compresses them.
+    ColourOnly("oom"):
         "cite" | "citep" | "citet" | "citealp" | "citealt" | "citeauthor" | "citeyear"
         | "parencite" | "textcite" | "autocite" | "fullcite" | "Citet" | "Citep" | "Parencite"
-        | "Textcite" | "Autocite" => CITE,
-        // These add a bibliography entry or a footnote, which must not
-        // happen inside a box or for deleted text.
-        "nocite" => UNSAFE_ONE,
-        "footcite" => spec("oom", &[], Safety::Unsafe),
+        | "Textcite" | "Autocite";
+    // These add a bibliography entry or a footnote, which must not
+    // happen inside a box or for deleted text.
+    Unsafe("m"): "nocite";
+    Unsafe("oom"): "footcite";
 
+    Unsafe("m"):
         "label" | "input" | "include" | "vspace" | "hspace" | "cline" | "bibliography"
         | "bibliographystyle" | "index" | "glossary" | "addbibresource" | "pagestyle"
-        | "thispagestyle" | "stepcounter" | "refstepcounter" => UNSAFE_ONE,
-        "setcounter" | "addtocounter" | "setlength" | "addtolength" => {
-            spec("mm", &[], Safety::Unsafe)
-        }
-        "hyperref" => spec("om", &[1], Safety::Unsafe),
-        "includegraphics" => spec("om", &[], Safety::Unsafe),
+        | "thispagestyle" | "stepcounter" | "refstepcounter";
+    Unsafe("mm"): "setcounter" | "addtocounter" | "setlength" | "addtolength";
+    Unsafe("o"):
         "linebreak" | "pagebreak" | "nolinebreak" | "nopagebreak" | "toprule" | "midrule"
-        | "bottomrule" | "addlinespace" | "footnotemark" => UNSAFE_OPTIONAL,
+        | "bottomrule" | "addlinespace" | "footnotemark";
+    Unsafe(""):
         "newline" | "newpage" | "clearpage" | "cleardoublepage" | "centering" | "raggedright"
         | "raggedleft" | "hline" | "maketitle" | "tableofcontents" | "listoffigures"
         | "listoftables" | "appendix" | "noindent" | "indent" | "par" | "smallskip" | "medskip"
@@ -164,10 +196,7 @@ pub fn command(name: &str) -> Option<Spec> {
         | "sf" | "tt" | "sc" | "sl" | "em" | "bfseries" | "itshape" | "mdseries" | "upshape"
         | "normalfont" | "ttfamily" | "sffamily" | "rmfamily" | "scshape" | "slshape" | "tiny"
         | "scriptsize" | "footnotesize" | "small" | "normalsize" | "large" | "Large" | "LARGE"
-        | "huge" | "Huge" => UNSAFE_PLAIN,
-
-        _ => return None,
-    })
+        | "huge" | "Huge";
 }
 
 /// Returns true for commands that change the state of the document, for
@@ -229,8 +258,11 @@ pub const FRONT_MATTER_PACKAGES: &[&str] = &["authblk", "titling"];
 /// `None` for more than nine arguments, the most that TeX allows.
 pub fn text_macro(count: usize, text: usize) -> Option<Spec> {
     const ARGS: &str = "mmmmmmmmm";
-    const SLOTS: [&[usize]; 9] = [&[0], &[1], &[2], &[3], &[4], &[5], &[6], &[7], &[8]];
-    (count <= 9 && text < count).then(|| spec(&ARGS[..count], SLOTS[text], Safety::Unsafe))
+    (count <= 9 && text < count).then(|| Spec {
+        args: &ARGS[..count],
+        text_mask: 1u16 << text,
+        safety: Safety::Unsafe,
+    })
 }
 
 /// A preamble together with its tokens, packages, and command definitions,
@@ -364,7 +396,7 @@ fn text_parameter(src: &str, body: &[Node], count: usize) -> Option<usize> {
             let spec = command(&call.name)?;
             call.args
                 .iter()
-                .filter(|arg| spec.text_args.contains(&arg.slot))
+                .filter(|arg| spec.is_text_arg(arg.slot))
                 .find_map(|arg| parameter(&src[arg.inner.clone()]))
         }
         // `{\color{red}#1}`: declarations followed by the parameter.
@@ -708,28 +740,32 @@ mod tests {
             ]
         );
         let spec = text_macro(2, 1).unwrap();
-        assert_eq!((spec.args, spec.text_args), ("mm", &[1usize][..]));
+        assert_eq!(spec.args, "mm");
+        assert!(!spec.is_text_arg(0));
+        assert!(spec.is_text_arg(1));
         assert!(text_macro(1, 1).is_none());
     }
 
     #[test]
     fn text_arguments_point_at_real_arguments() {
-        for name in [
-            "section",
-            "caption",
-            "href",
-            "multicolumn",
-            "multirow",
-            "item",
-            "emph",
-        ] {
+        let cases: &[(&str, &[usize])] = &[
+            ("section", &[1]),
+            ("caption", &[1]),
+            ("href", &[2]),
+            ("multicolumn", &[2]),
+            ("multirow", &[4]),
+            ("item", &[0]),
+            ("emph", &[0]),
+            ("marginpar", &[0, 1]),
+            ("bibitem", &[]),
+        ];
+        for &(name, expected) in cases {
             let spec = command(name).unwrap();
-            for &i in spec.text_args {
-                assert!(
-                    i < spec.args.len(),
-                    "{name}: text argument {i} out of range"
-                );
-            }
+            assert_eq!(spec.has_text_args(), !expected.is_empty(), "{name}");
+            let actual: Vec<usize> = (0..=spec.args.len())
+                .filter(|&slot| spec.is_text_arg(slot))
+                .collect();
+            assert_eq!(actual, expected, "{name}");
         }
     }
 

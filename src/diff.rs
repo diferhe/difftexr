@@ -224,8 +224,7 @@ fn make_block<'n>(src: &str, nodes: &'n [Node], sep: Option<&'n Node>) -> Block<
     let kind = match first.map(|n| &n.kind) {
         Some(NodeKind::Env(env)) => BlockKind::Env(&env.name),
         Some(NodeKind::Command(c))
-            if commands::command(&c.name)
-                .is_some_and(|s| s.text_args.len() == 1 && s.args == "om") =>
+            if commands::command(&c.name).is_some_and(|s| s.args == "oM") =>
         {
             BlockKind::Command(&c.name)
         }
@@ -415,7 +414,7 @@ fn shape<'n>(
     }
     match &node.kind {
         NodeKind::Command(command) => lookup(macros, &command.name)
-            .filter(|spec| !spec.text_args.is_empty())
+            .filter(commands::Spec::has_text_args)
             .map(|_| Shape::Command(command.name.as_str()))
             .or_else(|| {
                 (citation_keys && is_key_citation(&command.name))
@@ -2025,7 +2024,7 @@ fn trim_spaces(nodes: &[Node]) -> (&[Node], &[Node], &[Node]) {
 
 fn has_text_args(command: &Command, macros: &TextMacros) -> bool {
     lookup(macros, &command.name).is_some_and(|spec| {
-        !spec.text_args.is_empty()
+        spec.has_text_args()
             && command.args.iter().all(|a| a.slot < spec.args.len())
             && command
                 .args
@@ -2044,7 +2043,7 @@ fn holds_text(spec: &commands::Spec, src: &str, arg: &crate::parse::Arg) -> bool
             .body
             .iter()
             .any(|n| n.kind == NodeKind::Other && n.text(src) == "=");
-    spec.text_args.contains(&arg.slot) && !key_value
+    spec.is_text_arg(arg.slot) && !key_value
 }
 
 fn arg_key(src: &str, arg: &crate::parse::Arg) -> String {

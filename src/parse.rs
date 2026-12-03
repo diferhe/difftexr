@@ -390,8 +390,8 @@ impl Parser<'_> {
         for (slot, letter) in pattern.chars().enumerate() {
             let next = self.skip_ignorable(self.pos);
             let found = match letter {
-                'o' => self.is(next, TokenKind::Other, "["),
-                'm' => self
+                'o' | 'O' => self.is(next, TokenKind::Other, "["),
+                'm' | 'M' => self
                     .tokens
                     .get(next)
                     .is_some_and(|t| t.kind == TokenKind::BeginGroup),
@@ -404,7 +404,7 @@ impl Parser<'_> {
             if found {
                 self.pos = next;
                 args.push(self.arg(slot));
-            } else if letter != 'o' {
+            } else if !matches!(letter, 'o' | 'O') {
                 break;
             }
         }
