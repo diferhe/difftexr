@@ -1083,8 +1083,11 @@ impl<'a> Differ<'a> {
                 | (NodeKind::InlineMath(o), NodeKind::InlineMath(n))
                     if self.fine_math =>
                 {
+                    // A change from `$$` to `\[` could not be declined, so
+                    // the equation is then shown whole.
+                    let same_delimiters = self.old[o.open.clone()] == self.new[n.open.clone()];
                     match (&o.close, &n.close) {
-                        (Some(o_close), Some(n_close)) => self.fine_math_body(
+                        (Some(o_close), Some(n_close)) if same_delimiters => self.fine_math_body(
                             o.open.end..o_close.start,
                             n.open.end..n_close.start,
                             None,

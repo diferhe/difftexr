@@ -156,8 +156,10 @@ whole, as without the option, if:
   harder to read than the old and the new equation,
 - it uses something that cannot be marked safely, such as `\over`, a
   command whose argument has no braces (`\frac12`), or a changed `\middle`,
-- rows were added or deleted in `multline` or `split`, or the environment or
-  its arguments changed.
+  `\color` or `\displaystyle`,
+- rows were added or deleted in `multline` or `split`, a line break such as
+  `\\[2pt]` changed, or the environment, its arguments or the delimiters
+  (`$$` and `\[`) changed.
 
 Commands that difftexr does not know, such as `\cos(x)` or `\qty(...)` from
 the physics package, are compared as a whole together with the groups and

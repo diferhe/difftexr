@@ -337,7 +337,7 @@ fn math_command(name: &str) -> Option<&'static str> {
         | "xcancel" | "phantom" | "hphantom" | "vphantom" | "mathop" | "mathbin" | "mathrel"
         | "mathord" | "mathopen" | "mathclose" | "mathpunct" | "mathinner" => "m",
         "text" | "textrm" | "textit" | "textbf" | "textsf" | "texttt" | "textnormal" | "textup"
-        | "mbox" | "operatorname" | "color" => "*k",
+        | "mbox" | "operatorname" => "*k",
         "textcolor" => "km",
         _ => return None,
     })
@@ -354,11 +354,17 @@ fn control(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Commands that must keep their place in an alignment.
+/// Commands that must keep their place: rules in an alignment, and
+/// declarations such as `\color` or `\displaystyle`, which act on the rest
+/// of their group. Inside markup they would act on the markup's group only.
 fn fence(name: &str) -> Option<&'static str> {
     Some(match name {
-        "hline" | "hdashline" => "",
-        "cline" | "noalign" => "k",
+        "hline" | "hdashline" | "displaystyle" | "textstyle" | "scriptstyle"
+        | "scriptscriptstyle" | "normalcolor" | "boldmath" | "unboldmath" | "rm" | "bf" | "it"
+        | "sf" | "tt" | "cal" | "mit" | "tiny" | "scriptsize" | "footnotesize" | "small"
+        | "normalsize" | "large" | "Large" | "LARGE" | "huge" | "Huge" => "",
+        "cline" | "noalign" | "mathversion" => "k",
+        "color" => "Ok",
         _ => return None,
     })
 }
@@ -443,6 +449,14 @@ impl<'a> Parser<'a> {
 
     fn skip_spaces(&self, mut i: usize, end: usize) -> usize {
         while i < end && self.toks[i].kind == TokenKind::Space {
+            i += 1;
+        }
+        i
+    }
+
+    /// Like [`Parser::skip_spaces`], but skips comments too.
+    fn skip_blanks(&self, mut i: usize, end: usize) -> usize {
+        while i < end && matches!(self.toks[i].kind, TokenKind::Space | TokenKind::Comment) {
             i += 1;
         }
         i
@@ -680,6 +694,12 @@ impl<'a> Parser<'a> {
                 {
                     return Err(Unsupported);
                 }
+                // An unknown command followed by a group may take the group
+                // as its argument, which would then be outside the script.
+                let after = self.skip_blanks(k + 1, end);
+                if after < end && self.toks[after].kind == TokenKind::BeginGroup {
+                    return Err(Unsupported);
+                }
                 (Operand::Plain(self.toks[k].span.clone()), k)
             }
             _ => return Err(Unsupported),
@@ -736,19 +756,21 @@ impl<'a> Parser<'a> {
             return Ok((term(base, span.clone()), next));
         }
         // Another command keeps the groups, brackets and parentheses that
-        // follow it directly, such as `\qty(x)` or `\cos(x)` from the
-        // physics package. They are compared as a whole.
+        // follow it, such as `\qty(x)` or `\cos(x)` from the physics
+        // package. TeX finds a macro's arguments after spaces and comments
+        // too, so those are skipped. The whole is compared as one unit.
         let mut next = i + 1;
         if self.is(next, end, "*") {
             next += 1;
         }
         loop {
-            let close = if next < end && self.toks[next].kind == TokenKind::BeginGroup {
-                self.group_end(next, end).ok()
-            } else if self.is(next, end, "[") {
-                self.delimited_end(next, end, "[", "]").ok()
-            } else if self.is(next, end, "(") {
-                self.delimited_end(next, end, "(", ")").ok()
+            let k = self.skip_blanks(next, end);
+            let close = if k < end && self.toks[k].kind == TokenKind::BeginGroup {
+                self.group_end(k, end).ok()
+            } else if self.is(k, end, "[") {
+                self.delimited_end(k, end, "[", "]").ok()
+            } else if self.is(k, end, "(") {
+                self.delimited_end(k, end, "(", ")").ok()
             } else {
                 None
             };
@@ -913,35 +935,91 @@ fn attach(pieces: &mut Vec<Piece>, attachment: Attachment) {
 // --- Keys and weights ----------------------------------------------------------
 
 /// Returns `text` without comments and with each run of whitespace as one
-/// space, so that versions that differ only in layout compare equal.
+/// space, so that versions that differ only in layout compare equal. A
+/// comment takes the line break after it and the indentation of the next
+/// line along, as in TeX, so `a%` followed by `b` on the next line is `ab`.
 fn key(text: &str) -> String {
     let mut key = String::new();
+    let mut after_comment = false;
     for token in lex::tokenize(text) {
         match token.kind {
             TokenKind::Comment => {}
+            TokenKind::Space if after_comment => {}
             TokenKind::Space | TokenKind::ParBreak => {
                 if !key.is_empty() && !key.ends_with(' ') {
                     key.push(' ');
                 }
             }
-            _ => key.push_str(&text[token.span]),
+            _ => key.push_str(&text[token.span.clone()]),
         }
+        after_comment = token.kind == TokenKind::Comment;
     }
     key.truncate(key.trim_end().len());
     key
 }
 
 /// Counts the symbols in `text`: each letter, digit or other character, and
-/// each command. Whitespace and comments do not count.
+/// each command. Whitespace, comments, and commands that are never marked,
+/// such as `\label`, with their arguments, do not count.
 fn weight(text: &str) -> usize {
-    lex::tokenize(text)
-        .iter()
-        .map(|token| match token.kind {
-            TokenKind::Space | TokenKind::ParBreak | TokenKind::Comment => 0,
-            TokenKind::Word => text[token.span.clone()].chars().count(),
-            _ => 1,
-        })
-        .sum()
+    let tokens = lex::tokenize(text);
+    let mut weight = 0;
+    let mut i = 0;
+    while i < tokens.len() {
+        let token = &tokens[i];
+        let word = &text[token.span.clone()];
+        i += 1;
+        match token.kind {
+            TokenKind::Space | TokenKind::ParBreak | TokenKind::Comment => {}
+            TokenKind::Word => weight += word.chars().count(),
+            TokenKind::ControlWord if control(&word[1..]).is_some() => {
+                i = skip_arguments(text, &tokens, i);
+            }
+            _ => weight += 1,
+        }
+    }
+    weight
+}
+
+/// Returns the index after the `*`, `[...]` and `{...}` arguments that
+/// follow token `i`.
+fn skip_arguments(text: &str, tokens: &[lex::Token], mut i: usize) -> usize {
+    loop {
+        let mut k = i;
+        while k < tokens.len() && tokens[k].kind == TokenKind::Space {
+            k += 1;
+        }
+        let Some(token) = tokens.get(k) else {
+            return i;
+        };
+        let (open, close) = match (token.kind, &text[token.span.clone()]) {
+            (TokenKind::Other, "*") => {
+                i = k + 1;
+                continue;
+            }
+            (TokenKind::BeginGroup, _) => (TokenKind::BeginGroup, TokenKind::EndGroup),
+            (TokenKind::Other, "[") => (TokenKind::Other, TokenKind::Other),
+            _ => return i,
+        };
+        let mut depth = 0usize;
+        let mut j = k;
+        while j < tokens.len() {
+            let t = &tokens[j];
+            let s = &text[t.span.clone()];
+            let opens = t.kind == open && (open == TokenKind::BeginGroup || s == "[");
+            let closes = t.kind == close && (close == TokenKind::EndGroup || s == "]");
+            if opens {
+                depth += 1;
+            } else if closes {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            j += 1;
+        }
+        i = j + 1;
+    }
 }
 
 fn piece_key(src: &str, piece: &Piece) -> String {
@@ -1283,7 +1361,7 @@ impl Analyser<'_> {
                     let old_start = ops_old_start(&ops, new_range.start);
                     for (k, n) in new[new_range].iter().enumerate() {
                         self.copy_to(n.content.end);
-                        self.separator(old[old_start + k].sep.clone(), n.sep.clone());
+                        self.separator(old[old_start + k].sep.clone(), n.sep.clone())?;
                     }
                 }
                 Change::Replace(old_range, new_range) => {
@@ -1294,7 +1372,7 @@ impl Analyser<'_> {
                     let paired = o.len().min(n.len());
                     for (o_row, n_row) in o[..paired].iter().zip(&n[..paired]) {
                         self.row_pair(o_row, n_row)?;
-                        self.separator(o_row.sep.clone(), n_row.sep.clone());
+                        self.separator(o_row.sep.clone(), n_row.sep.clone())?;
                     }
                     for row in &o[paired..] {
                         self.delete_row(row, numbered)?;
@@ -1323,9 +1401,16 @@ impl Analyser<'_> {
     }
 
     /// Handles the `\\` after two rows that are compared with each other.
-    fn separator(&mut self, old: Option<Range<usize>>, new: Option<Range<usize>>) {
+    fn separator(&mut self, old: Option<Range<usize>>, new: Option<Range<usize>>) -> Res<()> {
         match (old, new) {
-            (Some(_), Some(new)) => self.copy_to(new.end),
+            // A changed `\\[2pt]` or `\\*` could not be declined, so the
+            // equation is then shown whole.
+            (Some(old), Some(new)) => {
+                if key(&self.old[old]) != key(&self.new[new.clone()]) {
+                    return Err(Unsupported);
+                }
+                self.copy_to(new.end);
+            }
             (None, Some(new)) => self.add_raw(new),
             (Some(old), None) => {
                 let live = self.old[old.clone()].trim().to_owned();
@@ -1333,6 +1418,7 @@ impl Analyser<'_> {
             }
             (None, None) => {}
         }
+        Ok(())
     }
 
     /// Marks a whole row as deleted. The whitespace before its `&` and `\\`
@@ -1358,7 +1444,7 @@ impl Analyser<'_> {
         }
         if let Some(sep) = row.sep.clone() {
             let start = previous_end.unwrap_or(sep.start);
-            self.separator(Some(start..sep.end), None);
+            self.separator(Some(start..sep.end), None)?;
         }
         Ok(())
     }
@@ -1539,6 +1625,31 @@ mod tests {
     }
 
     #[test]
+    fn fixes_found_in_review() {
+        // A macro takes its argument after a space, so they stay together.
+        assert_eq!(
+            fine("\\foo {a}+b", "\\baz {a}+b", None).unwrap(),
+            "[-\\foo {a}-]{+\\baz {a}+}+b"
+        );
+        assert!(fine("x^\\foo {a}+b", "x^\\baz {a}+b", None).is_none());
+        // A comment swallows the line break after it, so `a%` and `b` on
+        // the next line are `ab`, not `a b`.
+        assert_eq!(key("\\text{a% c\n  b}"), "\\text{ab}");
+        assert!(
+            fine("\\text{a% c\nb}+c", "\\text{a b}+c", None)
+                .unwrap()
+                .contains("[-")
+        );
+        // A changed line break cannot be declined.
+        assert!(fine("a&=b\\\\[2pt]c&=d", "a&=b\\\\[4pt]c&=e", Some("align")).is_none());
+        // An unchanged label does not make a changed equation look similar.
+        let old = "a+b\\label{abcdefghijklmnopqrstuvwxyz}";
+        let new = "x-y\\label{abcdefghijklmnopqrstuvwxyz}";
+        let analysis = analyse(old, 0..old.len(), new, 0..new.len(), Some("equation")).unwrap();
+        assert!(analysis.similarity < THRESHOLD, "{}", analysis.similarity);
+    }
+
+    #[test]
     fn keeps_primes_and_limits_with_their_base() {
         assert_eq!(fine("f'(x)", "f''(x)", None).unwrap(), "[-f'-]{+f''+}(x)");
         assert_eq!(
@@ -1551,14 +1662,17 @@ mod tests {
 
     #[test]
     fn compares_only_what_is_mathematics() {
-        // Text and colour arguments are compared as a whole.
+        // Text arguments are compared as a whole.
         assert_eq!(
             fine("a \\text{if } b", "a \\text{when } b", None).unwrap(),
             "a [-\\text{if }-]{+\\text{when }+} b"
         );
+        // A declaration acts on the rest of its group, so a changed one
+        // cannot go inside markup. An unchanged one stays where it is.
+        assert!(fine("\\color{red} x + y", "\\color{blue} x + y", None).is_none());
         assert_eq!(
-            fine("\\color{red} x + y", "\\color{blue} x + y", None).unwrap(),
-            "[-\\color{red}-]{+\\color{blue}+} x + y"
+            fine("\\displaystyle x + y", "\\displaystyle x + z", None).unwrap(),
+            "\\displaystyle x + [-y-]{+z+}"
         );
         // An unchanged \middle stays where it is.
         assert_eq!(

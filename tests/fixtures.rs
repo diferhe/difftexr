@@ -100,3 +100,13 @@ fn equations_that_changed_a_lot_are_shown_whole() {
     );
     assert!(fine.contains("\\DIFdelFL{\\zeta}"), "{fine}");
 }
+
+/// A change of delimiters, such as `$$` to `\[`, could not be declined in
+/// fine markup, so the equation is shown whole.
+#[test]
+fn changed_math_delimiters_show_the_equation_whole() {
+    let old = "\\documentclass{article}\n\\begin{document}\n$$a+b+c+d$$\n\\end{document}\n";
+    let new = "\\documentclass{article}\n\\begin{document}\n\\[a+b+c+e\\]\n\\end{document}\n";
+    let fine = difftexr::diff(old, new, &options(MathMarkup::Fine)).text;
+    assert!(fine.contains("%DIFDELCMD < $$"), "{fine}");
+}
