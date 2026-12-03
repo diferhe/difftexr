@@ -75,7 +75,7 @@ check() {
   local dir=$1 name=$2 full_document=true
   # Extra difftexr options for this fixture, from its options file.
   local -a options=()
-  if [[ -f "$dir/options" ]]; then read -r -a options < "$dir/options"; fi
+  if [[ -f "$dir/options" ]]; then read -r -a options < "$dir/options" || true; fi
   cd "$dir"
   grep -q '\\begin{document}' new.tex || full_document=false
 
@@ -118,7 +118,7 @@ check_visible() {
   [[ -f "$dir/visible.txt" && -f "$dir/$pdf" ]] || return 0
   # A citation or reference that did not resolve would still let the words
   # appear, as "?", so it fails here.
-  if grep -qE "(Citation|Reference) .* undefined" "$dir/${pdf%.pdf}.log"; then
+  if grep -qiE "(citation|reference) .* undefined|There were undefined" "$dir/${pdf%.pdf}.log"; then
     fail "$name: the PDF has undefined citations or references"
   fi
   text=$(pdftotext "$dir/$pdf" - 2> /dev/null | tr '\n' ' ')
