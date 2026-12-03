@@ -15,8 +15,9 @@
 
 use std::ops::Range;
 
-use similar::{Algorithm, DiffTag};
+use similar::Algorithm;
 
+use crate::align::{Keyed, Region, regions};
 use crate::lex::{self, Token, TokenKind};
 
 /// Equations whose similarity is below this are shown whole. Term-by-term
@@ -1209,14 +1210,17 @@ impl Analyser<'_> {
         let old_keys: Vec<String> = old.iter().map(|p| piece_key(self.old, p)).collect();
         let new_keys: Vec<String> = new.iter().map(|p| piece_key(self.new, p)).collect();
         let ops = similar::capture_diff_slices(Algorithm::Myers, &old_keys, &new_keys);
-        for group in changes(&ops) {
-            match group {
-                Change::Equal(new_range) => {
+        for region in regions(&ops) {
+            match region {
+                Region::Equal { new: new_range, .. } => {
                     for piece in &new[new_range] {
                         self.copy_to(piece.span().end);
                     }
                 }
-                Change::Replace(old_range, new_range) => {
+                Region::Change {
+                    old: old_range,
+                    new: new_range,
+                } => {
                     self.changed_pieces(&old[old_range], &new[new_range])?;
                 }
             }
@@ -1227,30 +1231,34 @@ impl Analyser<'_> {
     /// Pairs changed pieces with the same structure and compares them from
     /// the inside. The rest are deleted and added.
     fn changed_pieces(&mut self, old: &[&Piece], new: &[&Piece]) -> Res<()> {
-        let old_heads: Vec<String> = old
+        let old_heads: Vec<Keyed<String>> = old
             .iter()
             .enumerate()
-            .map(|(i, p)| head(self.old, p).unwrap_or_else(|| format!("\0old{i}")))
+            .map(|(i, p)| Keyed::old(i, head(self.old, p)))
             .collect();
-        let new_heads: Vec<String> = new
+        let new_heads: Vec<Keyed<String>> = new
             .iter()
             .enumerate()
-            .map(|(i, p)| head(self.new, p).unwrap_or_else(|| format!("\0new{i}")))
+            .map(|(i, p)| Keyed::new(i, head(self.new, p)))
             .collect();
         let ops = similar::capture_diff_slices(Algorithm::Myers, &old_heads, &new_heads);
-        for group in changes(&ops) {
-            match group {
-                Change::Equal(new_range) => {
-                    let start = new_range.start;
-                    let old_start = ops_old_start(&ops, start);
-                    for (k, n) in new[new_range].iter().enumerate() {
-                        let (Piece::Term(o), Piece::Term(n)) = (old[old_start + k], n) else {
+        for region in regions(&ops) {
+            match region {
+                Region::Equal {
+                    old: old_range,
+                    new: new_range,
+                } => {
+                    for (o, n) in old[old_range].iter().zip(&new[new_range]) {
+                        let (Piece::Term(o), Piece::Term(n)) = (o, n) else {
                             return Err(Unsupported);
                         };
                         self.compare_terms(o, n)?;
                     }
                 }
-                Change::Replace(old_range, new_range) => {
+                Region::Change {
+                    old: old_range,
+                    new: new_range,
+                } => {
                     self.delete_pieces(&old[old_range])?;
                     self.add_pieces(&new[new_range])?;
                 }
@@ -1349,16 +1357,21 @@ impl Analyser<'_> {
             .map(|r| key(&self.new[r.content.clone()]))
             .collect();
         let ops = similar::capture_diff_slices(Algorithm::Patience, &old_keys, &new_keys);
-        for group in changes(&ops) {
-            match group {
-                Change::Equal(new_range) => {
-                    let old_start = ops_old_start(&ops, new_range.start);
-                    for (k, n) in new[new_range].iter().enumerate() {
+        for region in regions(&ops) {
+            match region {
+                Region::Equal {
+                    old: old_range,
+                    new: new_range,
+                } => {
+                    for (o, n) in old[old_range].iter().zip(&new[new_range]) {
                         self.copy_to(n.content.end);
-                        self.separator(old[old_start + k].sep.clone(), n.sep.clone())?;
+                        self.separator(o.sep.clone(), n.sep.clone())?;
                     }
                 }
-                Change::Replace(old_range, new_range) => {
+                Region::Change {
+                    old: old_range,
+                    new: new_range,
+                } => {
                     let (o, n) = (&old[old_range], &new[new_range]);
                     if o.len() != n.len() && !row_edits {
                         return Err(Unsupported);
@@ -1456,46 +1469,6 @@ impl Analyser<'_> {
         }
         Ok(())
     }
-}
-
-/// An equal or a changed stretch of two sequences.
-enum Change {
-    /// The new items of an equal stretch.
-    Equal(Range<usize>),
-    Replace(Range<usize>, Range<usize>),
-}
-
-/// Groups diff operations into equal and changed stretches.
-fn changes(ops: &[similar::DiffOp]) -> Vec<Change> {
-    let mut changes = Vec::new();
-    let mut pending: Option<(Range<usize>, Range<usize>)> = None;
-    for op in ops {
-        if op.tag() == DiffTag::Equal {
-            if let Some((old, new)) = pending.take() {
-                changes.push(Change::Replace(old, new));
-            }
-            changes.push(Change::Equal(op.new_range()));
-        } else {
-            let (old, new) = (op.old_range(), op.new_range());
-            pending = Some(match pending {
-                Some((o, n)) => (o.start..old.end, n.start..new.end),
-                None => (old, new),
-            });
-        }
-    }
-    if let Some((old, new)) = pending {
-        changes.push(Change::Replace(old, new));
-    }
-    changes
-}
-
-/// Returns the old index that is paired with new index `new` in an equal
-/// operation.
-fn ops_old_start(ops: &[similar::DiffOp], new: usize) -> usize {
-    ops.iter()
-        .find(|op| op.tag() == DiffTag::Equal && op.new_range().contains(&new))
-        .map(|op| op.old_range().start + (new - op.new_range().start))
-        .expect("an equal stretch comes from an equal operation")
 }
 
 #[cfg(test)]

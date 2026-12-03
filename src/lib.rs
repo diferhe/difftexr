@@ -9,6 +9,7 @@
 //! assert!(result.text.contains("\\DIFadd{New }"));
 //! ```
 
+mod align;
 mod commands;
 mod diff;
 mod lex;

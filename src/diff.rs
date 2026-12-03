@@ -16,33 +16,21 @@
 //! Unchanged parts of the new document are always copied byte for byte.
 
 use std::collections::{HashMap, HashSet};
-use std::hash::Hash;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use similar::{Algorithm, DiffOp, DiffTag};
+use similar::{Algorithm, DiffTag};
 
+use crate::align::{Keyed, Pair, Region, align, diff_slices, key_similarity, regions, similarity};
 use crate::commands::{self, EnvClass, Safety};
 use crate::markup::{Context, Writer};
 use crate::math;
 use crate::parse::{ArgKind, Command, Env, Node, NodeKind, text_of};
 
-/// How long one call of the diff algorithm may run before it returns a
-/// result that is correct but not minimal.
-const TIME_LIMIT: Duration = Duration::from_millis(500);
-
 /// How long the comparison of a whole document may take. After this, blocks
 /// are no longer paired by similarity and each diff returns its first
 /// correct result, so the output is still valid but coarser.
 const DOCUMENT_TIME_LIMIT: Duration = Duration::from_secs(10);
-
-/// Two blocks are only paired if their similarity is at least this high.
-/// Otherwise the old block is shown as deleted and the new one as added.
-const PAIR_THRESHOLD: f64 = 0.4;
-
-/// The largest number of block pairs whose similarity is computed in one
-/// changed region. Larger regions are shown as deleted and then added.
-const MAX_PAIRS: usize = 10_000;
 
 /// Compares old and new documents and writes the result.
 pub struct Differ<'a> {
@@ -155,14 +143,22 @@ fn start_of(nodes: &[Node]) -> Option<usize> {
     nodes.first().map(|n| n.span.start)
 }
 
+/// Rough kind of a paragraph-sized block. Blocks are only paired with
+/// blocks of the same kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockKind<'n> {
+    Env(&'n str),
+    Command(&'n str),
+    Text,
+}
+
 /// Paragraph-sized pieces of a node sequence.
 struct Block<'n> {
     nodes: &'n [Node],
     /// The paragraph break after the block, if any.
     sep: Option<&'n Node>,
     key: String,
-    /// Blocks are only paired with blocks of the same kind.
-    kind: String,
+    kind: BlockKind<'n>,
 }
 
 impl Block<'_> {
@@ -210,14 +206,14 @@ fn make_block<'n>(src: &str, nodes: &'n [Node], sep: Option<&'n Node>) -> Block<
         .iter()
         .find(|n| !matches!(n.kind, NodeKind::Space | NodeKind::Comment));
     let kind = match first.map(|n| &n.kind) {
-        Some(NodeKind::Env(env)) => format!("env:{}", env.name),
+        Some(NodeKind::Env(env)) => BlockKind::Env(&env.name),
         Some(NodeKind::Command(c))
             if commands::command(&c.name)
                 .is_some_and(|s| s.text_args.len() == 1 && s.args == "om") =>
         {
-            format!("cmd:{}", c.name)
+            BlockKind::Command(&c.name)
         }
-        _ => "text".to_owned(),
+        _ => BlockKind::Text,
     };
     Block {
         nodes,
@@ -330,23 +326,12 @@ fn push_node_key(src: &str, node: &Node, key: &mut String) {
     }
 }
 
-/// Returns a label for atoms that can be compared from the inside when they
-/// change: commands with text arguments, groups, and environments with text
-/// inside. Atoms with the same label are compared recursively.
 /// Returns true for the citation commands that are marked key by key in
 /// [`crate::CitationMarkup::Keys`]. Others, such as `\citet` or `\autocite`,
 /// do not split cleanly by key: they print authors with separators, or make
 /// footnotes.
 fn is_key_citation(name: &str) -> bool {
     matches!(name, "cite" | "citep" | "parencite")
-}
-
-/// The shape of a citation that may be compared key by key.
-fn citation_shape(atom: &Atom) -> Option<String> {
-    atom.node
-        .as_command()
-        .filter(|c| is_key_citation(&c.name))
-        .map(|c| format!("cite:{}", c.name))
 }
 
 /// Returns the keys of a citation that has only its braced key argument,
@@ -372,33 +357,58 @@ fn citation_keys(src: &str, command: &Command) -> Option<Vec<String>> {
     (keys.iter().all(plain) && unique.len() == keys.len()).then_some(keys)
 }
 
-fn shape(atom: &Atom, fine_math: bool, macros: &TextMacros) -> Option<String> {
+/// Shape of an atom that can be compared from the inside when it changes:
+/// commands with text arguments, groups, environments with text inside,
+/// equations in fine math mode, and citations in key mode. Atoms with the
+/// same shape are compared recursively.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Shape<'n> {
+    Math(&'n str),
+    DisplayMath,
+    InlineMath,
+    Command(&'n str),
+    Group,
+    Env(&'n str),
+    Cite(&'n str),
+}
+
+fn shape<'n>(
+    atom: &Atom<'n>,
+    fine_math: bool,
+    citation_keys: bool,
+    macros: &TextMacros,
+) -> Option<Shape<'n>> {
+    let node = atom.node;
     if fine_math {
         // In fine mode, two versions of an equation are compared term by
         // term. Their delimiters and arguments are checked then.
-        match &atom.node.kind {
+        match &node.kind {
             NodeKind::Env(env)
                 if env.end.is_some() && commands::environment(&env.name) == EnvClass::Math =>
             {
-                return Some(format!("m:{}", env.name));
+                return Some(Shape::Math(&env.name));
             }
             NodeKind::DisplayMath(math) if math.close.is_some() => {
-                return Some("m:display".to_owned());
+                return Some(Shape::DisplayMath);
             }
             NodeKind::InlineMath(math) if math.close.is_some() => {
-                return Some("m:inline".to_owned());
+                return Some(Shape::InlineMath);
             }
             _ => {}
         }
     }
-    match &atom.node.kind {
+    match &node.kind {
         NodeKind::Command(command) => lookup(macros, &command.name)
             .filter(|spec| !spec.text_args.is_empty())
-            .map(|_| format!("c:{}", command.name)),
-        NodeKind::Group(group) if group.close.is_some() => Some("g".to_owned()),
+            .map(|_| Shape::Command(command.name.as_str()))
+            .or_else(|| {
+                (citation_keys && is_key_citation(&command.name))
+                    .then_some(Shape::Cite(command.name.as_str()))
+            }),
+        NodeKind::Group(group) if group.close.is_some() => Some(Shape::Group),
         NodeKind::Env(env) if env.end.is_some() => match commands::environment(&env.name) {
             EnvClass::Transparent | EnvClass::Float | EnvClass::List | EnvClass::Tabular => {
-                Some(format!("e:{}", env.name))
+                Some(Shape::Env(&env.name))
             }
             _ => None,
         },
@@ -424,155 +434,6 @@ fn is_colour_only(node: &Node) -> bool {
 enum Side {
     Old,
     New,
-}
-
-// --- Sequence alignment helpers ----------------------------------------------
-
-fn diff_slices<T: Hash + Eq + Ord>(
-    algorithm: Algorithm,
-    old: &[T],
-    new: &[T],
-    deadline: Instant,
-) -> Vec<DiffOp> {
-    let deadline = deadline.min(Instant::now() + TIME_LIMIT);
-    similar::capture_diff_slices_deadline(algorithm, old, new, Some(deadline))
-}
-
-/// A stretch of the old and new sequences that is either equal or changed.
-enum Region {
-    Equal {
-        old: Range<usize>,
-        new: Range<usize>,
-    },
-    Change {
-        old: Range<usize>,
-        new: Range<usize>,
-    },
-}
-
-/// Groups diff operations into alternating equal and changed regions.
-fn regions(ops: &[DiffOp]) -> Vec<Region> {
-    let mut regions = Vec::new();
-    let mut pending: Option<(Range<usize>, Range<usize>)> = None;
-    for op in ops {
-        if op.tag() == DiffTag::Equal {
-            if let Some((old, new)) = pending.take() {
-                regions.push(Region::Change { old, new });
-            }
-            regions.push(Region::Equal {
-                old: op.old_range(),
-                new: op.new_range(),
-            });
-        } else {
-            let (old, new) = (op.old_range(), op.new_range());
-            pending = Some(match pending {
-                Some((o, n)) => (o.start..old.end, n.start..new.end),
-                None => (old, new),
-            });
-        }
-    }
-    if let Some((old, new)) = pending {
-        regions.push(Region::Change { old, new });
-    }
-    regions
-}
-
-/// The fraction of the two sequences that the diff found equal, from 0 to 1.
-fn similarity(ops: &[DiffOp], old_len: usize, new_len: usize) -> f64 {
-    if old_len + new_len == 0 {
-        return 1.0;
-    }
-    let equal: usize = ops
-        .iter()
-        .filter(|op| op.tag() == DiffTag::Equal)
-        .map(|op| op.new_range().len())
-        .sum();
-    2.0 * equal as f64 / (old_len + new_len) as f64
-}
-
-fn key_similarity<T: Hash + Eq + Ord>(old: &[T], new: &[T], deadline: Instant) -> f64 {
-    if Instant::now() >= deadline {
-        return 0.0;
-    }
-    let (shorter, longer) = (old.len().min(new.len()), old.len().max(new.len()));
-    if longer == 0 {
-        return 1.0;
-    }
-    // Each matched key counts twice in the similarity. If the shorter list
-    // cannot reach the threshold even when fully matched, skip the diff.
-    let best_possible = 2.0 * shorter as f64 / (shorter + longer) as f64;
-    if best_possible < PAIR_THRESHOLD {
-        return 0.0;
-    }
-    let ops = diff_slices(Algorithm::Myers, old, new, deadline);
-    similarity(&ops, old.len(), new.len())
-}
-
-/// One step of an alignment between old and new items.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Pair {
-    Old(usize),
-    New(usize),
-    Both(usize, usize),
-}
-
-/// Pairs old items with new items, keeping their order and maximising the
-/// total similarity. Pairs below [`PAIR_THRESHOLD`] are not formed. Where an
-/// old and a new item are both unpaired, the old one comes first.
-fn align(old_len: usize, new_len: usize, score: impl Fn(usize, usize) -> f64) -> Vec<Pair> {
-    if old_len * new_len > MAX_PAIRS || old_len == 0 || new_len == 0 {
-        let olds = (0..old_len).map(Pair::Old);
-        return olds.chain((0..new_len).map(Pair::New)).collect();
-    }
-
-    // `best[i][j]` is the highest total similarity when aligning the first
-    // `i` old items with the first `j` new items. `step[i][j]` records the
-    // last step of that alignment.
-    let width = new_len + 1;
-    let mut best = vec![0.0f64; (old_len + 1) * width];
-    let mut step = vec![Pair::Old(0); (old_len + 1) * width];
-    for i in 0..=old_len {
-        for j in 0..=new_len {
-            let here = i * width + j;
-            if i == 0 && j == 0 {
-                continue;
-            }
-            // Prefer taking a new item on the way back, so that unpaired
-            // old items come first in the result.
-            let mut choice = if j > 0 {
-                (best[here - 1], Pair::New(j - 1))
-            } else {
-                (f64::NEG_INFINITY, Pair::New(0))
-            };
-            if i > 0 && best[here - width] > choice.0 {
-                choice = (best[here - width], Pair::Old(i - 1));
-            }
-            if i > 0 && j > 0 {
-                let s = score(i - 1, j - 1);
-                if s >= PAIR_THRESHOLD && best[here - width - 1] + s > choice.0 {
-                    choice = (best[here - width - 1] + s, Pair::Both(i - 1, j - 1));
-                }
-            }
-            (best[here], step[here]) = choice;
-        }
-    }
-
-    let mut pairs = Vec::with_capacity(old_len + new_len);
-    let (mut i, mut j) = (old_len, new_len);
-    while i > 0 || j > 0 {
-        let pair = step[i * width + j];
-        match pair {
-            Pair::Old(_) => i -= 1,
-            Pair::New(_) => j -= 1,
-            Pair::Both(..) => {
-                i -= 1;
-                j -= 1;
-            }
-        }
-        pairs.push(pair);
-    }
-    pairs.reverse();
-    pairs
 }
 
 fn atom_keys(src: &str, atoms: &[Atom]) -> Vec<String> {
@@ -1125,23 +986,15 @@ impl<'a> Differ<'a> {
         let fine = self.fine_math;
         let keys = self.citation_keys;
         let macros = &self.text_macros;
-        let old_shapes: Vec<String> = old
+        let old_shapes: Vec<Keyed<Shape>> = old
             .iter()
             .enumerate()
-            .map(|(i, a)| {
-                shape(a, fine, macros)
-                    .or_else(|| keys.then(|| citation_shape(a)).flatten())
-                    .unwrap_or_else(|| format!("\0old{i}"))
-            })
+            .map(|(i, a)| Keyed::old(i, shape(a, fine, keys, macros)))
             .collect();
-        let new_shapes: Vec<String> = new
+        let new_shapes: Vec<Keyed<Shape>> = new
             .iter()
             .enumerate()
-            .map(|(i, a)| {
-                shape(a, fine, macros)
-                    .or_else(|| keys.then(|| citation_shape(a)).flatten())
-                    .unwrap_or_else(|| format!("\0new{i}"))
-            })
+            .map(|(i, a)| Keyed::new(i, shape(a, fine, keys, macros)))
             .collect();
         let ops = diff_slices(Algorithm::Myers, &old_shapes, &new_shapes, self.deadline);
         for op in ops {
@@ -2216,19 +2069,6 @@ fn cell_count(row: &[Node]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn aligns_similar_items_and_keeps_order() {
-        let scores = [[0.9, 0.0], [0.0, 0.0]];
-        let pairs = align(2, 2, |i, j| scores[i][j]);
-        assert_eq!(pairs, vec![Pair::Both(0, 0), Pair::Old(1), Pair::New(1)]);
-    }
-
-    #[test]
-    fn unpaired_old_items_come_first() {
-        let pairs = align(1, 1, |_, _| 0.0);
-        assert_eq!(pairs, vec![Pair::Old(0), Pair::New(0)]);
-    }
 
     #[test]
     fn marks_changes_inside_an_abstract_command() {
