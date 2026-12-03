@@ -356,7 +356,7 @@ fn citation_keys(src: &str, command: &Command) -> Option<Vec<String>> {
     let [arg] = command.args.as_slice() else {
         return None;
     };
-    if arg.kind != ArgKind::Required || arg.inner.end >= arg.span.end {
+    if arg.kind != ArgKind::Required || !arg.is_closed() {
         return None;
     }
     let keys: Vec<String> = src[arg.inner.clone()]
@@ -729,7 +729,7 @@ impl<'a> Differ<'a> {
                 let closed = command
                     .args
                     .iter()
-                    .all(|arg| arg.kind != ArgKind::Verbatim && arg.inner.end < arg.span.end);
+                    .all(|arg| arg.kind != ArgKind::Verbatim && arg.is_closed());
                 let Some(spec) = lookup(&self.text_macros, &command.name) else {
                     return false;
                 };
@@ -828,12 +828,19 @@ impl<'a> Differ<'a> {
         })
     }
 
+    fn same_env_args(&self, old: &Env, new: &Env) -> bool {
+        old.args.len() == new.args.len()
+            && old
+                .args
+                .iter()
+                .zip(&new.args)
+                .all(|(o, n)| arg_key(self.old, o) == arg_key(self.new, n))
+    }
+
     /// Writes `\begin{name}` and its arguments. If the arguments changed,
     /// the old opening is marked as deleted and the new one as added.
     fn environment_begin(&mut self, old: &Env, new: &Env, cx: Context) {
-        let old_args: Vec<String> = old.args.iter().map(|a| arg_key(self.old, a)).collect();
-        let new_args: Vec<String> = new.args.iter().map(|a| arg_key(self.new, a)).collect();
-        if old_args == new_args {
+        if self.same_env_args(old, new) {
             self.raw_new(new.begin.clone());
             return;
         }
@@ -1225,7 +1232,7 @@ impl<'a> Differ<'a> {
             && old.is_starred(self.old) == new.is_starred(self.new)
             && old.args.len() == new.args.len()
             && old.args.iter().zip(&new.args).all(|(o, n)| {
-                let closed = o.inner.end < o.span.end && n.inner.end < n.span.end;
+                let closed = o.is_closed() && n.is_closed();
                 o.slot == n.slot
                     && o.kind == n.kind
                     && closed
@@ -1277,9 +1284,7 @@ impl<'a> Differ<'a> {
                 true
             }
             EnvClass::Tabular => {
-                let old_args: Vec<String> = old.args.iter().map(|a| arg_key(self.old, a)).collect();
-                let new_args: Vec<String> = new.args.iter().map(|a| arg_key(self.new, a)).collect();
-                if old_args != new_args {
+                if !self.same_env_args(old, new) {
                     // A changed column layout: keep the new table whole.
                     return false;
                 }
@@ -1289,10 +1294,8 @@ impl<'a> Differ<'a> {
                 true
             }
             EnvClass::Math if self.fine_math => {
-                let old_args: Vec<String> = old.args.iter().map(|a| arg_key(self.old, a)).collect();
-                let new_args: Vec<String> = new.args.iter().map(|a| arg_key(self.new, a)).collect();
                 let old_end = old.end.as_ref().expect("checked above");
-                old_args == new_args
+                self.same_env_args(old, new)
                     && self.fine_math_body(
                         old.begin.end..old_end.start,
                         new.begin.end..end.start,
@@ -2134,7 +2137,7 @@ fn has_text_args(command: &Command, macros: &TextMacros) -> bool {
             && command
                 .args
                 .iter()
-                .all(|a| a.kind == ArgKind::Verbatim || a.inner.end < a.span.end)
+                .all(|a| a.kind == ArgKind::Verbatim || a.is_closed())
     })
 }
 

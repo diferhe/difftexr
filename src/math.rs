@@ -17,7 +17,7 @@ use std::ops::Range;
 
 use similar::{Algorithm, DiffTag};
 
-use crate::lex::{self, TokenKind};
+use crate::lex::{self, Token, TokenKind};
 
 /// Equations whose similarity is below this are shown whole. Term-by-term
 /// markup of an equation that changed this much is harder to read than the
@@ -173,20 +173,15 @@ fn display_rows(name: &str) -> (bool, bool) {
 
 // --- Terms ---------------------------------------------------------------------
 
-/// A token of mathematics. Words are split into single letters and runs of
-/// digits, because in mathematics each letter is a symbol of its own.
-#[derive(Debug, Clone)]
-struct Tok {
-    kind: TokenKind,
-    span: Range<usize>,
-}
-
-fn math_tokens(src: &str, range: Range<usize>) -> Vec<Tok> {
+/// Tokenizes `src[range]` for mathematics. Words are split into single
+/// letters and runs of digits, because in mathematics each letter is a
+/// symbol of its own.
+fn math_tokens(src: &str, range: Range<usize>) -> Vec<Token> {
     let mut tokens = Vec::new();
     for token in lex::tokenize(&src[range.clone()]) {
         let span = token.span.start + range.start..token.span.end + range.start;
         if token.kind != TokenKind::Word {
-            tokens.push(Tok {
+            tokens.push(Token {
                 kind: token.kind,
                 span,
             });
@@ -202,7 +197,7 @@ fn math_tokens(src: &str, range: Range<usize>) -> Vec<Tok> {
                 continue;
             }
             let end = i + c.len_utf8();
-            tokens.push(Tok {
+            tokens.push(Token {
                 kind: TokenKind::Word,
                 span: span.start + start..span.start + end,
             });
@@ -419,14 +414,14 @@ fn nested_env(name: &str) -> Option<(&'static str, bool)> {
 
 struct Parser<'a> {
     src: &'a str,
-    toks: &'a [Tok],
+    toks: &'a [Token],
     /// The end of the body in the source, which is where a token index past
     /// the last token starts.
     limit: usize,
 }
 
 impl<'a> Parser<'a> {
-    fn new(src: &'a str, toks: &'a [Tok], limit: usize) -> Self {
+    fn new(src: &'a str, toks: &'a [Token], limit: usize) -> Self {
         Self { src, toks, limit }
     }
 
@@ -1264,6 +1259,19 @@ impl Analyser<'_> {
         Ok(())
     }
 
+    fn diff_delimited(
+        &mut self,
+        open: &Range<usize>,
+        old: &[Piece],
+        new: &[Piece],
+        close: &Range<usize>,
+    ) -> Res<()> {
+        self.copy_to(open.end);
+        self.diff_sequence(old, new)?;
+        self.copy_to(close.end);
+        Ok(())
+    }
+
     /// Compares two terms with the same head from the inside.
     fn compare_terms(&mut self, old: &Term, new: &Term) -> Res<()> {
         match (&old.base, &new.base) {
@@ -1275,18 +1283,12 @@ impl Analyser<'_> {
                     inner: n,
                     close,
                 },
-            ) => {
-                self.copy_to(open.end);
-                self.diff_sequence(o, n)?;
-                self.copy_to(close.end);
-            }
+            ) => self.diff_delimited(open, o, n, close)?,
             (Base::Command { args: o, .. }, Base::Command { args: n, end, .. }) => {
                 for (o, n) in o.iter().zip(n) {
                     match (&o.inner, &n.inner) {
                         (Some(o_inner), Some(n_inner)) => {
-                            self.copy_to(n.open.end);
-                            self.diff_sequence(o_inner, n_inner)?;
-                            self.copy_to(n.close.end);
+                            self.diff_delimited(&n.open, o_inner, n_inner, &n.close)?;
                         }
                         _ => self.copy_to(n.span.end),
                     }
@@ -1300,11 +1302,7 @@ impl Analyser<'_> {
                     inner: n,
                     right,
                 },
-            ) => {
-                self.copy_to(left.end);
-                self.diff_sequence(o, n)?;
-                self.copy_to(right.end);
-            }
+            ) => self.diff_delimited(left, o, n, right)?,
             (
                 Base::Env { rows: o, .. },
                 Base::Env {
@@ -1330,11 +1328,7 @@ impl Analyser<'_> {
                         inner: n_inner,
                         close,
                     },
-                ) => {
-                    self.copy_to(open.end);
-                    self.diff_sequence(o_inner, n_inner)?;
-                    self.copy_to(close.end);
-                }
+                ) => self.diff_delimited(open, o_inner, n_inner, close)?,
                 _ => self.copy_to(n.span.end),
             }
         }

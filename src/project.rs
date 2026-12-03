@@ -707,16 +707,14 @@ fn argument_text(text: &str, arg: &Arg) -> Option<String> {
 /// Returns the text between `\begin{document}` and `\end{document}`, or
 /// the whole text if it has no document environment.
 fn document_body(text: &str) -> &str {
-    parse::parse(text)
-        .iter()
-        .find_map(|node| match &node.kind {
-            NodeKind::Env(env) if env.name == "document" => {
-                let end = env.end.as_ref().map_or(node.span.end, |e| e.start);
-                Some(&text[env.begin.end..end])
-            }
-            _ => None,
-        })
-        .unwrap_or(text)
+    let nodes = parse::parse(text);
+    match parse::find_document(&nodes) {
+        Some((_, node, env)) => {
+            let end = env.end.as_ref().map_or(node.span.end, |e| e.start);
+            &text[env.begin.end..end]
+        }
+        None => text,
+    }
 }
 
 /// Files held in memory, for unit tests across modules.

@@ -202,24 +202,22 @@ impl Writer {
     }
 
     fn marker(&mut self, name: &str, cx: Context) {
-        self.leave_comment();
-        self.buf.push('\\');
-        self.buf.push_str(name);
-        if cx.float {
-            self.buf.push_str("FL");
-        }
         // The space ends the command name. TeX skips it, so it does not show.
-        self.buf.push(' ');
+        self.write_command(name, ' ', cx);
     }
 
     fn open(&mut self, name: &str, cx: Context) {
+        self.write_command(name, '{', cx);
+    }
+
+    fn write_command(&mut self, name: &str, suffix: char, cx: Context) {
         self.leave_comment();
         self.buf.push('\\');
         self.buf.push_str(name);
         if cx.float {
             self.buf.push_str("FL");
         }
-        self.buf.push('{');
+        self.buf.push(suffix);
     }
 
     /// Starts a new line if the current line contains a comment, so that the

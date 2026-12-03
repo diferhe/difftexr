@@ -22,7 +22,7 @@ pub mod synctex;
 pub use markup::{Anchor, MathMarkup, Style};
 
 use markup::Context;
-use parse::{Env, Node, NodeKind};
+use parse::Node;
 
 /// Settings for [`diff`].
 #[derive(Debug, Clone, Default)]
@@ -95,7 +95,7 @@ pub fn text_commands(preamble: &str) -> Vec<TextCommand> {
 /// has none.
 pub fn preamble_of(text: &str) -> Option<&str> {
     let nodes = parse::parse(text);
-    find_document(&nodes).map(|(start, _)| &text[..start])
+    parse::find_document(&nodes).map(|(_, node, _)| &text[..node.span.start])
 }
 
 /// The result of [`diff`].
@@ -165,7 +165,7 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
     differ.add_text_commands(&options.text_commands);
     let cx = Context::default();
 
-    let Some((new_start, new_env)) = find_document(&new_nodes) else {
+    let Some((_, new_doc, new_env)) = parse::find_document(&new_nodes) else {
         differ.diff_blocks(&old_nodes, &new_nodes, cx);
         let (text, anchors) = differ.out.finish();
         return Diff {
@@ -174,10 +174,11 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
             anchors,
         };
     };
+    let new_start = new_doc.span.start;
     // If the old version is a fragment, compare its whole text with the new
     // document body.
-    let (old_preamble, old_body) = match find_document(&old_nodes) {
-        Some((old_start, old_env)) => (&old[..old_start], old_env.body.as_slice()),
+    let (old_preamble, old_body) = match parse::find_document(&old_nodes) {
+        Some((_, old_doc, old_env)) => (&old[..old_doc.span.start], old_env.body.as_slice()),
         None => ("", old_nodes.as_slice()),
     };
 
@@ -297,15 +298,6 @@ fn front_matter_repeats(old: &str, new: &str, options: &Options) -> Vec<String> 
         repeats.push(line);
     }
     repeats
-}
-
-/// Finds the top-level `document` environment. Returns where it starts in
-/// the source, which is also where the preamble ends.
-fn find_document(nodes: &[Node]) -> Option<(usize, &Env)> {
-    nodes.iter().find_map(|node| match &node.kind {
-        NodeKind::Env(env) if env.name == "document" => Some((node.span.start, env)),
-        _ => None,
-    })
 }
 
 #[cfg(test)]

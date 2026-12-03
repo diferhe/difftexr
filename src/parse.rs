@@ -91,6 +91,13 @@ pub struct Arg {
     pub body: Vec<Node>,
 }
 
+impl Arg {
+    /// Returns true if the closing delimiter of the argument is present.
+    pub fn is_closed(&self) -> bool {
+        self.inner.end < self.span.end
+    }
+}
+
 /// An environment from `\begin{name}` to `\end{name}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Env {
@@ -138,6 +145,18 @@ pub fn parse(src: &str) -> Vec<Node> {
         depth: 0,
     };
     parser.sequence(&Until::Eof)
+}
+
+/// Finds the top-level `document` environment. Returns its index in `nodes`,
+/// its node, and the environment itself.
+pub fn find_document(nodes: &[Node]) -> Option<(usize, &Node, &Env)> {
+    nodes
+        .iter()
+        .enumerate()
+        .find_map(|(index, node)| match &node.kind {
+            NodeKind::Env(env) if env.name == "document" => Some((index, node, env)),
+            _ => None,
+        })
 }
 
 /// What ends the sequence that is being parsed.
@@ -350,20 +369,26 @@ impl Parser<'_> {
         Command { name, head, args }
     }
 
+    /// Returns the first token index at or after `pos` that is neither space
+    /// nor a comment.
+    fn skip_ignorable(&self, mut pos: usize) -> usize {
+        while self
+            .tokens
+            .get(pos)
+            .is_some_and(|t| matches!(t.kind, TokenKind::Space | TokenKind::Comment))
+        {
+            pos += 1;
+        }
+        pos
+    }
+
     /// Parses arguments that follow the signature `pattern` (see
     /// [`commands::Spec::args`]). Spaces and comments before an argument are
     /// allowed, as in TeX.
     fn args(&mut self, pattern: &str) -> Vec<Arg> {
         let mut args = Vec::new();
         for (slot, letter) in pattern.chars().enumerate() {
-            let mut next = self.pos;
-            while self
-                .tokens
-                .get(next)
-                .is_some_and(|t| matches!(t.kind, TokenKind::Space | TokenKind::Comment))
-            {
-                next += 1;
-            }
+            let next = self.skip_ignorable(self.pos);
             let found = match letter {
                 'o' => self.is(next, TokenKind::Other, "["),
                 'm' => self
@@ -394,15 +419,11 @@ impl Parser<'_> {
     fn greedy_args(&mut self, allow_required: bool, skip_spaces: bool) -> Vec<Arg> {
         let mut args = Vec::new();
         loop {
-            let mut next = self.pos;
-            while skip_spaces
-                && self
-                    .tokens
-                    .get(next)
-                    .is_some_and(|t| matches!(t.kind, TokenKind::Space | TokenKind::Comment))
-            {
-                next += 1;
-            }
+            let next = if skip_spaces {
+                self.skip_ignorable(self.pos)
+            } else {
+                self.pos
+            };
             let optional = self.is(next, TokenKind::Other, "[");
             let required = allow_required
                 && self
