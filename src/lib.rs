@@ -225,7 +225,12 @@ pub(crate) fn diff_with_budget(
     let old_info = commands::PreambleInfo::new(old_preamble, old_preamble_nodes);
     let new_info = commands::PreambleInfo::new(new_preamble, new_preamble_nodes);
 
-    markup::mark_preamble(old_preamble, new_preamble, &mut differ.out, budget);
+    markup::mark_preamble(
+        old_preamble,
+        new_preamble,
+        &mut differ.out,
+        budget.for_preamble(),
+    );
     differ.out.raw(&preamble_extension(options));
     differ
         .out

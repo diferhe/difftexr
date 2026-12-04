@@ -70,14 +70,10 @@ struct Cli {
     /// When the limit is reached, difftexr still writes a valid diff, with
     /// coarser markup in the remaining changes. Passing 0 removes all time
     /// limits, which can be slow on large rewrites.
-    #[arg(
-        long,
-        value_name = "SECONDS",
-        env = "DIFFTEXR_TIME_LIMIT",
-        default_value = "10",
-        value_parser = parse_seconds
-    )]
-    time_limit: Duration,
+    ///
+    /// Default: DIFFTEXR_TIME_LIMIT if set, otherwise 10.
+    #[arg(long, value_name = "SECONDS", value_parser = parse_seconds)]
+    time_limit: Option<Duration>,
 }
 
 #[derive(Debug, Clone, clap::Args)]
@@ -178,14 +174,10 @@ enum Tool {
         /// When the limit is reached, difftexr still sends valid diffs, with
         /// coarser markup in the remaining changes. Passing 0 removes all time
         /// limits, which can be slow on large rewrites.
-        #[arg(
-            long,
-            value_name = "SECONDS",
-            env = "DIFFTEXR_TIME_LIMIT",
-            default_value = "2",
-            value_parser = parse_seconds
-        )]
-        time_limit: Duration,
+        ///
+        /// Default: DIFFTEXR_TIME_LIMIT if set, otherwise 2.
+        #[arg(long, value_name = "SECONDS", value_parser = parse_seconds)]
+        time_limit: Option<Duration>,
         /// The texpresso program to run.
         #[arg(long, env = "DIFFTEXR_TEXPRESSO", default_value = "texpresso")]
         texpresso: String,
@@ -255,6 +247,30 @@ cli_enum!(MathArg => difftexr::MathMarkup {
     /// that changed a lot are shown whole.
     Fine,
 });
+
+/// The time limit of a plain comparison, without --time-limit or
+/// DIFFTEXR_TIME_LIMIT.
+const CLI_TIME_LIMIT: Duration = Duration::from_secs(10);
+
+/// The time limit of one update of the texpresso preview, which has to keep
+/// up with typing.
+const TEXPRESSO_TIME_LIMIT: Duration = Duration::from_secs(2);
+
+/// Returns the time limit for the command that runs: `flag` if given, else
+/// DIFFTEXR_TIME_LIMIT if set, else `default`. The variable is read here and
+/// not by clap, so that an invalid value only stops a command that compares
+/// documents, and a flag on the command line always wins over it.
+fn resolve_time_limit(flag: Option<Duration>, default: Duration) -> Result<Duration> {
+    if let Some(limit) = flag {
+        return Ok(limit);
+    }
+    match std::env::var("DIFFTEXR_TIME_LIMIT") {
+        Ok(value) => parse_seconds(&value)
+            .map_err(|error| anyhow!("invalid DIFFTEXR_TIME_LIMIT {value:?}: {error}")),
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        Err(std::env::VarError::NotUnicode(_)) => bail!("DIFFTEXR_TIME_LIMIT is not valid text"),
+    }
+}
 
 const MAX_TIME_LIMIT_SECS: u64 = 1_000_000_000;
 
@@ -460,7 +476,10 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 }
                 None => Box::new(git_files?),
             };
-            let options = markup.to_options(false, *time_limit);
+            let options = markup.to_options(
+                false,
+                resolve_time_limit(*time_limit, TEXPRESSO_TIME_LIMIT)?,
+            );
             let code = proxy::run(texpresso, args, old, options)?;
             return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
         }
@@ -511,9 +530,10 @@ struct Comparison {
 fn compare(cli: &Cli, old: &Version, new: &Version) -> Result<Comparison> {
     let old_document = old.load(cli.flatten)?;
     let new_document = new.load(cli.flatten)?;
-    let options = cli
-        .markup
-        .to_options(cli.no_citation_markup, cli.time_limit);
+    let options = cli.markup.to_options(
+        cli.no_citation_markup,
+        resolve_time_limit(cli.time_limit, CLI_TIME_LIMIT)?,
+    );
     let result = difftexr::diff(&old_document.text, &new_document.text, &options);
     if result.is_fragment {
         eprintln!(
@@ -778,34 +798,27 @@ mod tests {
 
     #[test]
     fn cli_and_texpresso_use_their_own_time_limit_defaults() {
+        // Without a flag, the limit is left to resolve_time_limit, which
+        // picks the command's own default.
         let cli = Cli::try_parse_from(["difftexr", "old.tex", "new.tex"]).unwrap();
-        assert_eq!(cli.time_limit, Duration::from_secs(10));
-        assert_eq!(
-            cli.markup.to_options(false, cli.time_limit).time_limit,
-            Some(Duration::from_secs(10))
-        );
-
-        let unlimited =
-            Cli::try_parse_from(["difftexr", "--time-limit", "0", "old.tex", "new.tex"]).unwrap();
-        assert_eq!(
-            unlimited
-                .markup
-                .to_options(false, unlimited.time_limit)
-                .time_limit,
-            None
-        );
-
+        assert_eq!(cli.time_limit, None);
         let sub = Cli::try_parse_from(["difftexr", "texpresso", "--", "main.tex"]).unwrap();
-        let Some(Tool::Texpresso {
-            markup, time_limit, ..
-        }) = sub.command
-        else {
+        let Some(Tool::Texpresso { time_limit, .. }) = sub.command else {
             panic!("expected Texpresso subcommand");
         };
-        assert_eq!(time_limit, Duration::from_secs(2));
+        assert_eq!(time_limit, None);
+
+        // A flag wins over the default, and 0 means no limit.
+        let flag = Some(Duration::from_millis(500));
         assert_eq!(
-            markup.to_options(false, time_limit).time_limit,
-            Some(Duration::from_secs(2))
+            resolve_time_limit(flag, CLI_TIME_LIMIT).unwrap(),
+            Duration::from_millis(500)
         );
+        let unlimited =
+            Cli::try_parse_from(["difftexr", "--time-limit", "0", "old.tex", "new.tex"]).unwrap();
+        let limit = resolve_time_limit(unlimited.time_limit, CLI_TIME_LIMIT).unwrap();
+        assert_eq!(unlimited.markup.to_options(false, limit).time_limit, None);
+        assert_eq!(CLI_TIME_LIMIT, Duration::from_secs(10));
+        assert_eq!(TEXPRESSO_TIME_LIMIT, Duration::from_secs(2));
     }
 }

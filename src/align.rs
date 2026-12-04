@@ -60,6 +60,17 @@ impl Budget {
         }
     }
 
+    /// Returns the budget for the line-by-line comparison of the preamble.
+    /// It may take twice the usual share of one call, which is one second at
+    /// the 10-second default, as the preamble had before the limit became
+    /// configurable. The overall deadline still applies.
+    pub fn for_preamble(self) -> Self {
+        Self {
+            per_call: self.per_call.map(|share| share.saturating_mul(2)),
+            ..self
+        }
+    }
+
     /// Returns true once the overall deadline has passed.
     pub fn is_expired(&self) -> bool {
         self.deadline.is_some_and(|d| Instant::now() > d)
@@ -253,6 +264,18 @@ mod tests {
         let scores = [[0.9, 0.0], [0.0, 0.0]];
         let pairs = align(2, 2, |i, j| scores[i][j]);
         assert_eq!(pairs, vec![Pair::Both(0, 0), Pair::Old(1), Pair::New(1)]);
+    }
+
+    #[test]
+    fn the_preamble_gets_one_second_at_the_default() {
+        let budget = Budget::new(Some(Duration::from_secs(10)));
+        assert_eq!(budget.per_call, Some(Duration::from_millis(500)));
+        let preamble = budget.for_preamble();
+        assert_eq!(preamble.per_call, Some(Duration::from_secs(1)));
+        assert_eq!(preamble.deadline, budget.deadline);
+        // No limit stays no limit.
+        let unlimited = Budget::new(None).for_preamble();
+        assert_eq!((unlimited.deadline, unlimited.per_call), (None, None));
     }
 
     #[test]

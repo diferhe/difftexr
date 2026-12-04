@@ -616,7 +616,10 @@ fn accepts_and_validates_time_limit_across_cli_env_and_texpresso() {
 
     let main_help = stdout(&difftexr(&dir.0, &["--help"]));
     assert!(main_help.contains("--time-limit <SECONDS>"), "{main_help}");
-    assert!(main_help.contains("[default: 10]"), "{main_help}");
+    assert!(
+        main_help.contains("Default: DIFFTEXR_TIME_LIMIT if set, otherwise 10"),
+        "{main_help}"
+    );
 
     let short_help = stdout(&difftexr(&dir.0, &["-h"]));
     assert!(
@@ -630,7 +633,10 @@ fn accepts_and_validates_time_limit_across_cli_env_and_texpresso() {
         texpresso_help.contains("--time-limit <SECONDS>"),
         "{texpresso_help}"
     );
-    assert!(texpresso_help.contains("[default: 2]"), "{texpresso_help}");
+    assert!(
+        texpresso_help.contains("Default: DIFFTEXR_TIME_LIMIT if set, otherwise 2"),
+        "{texpresso_help}"
+    );
 
     for args in [
         &["--time-limit", "0", "old.tex", "new.tex"][..],
@@ -732,6 +738,41 @@ fn accepts_and_validates_time_limit_across_cli_env_and_texpresso() {
             .unwrap()
             .contains("\\\\DIFadd{Second}")
     );
+
+    // A flag on the subcommand also wins over an invalid DIFFTEXR_TIME_LIMIT,
+    // and commands that compare nothing ignore the variable.
+    let sub_override = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .env("FAKE_LOG", dir.0.join("log-override"))
+        .env("DIFFTEXR_TIME_LIMIT", "bad")
+        .args([
+            "texpresso",
+            "--time-limit",
+            "2",
+            "--texpresso",
+            fake.to_str().unwrap(),
+            "--",
+            "main.tex",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(sub_override.status.success(), "{sub_override:?}");
+    let capabilities = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .env("DIFFTEXR_TIME_LIMIT", "bad")
+        .args(["texpresso", "--texpresso", "true", "--", "-capabilities"])
+        .output()
+        .unwrap();
+    assert!(capabilities.status.success(), "{capabilities:?}");
+    let invalid = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .env("DIFFTEXR_TIME_LIMIT", "bad")
+        .args(["old.tex", "new.tex"])
+        .output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&invalid.stderr);
+    assert!(message.contains("invalid DIFFTEXR_TIME_LIMIT"), "{message}");
 
     let alias_bad = Command::new(&alias)
         .current_dir(&dir.0)
