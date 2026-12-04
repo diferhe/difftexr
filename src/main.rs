@@ -485,6 +485,13 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         }
         None => {}
     }
+    // The options, the time limit among them, are settled once, before the
+    // first comparison. An invalid DIFFTEXR_TIME_LIMIT then stops difftexr
+    // at the start, also with --watch, instead of failing every comparison.
+    let options = cli.markup.to_options(
+        cli.no_citation_markup,
+        resolve_time_limit(cli.time_limit, CLI_TIME_LIMIT)?,
+    );
     let (old, new) = match (&cli.git, cli.files.as_slice()) {
         (None, [old, new]) => (Version::on_disk(old), Version::on_disk(new)),
         (Some(revision), [main]) => {
@@ -503,10 +510,10 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             .output
             .as_deref()
             .expect("clap requires --output with --watch");
-        watch(cli, &old, &new, output)?;
+        watch(cli, &options, &old, &new, output)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let comparison = compare(cli, &old, &new)?;
+    let comparison = compare(cli, &options, &old, &new)?;
     match &cli.output {
         Some(path) => write_result(path, &comparison)?,
         None => io::stdout()
@@ -527,14 +534,15 @@ struct Comparison {
     line_map: Option<LineMap>,
 }
 
-fn compare(cli: &Cli, old: &Version, new: &Version) -> Result<Comparison> {
+fn compare(
+    cli: &Cli,
+    options: &difftexr::Options,
+    old: &Version,
+    new: &Version,
+) -> Result<Comparison> {
     let old_document = old.load(cli.flatten)?;
     let new_document = new.load(cli.flatten)?;
-    let options = cli.markup.to_options(
-        cli.no_citation_markup,
-        resolve_time_limit(cli.time_limit, CLI_TIME_LIMIT)?,
-    );
-    let result = difftexr::diff(&old_document.text, &new_document.text, &options);
+    let result = difftexr::diff(&old_document.text, &new_document.text, options);
     if result.is_fragment {
         eprintln!(
             "difftexr: warning: {} has no \\begin{{document}}; the document that \
@@ -653,7 +661,13 @@ fn write_atomically(path: &Path, text: &[u8]) -> Result<()> {
 /// Compares the two versions, writes the result to `output`, and does so
 /// again each time one of the files read from the disk changes. Runs until
 /// it is interrupted.
-fn watch(cli: &Cli, old: &Version, new: &Version, output: &Path) -> Result<()> {
+fn watch(
+    cli: &Cli,
+    options: &difftexr::Options,
+    old: &Version,
+    new: &Version,
+    output: &Path,
+) -> Result<()> {
     if old.disk_root.is_none() && new.disk_root.is_none() {
         bail!("--watch needs at least one version on the disk, not only git revisions");
     }
@@ -672,7 +686,7 @@ fn watch(cli: &Cli, old: &Version, new: &Version, output: &Path) -> Result<()> {
 
     loop {
         let started = Instant::now();
-        match compare(cli, old, new) {
+        match compare(cli, options, old, new) {
             Ok(comparison) => {
                 sources = comparison
                     .sources
@@ -807,6 +821,19 @@ mod tests {
             panic!("expected Texpresso subcommand");
         };
         assert_eq!(time_limit, None);
+
+        // Without a flag or DIFFTEXR_TIME_LIMIT, each command gets its own
+        // default. The variable is left alone if the environment sets it.
+        if std::env::var_os("DIFFTEXR_TIME_LIMIT").is_none() {
+            assert_eq!(
+                resolve_time_limit(None, CLI_TIME_LIMIT).unwrap(),
+                CLI_TIME_LIMIT
+            );
+            assert_eq!(
+                resolve_time_limit(None, TEXPRESSO_TIME_LIMIT).unwrap(),
+                TEXPRESSO_TIME_LIMIT
+            );
+        }
 
         // A flag wins over the default, and 0 means no limit.
         let flag = Some(Duration::from_millis(500));

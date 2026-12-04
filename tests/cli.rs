@@ -784,3 +784,29 @@ fn accepts_and_validates_time_limit_across_cli_env_and_texpresso() {
         .unwrap();
     assert!(!alias_bad.status.success());
 }
+
+#[test]
+fn watch_stops_at_once_on_an_invalid_time_limit() {
+    let dir = TempDir::new();
+    dir.write("old.tex", "Old.\n");
+    dir.write("new.tex", "New.\n");
+    let mut watch = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .env("DIFFTEXR_TIME_LIMIT", "bad")
+        .args(["--watch", "-o", "out.tex", "old.tex", "new.tex"])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stopped = wait_for(|| watch.try_wait().unwrap().is_some());
+    if !stopped {
+        watch.kill().unwrap();
+    }
+    assert!(
+        stopped,
+        "--watch kept running with an invalid DIFFTEXR_TIME_LIMIT"
+    );
+    let output = watch.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(message.contains("invalid DIFFTEXR_TIME_LIMIT"), "{message}");
+}
