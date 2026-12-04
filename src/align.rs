@@ -1,5 +1,5 @@
-//! Shared sequence alignment helpers for document, table, list, and math
-//! comparison.
+//! Shared sequence alignment helpers for preamble, document, table, list, and
+//! math comparison.
 
 use std::hash::Hash;
 use std::ops::Range;
@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use similar::{Algorithm, DiffOp, DiffTag};
 
-/// How long one call of the diff algorithm may run before it returns a
-/// result that is correct but not minimal.
-const TIME_LIMIT: Duration = Duration::from_millis(500);
+/// Each call of the diff algorithm may use at most one twentieth of the
+/// total budget, which is 500 ms at the 10-second default.
+const PER_CALL_SHARE: u32 = 20;
 
 /// Two items are only paired if their similarity is at least this high.
 /// Otherwise the old item is shown as deleted and the new one as added.
@@ -18,6 +18,65 @@ const PAIR_THRESHOLD: f64 = 0.4;
 /// The largest number of item pairs whose similarity is computed in one
 /// changed region. Larger regions are shown as deleted and then added.
 const MAX_PAIRS: usize = 10_000;
+
+/// Time budget for all alignment searches in one comparison.
+#[derive(Debug, Clone, Copy)]
+pub struct Budget {
+    deadline: Option<Instant>,
+    per_call: Option<Duration>,
+}
+
+impl Budget {
+    /// Starts a budget of `time_limit`, or an unlimited budget when
+    /// `time_limit` is `None`.
+    pub fn new(time_limit: Option<Duration>) -> Self {
+        let Some(limit) = time_limit else {
+            return Self {
+                deadline: None,
+                per_call: None,
+            };
+        };
+        let Some(deadline) = Instant::now().checked_add(limit) else {
+            return Self {
+                deadline: None,
+                per_call: None,
+            };
+        };
+        Self {
+            deadline: Some(deadline),
+            per_call: Some(limit / PER_CALL_SHARE),
+        }
+    }
+
+    /// A budget whose deadline has already passed, for tests.
+    #[cfg(test)]
+    pub fn expired() -> Self {
+        let past = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or_else(Instant::now);
+        Self {
+            deadline: Some(past),
+            per_call: Some(Duration::ZERO),
+        }
+    }
+
+    /// Returns true once the overall deadline has passed.
+    pub fn is_expired(&self) -> bool {
+        self.deadline.is_some_and(|d| Instant::now() > d)
+    }
+
+    /// Returns the deadline for one call of the diff algorithm, combining
+    /// the overall deadline and the per-call share.
+    fn call_deadline(&self) -> Option<Instant> {
+        let call = self.per_call.and_then(|d| Instant::now().checked_add(d));
+        match (self.deadline, call) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+}
 
 /// Wraps an optional comparison key so that items without a key never
 /// compare equal to any other item.
@@ -38,16 +97,14 @@ impl<K> Keyed<K> {
     }
 }
 
-/// Runs `algorithm` on `old` and `new`, bounded by both `deadline` and the
-/// per-call [`TIME_LIMIT`].
+/// Runs `algorithm` on `old` and `new`, bounded by `budget`.
 pub fn diff_slices<T: Hash + Eq>(
     algorithm: Algorithm,
     old: &[T],
     new: &[T],
-    deadline: Instant,
+    budget: Budget,
 ) -> Vec<DiffOp> {
-    let deadline = deadline.min(Instant::now() + TIME_LIMIT);
-    similar::capture_diff_slices_deadline(algorithm, old, new, Some(deadline))
+    similar::capture_diff_slices_deadline(algorithm, old, new, budget.call_deadline())
 }
 
 /// A stretch of the old and new sequences that is either equal or changed.
@@ -102,8 +159,8 @@ pub fn similarity(ops: &[DiffOp], old_len: usize, new_len: usize) -> f64 {
     2.0 * equal as f64 / (old_len + new_len) as f64
 }
 
-pub fn key_similarity<T: Hash + Eq>(old: &[T], new: &[T], deadline: Instant) -> f64 {
-    if Instant::now() >= deadline {
+pub fn key_similarity<T: Hash + Eq>(old: &[T], new: &[T], budget: Budget) -> f64 {
+    if budget.is_expired() {
         return 0.0;
     }
     let (shorter, longer) = (old.len().min(new.len()), old.len().max(new.len()));
@@ -116,7 +173,7 @@ pub fn key_similarity<T: Hash + Eq>(old: &[T], new: &[T], deadline: Instant) -> 
     if best_possible < PAIR_THRESHOLD {
         return 0.0;
     }
-    let ops = diff_slices(Algorithm::Myers, old, new, deadline);
+    let ops = diff_slices(Algorithm::Myers, old, new, budget);
     similarity(&ops, old.len(), new.len())
 }
 
@@ -202,5 +259,39 @@ mod tests {
     fn unpaired_old_items_come_first() {
         let pairs = align(1, 1, |_, _| 0.0);
         assert_eq!(pairs, vec![Pair::Old(0), Pair::New(0)]);
+    }
+
+    #[test]
+    fn budget_scales_per_call_share_and_handles_unbounded_and_overflow() {
+        let unlimited = Budget::new(None);
+        assert!(unlimited.deadline.is_none());
+        assert!(unlimited.per_call.is_none());
+        assert!(!unlimited.is_expired());
+        assert!(unlimited.call_deadline().is_none());
+
+        let ten = Budget::new(Some(Duration::from_secs(10)));
+        assert_eq!(ten.per_call, Some(Duration::from_millis(500)));
+        assert!(!ten.is_expired());
+        assert!(ten.call_deadline().unwrap() < ten.deadline.unwrap());
+
+        let two = Budget::new(Some(Duration::from_secs(2)));
+        assert_eq!(two.per_call, Some(Duration::from_millis(100)));
+
+        // When the overall deadline is closer than the per-call share,
+        // call_deadline caps at the overall deadline.
+        let soon = Instant::now() + Duration::from_millis(50);
+        let capped = Budget {
+            deadline: Some(soon),
+            per_call: Some(Duration::from_secs(5)),
+        };
+        assert_eq!(capped.call_deadline(), Some(soon));
+
+        let overflow = Budget::new(Some(Duration::MAX));
+        assert!(overflow.deadline.is_none());
+        assert!(overflow.per_call.is_none());
+
+        let expired = Budget::expired();
+        assert!(expired.is_expired());
+        assert_eq!(key_similarity(&["a", "b"], &["a", "b"], expired), 0.0);
     }
 }

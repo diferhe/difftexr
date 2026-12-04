@@ -81,7 +81,7 @@ impl Differ<'_> {
         let head = &self.new[n.head.clone()];
         let cite = |keys: &[String]| format!("{head}{{{}}}", keys.join(","));
         let mut display = String::new();
-        let ops = diff_slices(Algorithm::Myers, &old_keys, &new_keys, self.deadline);
+        let ops = diff_slices(Algorithm::Myers, &old_keys, &new_keys, self.budget);
         for op in &ops {
             let (old_range, new_range) = (op.old_range(), op.new_range());
             if op.tag() == DiffTag::Equal {
@@ -131,7 +131,7 @@ impl Differ<'_> {
         close: Range<usize>,
     ) -> bool {
         let Some(analysis) =
-            math::analyse(self.old, old_body, self.new, new_body, env, self.deadline)
+            math::analyse(self.old, old_body, self.new, new_body, env, self.budget)
         else {
             return false;
         };
@@ -258,7 +258,7 @@ impl Differ<'_> {
 
         let old_keys: Vec<String> = old_items.iter().map(|i| seq_key(self.old, i)).collect();
         let new_keys: Vec<String> = new_items.iter().map(|i| seq_key(self.new, i)).collect();
-        let ops = diff_slices(Algorithm::Patience, &old_keys, &new_keys, self.deadline);
+        let ops = diff_slices(Algorithm::Patience, &old_keys, &new_keys, self.budget);
 
         let mut item_written = false;
         for region in regions(&ops) {
@@ -282,9 +282,9 @@ impl Differ<'_> {
                         .iter()
                         .map(|i| leaves(self.new, i, fine_math))
                         .collect();
-                    let deadline = self.deadline;
+                    let budget = self.budget;
                     let pairs = align(old_items.len(), new_items.len(), |i, j| {
-                        key_similarity(&old_leaves[i], &new_leaves[j], deadline)
+                        key_similarity(&old_leaves[i], &new_leaves[j], budget)
                     });
                     let following = all_new_items.get(new.end).and_then(|i| start_of(i));
                     let places =
@@ -339,7 +339,7 @@ impl Differ<'_> {
         let new_rows = split_rows(new);
         let old_keys: Vec<String> = old_rows.iter().map(|r| row_key(self.old, r)).collect();
         let new_keys: Vec<String> = new_rows.iter().map(|r| row_key(self.new, r)).collect();
-        let ops = diff_slices(Algorithm::Patience, &old_keys, &new_keys, self.deadline);
+        let ops = diff_slices(Algorithm::Patience, &old_keys, &new_keys, self.budget);
 
         for region in regions(&ops) {
             match region {
@@ -361,10 +361,10 @@ impl Differ<'_> {
                         .iter()
                         .map(|r| leaves(self.new, r, fine_math))
                         .collect();
-                    let deadline = self.deadline;
+                    let budget = self.budget;
                     let pairs = align(old_rows.len(), new_rows.len(), |i, j| {
                         if cell_count(old_rows[i]) == cell_count(new_rows[j]) {
-                            key_similarity(&old_leaves[i], &new_leaves[j], deadline)
+                            key_similarity(&old_leaves[i], &new_leaves[j], budget)
                         } else {
                             0.0
                         }

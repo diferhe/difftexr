@@ -60,11 +60,16 @@ Options:
   `DIFFTEXR_TEXT_COMMANDS`. Macros that the preamble defines simply, such as
   `\newcommand{\red}[1]{\textcolor{red}{#1}}` or
   `\newcommand{\new}[1]{{\color{blue}#1}}`, are found without it.
+- `--time-limit SECONDS`: maximum seconds to spend searching for minimal
+  changes (default `10`, or `2` for `difftexr texpresso`), such as `0.5`.
+  When the limit is reached, difftexr still writes valid LaTeX with coarser
+  markup in the remaining changes. `0` removes all time limits, which can be
+  slow on large rewrites.
 
 The four markup options also read `DIFFTEXR_STYLE`,
 `DIFFTEXR_CITATION_MARKUP`, `DIFFTEXR_MATH_MARKUP`, and
 `DIFFTEXR_TEXT_COMMANDS` from the environment when they are not given on the
-command line.
+command line. `--time-limit` reads `DIFFTEXR_TIME_LIMIT` in the same way.
 
 If `new.tex` has no `\begin{document}`, difftexr treats it as a fragment and
 prints a warning. The document that includes the output must then define
@@ -121,6 +126,7 @@ and style with environment variables:
 | `DIFFTEXR_CITATION_MARKUP` | `whole`, `keys` or `off`           | `whole`     |
 | `DIFFTEXR_MATH_MARKUP` | `whole` or `fine`                        | `whole`     |
 | `DIFFTEXR_TEXT_COMMANDS` | macros whose argument is text, such as `red,note` | none |
+| `DIFFTEXR_TIME_LIMIT`  | seconds per preview update across changed files, or `0` for no limit | `2` |
 | `DIFFTEXR_TEXPRESSO`   | the texpresso program to start           | `texpresso` |
 
 Messages in texpresso's log, such as the line of a TeX error, refer to the

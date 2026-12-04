@@ -528,3 +528,81 @@ fn included_files_pick_up_external_edits_to_an_unopened_root() {
     let chapter = opened(&messages, &chapter_name).unwrap();
     assert!(chapter.contains("\\red{\\DIFadd{new}}"), "{chapter}");
 }
+
+#[test]
+fn expired_budget_flushes_multiple_files_and_keeps_synctex_lines_valid() {
+    let middle = (0..100)
+        .map(|i| format!("Same {i}.\n\n"))
+        .collect::<String>();
+    let old_main = format!(
+        "\\documentclass{{article}}\n\\begin{{document}}\nOld lead.\n\n{middle}\\input{{ch}}\n\\end{{document}}\n"
+    );
+    let new_main = format!(
+        "\\documentclass{{article}}\n\\begin{{document}}\nNew lead.\n\n{middle}Added tail.\n\\input{{ch}}\n\\end{{document}}\n"
+    );
+    let old_ch = format!("Old start.\n\n{middle}Old end.\n");
+    let new_ch = format!("New start.\n\n{middle}New end.\n");
+
+    let project = Project::new(&[("main.tex", &new_main), ("ch.tex", &new_ch)]);
+    let mut session = project.session(&[("main.tex", &old_main), ("ch.tex", &old_ch)]);
+    session.start();
+
+    session.handle_texpresso(sexp("(reset-sync)"));
+    let messages = session.flush_with_budget(Budget::expired());
+    let main_name = project.path("main.tex");
+    let ch_name = project.path("ch.tex");
+    let marked_main = opened(&messages, &main_name).unwrap();
+    let marked_ch = opened(&messages, &ch_name).unwrap();
+    // Under an expired budget, the unchanged middle paragraphs are not paired.
+    assert!(marked_main.contains("\\DIFadd{Same 50.}"), "{marked_main}");
+    assert!(marked_ch.contains("\\DIFadd{Same 50.}"), "{marked_ch}");
+
+    // Translating SyncTeX lines stays valid on both files after a coarse flush.
+    let expected_main_line = new_main
+        .lines()
+        .position(|l| l.contains("Added tail."))
+        .unwrap()
+        + 1;
+    let marked_main_line = marked_main
+        .lines()
+        .position(|l| l.contains("Added tail."))
+        .unwrap()
+        + 1;
+    let click = Value::message(
+        "synctex",
+        vec![
+            Value::Str(main_name.clone()),
+            Value::Int(marked_main_line as i64),
+            Value::Int(1),
+        ],
+        Format::Sexp,
+    );
+    assert_eq!(
+        session.handle_texpresso(click),
+        vec![Message::ToEditor(sexp(&format!(
+            "(synctex \"{main_name}\" {expected_main_line} -1)"
+        )))]
+    );
+
+    let expected_ch_line = new_ch.lines().position(|l| l.contains("New end.")).unwrap() + 1;
+    let marked_ch_line = marked_ch
+        .lines()
+        .position(|l| l.contains("New end."))
+        .unwrap()
+        + 1;
+    let ch_click = Value::message(
+        "synctex",
+        vec![
+            Value::Str(ch_name.clone()),
+            Value::Int(marked_ch_line as i64),
+            Value::Int(1),
+        ],
+        Format::Sexp,
+    );
+    assert_eq!(
+        session.handle_texpresso(ch_click),
+        vec![Message::ToEditor(sexp(&format!(
+            "(synctex \"{ch_name}\" {expected_ch_line} -1)"
+        )))]
+    );
+}

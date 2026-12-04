@@ -19,12 +19,12 @@ fn render(old: &str, new: &str, ops: &[Op]) -> String {
     out
 }
 
-fn far_future() -> Instant {
-    Instant::now() + std::time::Duration::from_secs(10)
+fn open_budget() -> Budget {
+    Budget::new(None)
 }
 
 fn fine(old: &str, new: &str, env: Option<&str>) -> Option<String> {
-    let analysis = analyse(old, 0..old.len(), new, 0..new.len(), env, far_future())?;
+    let analysis = analyse(old, 0..old.len(), new, 0..new.len(), env, open_budget())?;
     Some(render(old, new, &analysis.ops))
 }
 
@@ -111,12 +111,12 @@ fn deletes_and_adds_rows_of_alignments() {
 
 #[test]
 fn measures_how_much_changed() {
-    let small = analyse("a+b+c+d", 0..7, "a+b+c+e", 0..7, None, far_future()).unwrap();
+    let small = analyse("a+b+c+d", 0..7, "a+b+c+e", 0..7, None, open_budget()).unwrap();
     assert!(small.similarity > THRESHOLD, "{}", small.similarity);
-    let large = analyse("a+b", 0..3, "x-y", 0..3, None, far_future()).unwrap();
+    let large = analyse("a+b", 0..3, "x-y", 0..3, None, open_budget()).unwrap();
     assert!(large.similarity < THRESHOLD, "{}", large.similarity);
     // A changed script is a small change, not a change of the whole term.
-    let script = analyse("x^{2}+y", 0..7, "x^{3}+y", 0..7, None, far_future()).unwrap();
+    let script = analyse("x^{2}+y", 0..7, "x^{3}+y", 0..7, None, open_budget()).unwrap();
     assert!(script.similarity > THRESHOLD, "{}", script.similarity);
 }
 
@@ -147,7 +147,7 @@ fn fixes_found_in_review() {
         new,
         0..new.len(),
         Some("equation"),
-        far_future(),
+        open_budget(),
     )
     .unwrap();
     assert!(analysis.similarity < THRESHOLD, "{}", analysis.similarity);
@@ -228,10 +228,8 @@ fn expired_deadline_gives_up_but_finishes_with_valid_steps() {
         .join(" + ");
     let old = format!("a + {middle} + b");
     let new = format!("c + {middle} + d");
-    let open = Instant::now() + std::time::Duration::from_secs(60);
-    let expired = Instant::now()
-        .checked_sub(std::time::Duration::from_secs(1))
-        .unwrap_or_else(Instant::now);
+    let open = Budget::new(None);
+    let expired = Budget::expired();
 
     let searched = analyse(&old, 0..old.len(), &new, 0..new.len(), None, open).unwrap();
     let given_up = analyse(&old, 0..old.len(), &new, 0..new.len(), None, expired).unwrap();

@@ -18,11 +18,10 @@ mod parse;
 mod tests;
 
 use std::ops::Range;
-use std::time::Instant;
 
 use similar::Algorithm;
 
-use crate::align::{Keyed, Region, diff_slices, regions};
+use crate::align::{Budget, Keyed, Region, diff_slices, regions};
 use crate::lex::{self, TokenKind};
 
 use self::parse::{
@@ -97,7 +96,7 @@ pub fn analyse(
     new: &str,
     new_body: Range<usize>,
     env: Option<&str>,
-    deadline: Instant,
+    budget: Budget,
 ) -> Option<Analysis> {
     let (numbered, row_edits) = env.map_or((false, false), display_rows);
     let old_tokens = math_tokens(old, old_body.clone());
@@ -112,7 +111,7 @@ pub fn analyse(
     let mut analyser = Analyser {
         old,
         new,
-        deadline,
+        budget,
         ops: Vec::new(),
         pending: Vec::new(),
         cursor: new_body.start,
@@ -320,7 +319,7 @@ fn head(src: &str, piece: &Piece) -> Option<String> {
 struct Analyser<'a> {
     old: &'a str,
     new: &'a str,
-    deadline: Instant,
+    budget: Budget,
     ops: Vec<Op>,
     /// Deletions that wait for the next piece of new source that is not
     /// whitespace. Placing them there keeps a commented-out deletion from
@@ -465,7 +464,7 @@ impl Analyser<'_> {
             .collect();
         let old_keys: Vec<String> = old.iter().map(|p| piece_key(self.old, p)).collect();
         let new_keys: Vec<String> = new.iter().map(|p| piece_key(self.new, p)).collect();
-        let ops = diff_slices(Algorithm::Myers, &old_keys, &new_keys, self.deadline);
+        let ops = diff_slices(Algorithm::Myers, &old_keys, &new_keys, self.budget);
         for region in regions(&ops) {
             match region {
                 Region::Equal { new: new_range, .. } => {
@@ -497,7 +496,7 @@ impl Analyser<'_> {
             .enumerate()
             .map(|(i, p)| Keyed::new(i, head(self.new, p)))
             .collect();
-        let ops = diff_slices(Algorithm::Myers, &old_heads, &new_heads, self.deadline);
+        let ops = diff_slices(Algorithm::Myers, &old_heads, &new_heads, self.budget);
         for region in regions(&ops) {
             match region {
                 Region::Equal {
@@ -612,7 +611,7 @@ impl Analyser<'_> {
             .iter()
             .map(|r| key(&self.new[r.content.clone()]))
             .collect();
-        let ops = diff_slices(Algorithm::Patience, &old_keys, &new_keys, self.deadline);
+        let ops = diff_slices(Algorithm::Patience, &old_keys, &new_keys, self.budget);
         for region in regions(&ops) {
             match region {
                 Region::Equal {

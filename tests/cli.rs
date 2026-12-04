@@ -599,3 +599,147 @@ fn main_command_reads_and_validates_difftexr_style_from_env() {
     let message = String::from_utf8_lossy(&invalid.stderr);
     assert!(message.contains("invalid"), "{message}");
 }
+
+#[test]
+fn accepts_and_validates_time_limit_across_cli_env_and_texpresso() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = TempDir::new();
+    dir.write(
+        "old.tex",
+        "\\documentclass{article}\n\\begin{document}\nOld.\n\\end{document}\n",
+    );
+    dir.write(
+        "new.tex",
+        "\\documentclass{article}\n\\begin{document}\nNew.\n\\end{document}\n",
+    );
+
+    let main_help = stdout(&difftexr(&dir.0, &["--help"]));
+    assert!(main_help.contains("--time-limit <SECONDS>"), "{main_help}");
+    assert!(main_help.contains("[default: 10]"), "{main_help}");
+
+    let short_help = stdout(&difftexr(&dir.0, &["-h"]));
+    assert!(
+        short_help
+            .contains("Maximum seconds to spend searching for minimal changes, or 0 for no limit"),
+        "{short_help}"
+    );
+
+    let texpresso_help = stdout(&difftexr(&dir.0, &["texpresso", "--help"]));
+    assert!(
+        texpresso_help.contains("--time-limit <SECONDS>"),
+        "{texpresso_help}"
+    );
+    assert!(texpresso_help.contains("[default: 2]"), "{texpresso_help}");
+
+    for args in [
+        &["--time-limit", "0", "old.tex", "new.tex"][..],
+        &["--time-limit", "0.5", "old.tex", "new.tex"][..],
+    ] {
+        let text = stdout(&difftexr(&dir.0, args));
+        assert!(text.contains("\\DIFadd{New}"), "{text}");
+    }
+
+    let from_env = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .env("DIFFTEXR_TIME_LIMIT", "0.5")
+        .args(["old.tex", "new.tex"])
+        .output()
+        .unwrap();
+    assert!(stdout(&from_env).contains("\\DIFadd{New}"));
+
+    // An explicit flag on the command line overrides DIFFTEXR_TIME_LIMIT.
+    let overridden = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .env("DIFFTEXR_TIME_LIMIT", "bad")
+        .args(["--time-limit", "2", "old.tex", "new.tex"])
+        .output()
+        .unwrap();
+    assert!(stdout(&overridden).contains("\\DIFadd{New}"));
+
+    for bad_arg in ["--time-limit=-1", "--time-limit="] {
+        let failed = difftexr(&dir.0, &[bad_arg, "old.tex", "new.tex"]);
+        assert!(!failed.status.success(), "{bad_arg} unexpectedly succeeded");
+    }
+    for bad_env in ["", "-0", "1e-999", "nan", "9999999999"] {
+        let failed = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+            .current_dir(&dir.0)
+            .env("DIFFTEXR_TIME_LIMIT", bad_env)
+            .args(["old.tex", "new.tex"])
+            .output()
+            .unwrap();
+        assert!(
+            !failed.status.success(),
+            "DIFFTEXR_TIME_LIMIT={bad_env:?} unexpectedly succeeded"
+        );
+    }
+
+    // Both `difftexr texpresso` and the `difftexr-texpresso` alias accept the
+    // time limit from flags and from DIFFTEXR_TIME_LIMIT.
+    dir.write(
+        "main.tex",
+        "\\documentclass{article}\n\\begin{document}\nFirst.\n\\end{document}\n",
+    );
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "one"]);
+    dir.write(
+        "main.tex",
+        "\\documentclass{article}\n\\begin{document}\nSecond.\n\\end{document}\n",
+    );
+    dir.write("fake-texpresso", FAKE_TEXPRESSO);
+    let fake = dir.0.join("fake-texpresso");
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let log_sub = dir.0.join("log-sub");
+    let sub_out = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .env("FAKE_LOG", &log_sub)
+        .args([
+            "texpresso",
+            "--time-limit",
+            "0.5",
+            "--texpresso",
+            fake.to_str().unwrap(),
+            "--",
+            "main.tex",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(sub_out.status.success(), "{sub_out:?}");
+    assert!(
+        fs::read_to_string(&log_sub)
+            .unwrap()
+            .contains("\\\\DIFadd{Second}")
+    );
+
+    let alias = dir.0.join("difftexr-texpresso");
+    symlink(env!("CARGO_BIN_EXE_difftexr"), &alias).unwrap();
+    let log_alias = dir.0.join("log-alias");
+    let alias_out = Command::new(&alias)
+        .current_dir(&dir.0)
+        .env("FAKE_LOG", &log_alias)
+        .env("DIFFTEXR_TEXPRESSO", &fake)
+        .env("DIFFTEXR_TIME_LIMIT", "0.5")
+        .arg("main.tex")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(alias_out.status.success(), "{alias_out:?}");
+    assert!(
+        fs::read_to_string(&log_alias)
+            .unwrap()
+            .contains("\\\\DIFadd{Second}")
+    );
+
+    let alias_bad = Command::new(&alias)
+        .current_dir(&dir.0)
+        .env("DIFFTEXR_TEXPRESSO", &fake)
+        .env("DIFFTEXR_TIME_LIMIT", "1e-999")
+        .arg("main.tex")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!alias_bad.status.success());
+}

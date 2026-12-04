@@ -374,7 +374,7 @@ pub fn preamble_extension(style: Style, math: MathMarkup, citation_keys: bool) -
 /// Writes the new preamble with the lines that differ from the old one
 /// marked the way latexdiff marks them. A new line gets ` %DIF > ` at its
 /// end. An old line is kept as a comment that starts with `%DIF < `.
-pub fn mark_preamble(old: &str, new: &str, out: &mut Writer) {
+pub fn mark_preamble(old: &str, new: &str, out: &mut Writer, budget: crate::align::Budget) {
     let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
     let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
     let old_keys: Vec<&str> = old_lines.iter().map(|l| l.trim_end()).collect();
@@ -387,15 +387,7 @@ pub fn mark_preamble(old: &str, new: &str, out: &mut Writer) {
         offset += line.len();
     }
 
-    // Preambles are short, but a time limit still keeps a pathological one
-    // from stalling the whole comparison.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-    let ops = similar::capture_diff_slices_deadline(
-        similar::Algorithm::Myers,
-        &old_keys,
-        &new_keys,
-        Some(deadline),
-    );
+    let ops = crate::align::diff_slices(similar::Algorithm::Myers, &old_keys, &new_keys, budget);
     for op in ops {
         if op.tag() != similar::DiffTag::Equal {
             for line in &old_lines[op.old_range()] {
@@ -455,11 +447,46 @@ mod tests {
             "\\usepackage{a}\n\\usepackage{b}\n",
             "\\usepackage{a}\n\\usepackage{c}\n",
             &mut writer,
+            crate::align::Budget::new(None),
         );
         let (marked, _) = writer.finish();
         assert_eq!(
             marked,
             "\\usepackage{a}\n%DIF < \\usepackage{b}\n\\usepackage{c} %DIF > \n"
         );
+    }
+
+    #[test]
+    fn mark_preamble_honours_expired_budget_and_keeps_valid_lines() {
+        let middle = (0..100)
+            .map(|i| format!("\\newcommand{{\\m{i}}}{{{i}}}\n"))
+            .collect::<String>();
+        let old = format!("\\usepackage{{old}}\n{middle}\\title{{Old}}\n");
+        let new = format!("\\usepackage{{new}}\n{middle}\\title{{New}}\n");
+
+        let mut open = Writer::default();
+        mark_preamble(&old, &new, &mut open, crate::align::Budget::new(None));
+        let (searched, _) = open.finish();
+        assert!(searched.contains("\n\\newcommand{\\m50}{50}\n"));
+
+        let mut expired = Writer::default();
+        mark_preamble(&old, &new, &mut expired, crate::align::Budget::expired());
+        let (given_up, anchors) = expired.finish();
+        assert!(given_up.contains("%DIF < \\newcommand{\\m50}{50}\n"));
+        assert!(given_up.contains("\\newcommand{\\m50}{50} %DIF > \n"));
+
+        // Stripping deleted comment lines and added markers recovers `new`.
+        let restored: String = given_up
+            .lines()
+            .filter(|line| !line.starts_with("%DIF < "))
+            .map(|line| format!("{}\n", line.strip_suffix(" %DIF > ").unwrap_or(line)))
+            .collect();
+        assert_eq!(restored, new);
+        for anchor in anchors {
+            assert_eq!(
+                given_up[anchor.output..anchor.output + anchor.len],
+                new[anchor.source..anchor.source + anchor.len]
+            );
+        }
     }
 }

@@ -221,3 +221,90 @@ fn preamble_comments_do_not_hide_deleted_citations() {
     let out = crate::diff(old, new, &crate::Options::default()).text;
     assert!(out.contains("\\DIFdelFL{\\citep{alpha}"), "{out}");
 }
+
+#[test]
+fn expired_budget_keeps_lists_and_tables_valid() {
+    let middle_items = (0..40)
+        .map(|i| format!("\\item Same item {i}\n"))
+        .collect::<String>();
+    let old_list = format!("\\item Removed first\n{middle_items}\\item Old last\n");
+    let new_list = format!("\\item Added first\n{middle_items}\\item New last\n");
+
+    // When the budget expires inside diff_list, unpaired deleted items come
+    // before the first live \item and are commented out completely.
+    let options = crate::Options::default();
+    let old_list_nodes = crate::parse::parse(&old_list);
+    let new_list_nodes = crate::parse::parse(&new_list);
+    let mut list_differ = super::Differ::new(
+        &old_list,
+        &new_list,
+        &options,
+        crate::align::Budget::expired(),
+    );
+    list_differ.diff_list(
+        &old_list_nodes,
+        &new_list_nodes,
+        crate::markup::Context::default(),
+    );
+    let (list_text, list_anchors) = list_differ.out.finish();
+    assert!(!list_text.contains("\\DIFdel{"), "{list_text}");
+    assert!(
+        list_text.contains("%DIFDELCMD < \\item Removed first"),
+        "{list_text}"
+    );
+    assert!(list_text.contains("\\DIFadd{Added first"), "{list_text}");
+    for anchor in &list_anchors {
+        assert_eq!(
+            list_text[anchor.output..anchor.output + anchor.len],
+            new_list[anchor.source..anchor.source + anchor.len]
+        );
+    }
+
+    // When the budget expires inside diff_table, unpaired deleted rows are
+    // commented out rather than typeset as extra rows.
+    let middle_rows = (0..40)
+        .map(|i| format!("r{i} & v{i} \\\\\n"))
+        .collect::<String>();
+    let old_rows = format!("a & 1 \\\\\n{middle_rows}b & 2 \\\\\n");
+    let new_rows = format!("c & 3 \\\\\n{middle_rows}d & 4 \\\\\n");
+    let old_row_nodes = crate::parse::parse(&old_rows);
+    let new_row_nodes = crate::parse::parse(&new_rows);
+    let mut table_differ = super::Differ::new(
+        &old_rows,
+        &new_rows,
+        &options,
+        crate::align::Budget::expired(),
+    );
+    table_differ.diff_table(
+        &old_row_nodes,
+        &new_row_nodes,
+        crate::markup::Context::default(),
+    );
+    let (table_text, table_anchors) = table_differ.out.finish();
+    assert!(!table_text.contains("\\DIFdel{"), "{table_text}");
+    assert!(table_text.contains("%DIFDELCMD < a & 1"), "{table_text}");
+    for anchor in &table_anchors {
+        assert_eq!(
+            table_text[anchor.output..anchor.output + anchor.len],
+            new_rows[anchor.source..anchor.source + anchor.len]
+        );
+    }
+
+    // At the whole-document level, an expired budget comments out the old
+    // environment delimiters and keeps anchors valid.
+    let old_doc = format!("\\begin{{itemize}}\n{old_list}\\end{{itemize}}\n");
+    let new_doc = format!("\\begin{{itemize}}\n{new_list}\\end{{itemize}}\n");
+    let doc_res = crate::diff_with_budget(
+        &old_doc,
+        &new_doc,
+        &options,
+        crate::align::Budget::expired(),
+    );
+    assert!(doc_res.text.contains("%DIFDELCMD < \\begin{itemize}"));
+    for anchor in &doc_res.anchors {
+        assert_eq!(
+            doc_res.text[anchor.output..anchor.output + anchor.len],
+            new_doc[anchor.source..anchor.source + anchor.len]
+        );
+    }
+}

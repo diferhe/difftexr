@@ -64,6 +64,20 @@ struct Cli {
     no_citation_markup: bool,
     #[command(flatten)]
     markup: MarkupArgs,
+    /// Maximum seconds to spend searching for minimal changes, or 0 for no
+    /// limit.
+    ///
+    /// When the limit is reached, difftexr still writes a valid diff, with
+    /// coarser markup in the remaining changes. Passing 0 removes all time
+    /// limits, which can be slow on large rewrites.
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        env = "DIFFTEXR_TIME_LIMIT",
+        default_value = "10",
+        value_parser = parse_seconds
+    )]
+    time_limit: Duration,
 }
 
 #[derive(Debug, Clone, clap::Args)]
@@ -106,7 +120,7 @@ struct MarkupArgs {
 }
 
 impl MarkupArgs {
-    fn to_options(&self, no_citation_markup: bool) -> difftexr::Options {
+    fn to_options(&self, no_citation_markup: bool, time_limit: Duration) -> difftexr::Options {
         difftexr::Options {
             style: self.style.into(),
             citation_markup: if no_citation_markup {
@@ -120,6 +134,7 @@ impl MarkupArgs {
                 .iter()
                 .map(|n| difftexr::TextCommand::new(n))
                 .collect(),
+            time_limit: (!time_limit.is_zero()).then_some(time_limit),
         }
     }
 }
@@ -157,6 +172,20 @@ enum Tool {
         git: String,
         #[command(flatten)]
         markup: MarkupArgs,
+        /// Maximum seconds to spend searching for minimal changes in one
+        /// update, or 0 for no limit.
+        ///
+        /// When the limit is reached, difftexr still sends valid diffs, with
+        /// coarser markup in the remaining changes. Passing 0 removes all time
+        /// limits, which can be slow on large rewrites.
+        #[arg(
+            long,
+            value_name = "SECONDS",
+            env = "DIFFTEXR_TIME_LIMIT",
+            default_value = "2",
+            value_parser = parse_seconds
+        )]
+        time_limit: Duration,
         /// The texpresso program to run.
         #[arg(long, env = "DIFFTEXR_TEXPRESSO", default_value = "texpresso")]
         texpresso: String,
@@ -226,6 +255,55 @@ cli_enum!(MathArg => difftexr::MathMarkup {
     /// that changed a lot are shown whole.
     Fine,
 });
+
+const MAX_TIME_LIMIT_SECS: u64 = 1_000_000_000;
+
+/// Parses a non-negative decimal number of seconds without going through
+/// floating point, so tiny values in scientific notation cannot underflow to
+/// zero.
+fn parse_seconds(text: &str) -> std::result::Result<Duration, String> {
+    let trimmed = text.trim();
+    if trimmed.starts_with('-') {
+        return Err("time limit cannot be negative (use 0 for no limit)".to_owned());
+    }
+    let (whole, frac) = match trimmed.split_once('.') {
+        Some((w, f)) => (w, f),
+        None => (trimmed, ""),
+    };
+    let has_digits = !whole.is_empty() || !frac.is_empty();
+    if !has_digits
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || !frac.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err("expected a non-negative number of seconds, such as 10, 0.5, or 0".to_owned());
+    }
+    let secs: u64 = if whole.is_empty() {
+        0
+    } else {
+        whole.parse().map_err(|_| {
+            format!("time limit exceeds {MAX_TIME_LIMIT_SECS} seconds (use 0 for no limit)")
+        })?
+    };
+    if secs > MAX_TIME_LIMIT_SECS
+        || (secs == MAX_TIME_LIMIT_SECS && frac.bytes().any(|b| b != b'0'))
+    {
+        return Err(format!(
+            "time limit exceeds {MAX_TIME_LIMIT_SECS} seconds (use 0 for no limit)"
+        ));
+    }
+    let mut nanos: u32 = 0;
+    let mut scale: u32 = 100_000_000;
+    for &digit in frac.as_bytes().iter().take(9) {
+        nanos += u32::from(digit - b'0') * scale;
+        scale /= 10;
+    }
+    // Keep positive sub-nanosecond values such as 0.0000000001 positive,
+    // because Duration::ZERO means no time limit on the command line.
+    if secs == 0 && nanos == 0 && frac.bytes().any(|b| b != b'0') {
+        nanos = 1;
+    }
+    Ok(Duration::new(secs, nanos))
+}
 
 /// The old version of a document whose root document comes from a file of
 /// its own, such as `old.tex`, and whose other files come from `rest`.
@@ -338,6 +416,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         Some(Tool::Texpresso {
             git,
             markup,
+            time_limit,
             texpresso,
             old: old_root,
             args,
@@ -381,7 +460,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 }
                 None => Box::new(git_files?),
             };
-            let options = markup.to_options(false);
+            let options = markup.to_options(false, *time_limit);
             let code = proxy::run(texpresso, args, old, options)?;
             return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
         }
@@ -432,7 +511,9 @@ struct Comparison {
 fn compare(cli: &Cli, old: &Version, new: &Version) -> Result<Comparison> {
     let old_document = old.load(cli.flatten)?;
     let new_document = new.load(cli.flatten)?;
-    let options = cli.markup.to_options(cli.no_citation_markup);
+    let options = cli
+        .markup
+        .to_options(cli.no_citation_markup, cli.time_limit);
     let result = difftexr::diff(&old_document.text, &new_document.text, &options);
     if result.is_fragment {
         eprintln!(
@@ -644,4 +725,87 @@ fn canonical(path: &Path) -> PathBuf {
             _ => path.to_owned(),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_plain_decimal_seconds_and_rejects_invalid_values() {
+        assert_eq!(parse_seconds("0"), Ok(Duration::ZERO));
+        assert_eq!(parse_seconds("0.0"), Ok(Duration::ZERO));
+        assert_eq!(parse_seconds("00.000"), Ok(Duration::ZERO));
+        assert_eq!(parse_seconds("0.5"), Ok(Duration::from_millis(500)));
+        assert_eq!(parse_seconds(".5"), Ok(Duration::from_millis(500)));
+        assert_eq!(parse_seconds("5."), Ok(Duration::from_secs(5)));
+        assert_eq!(parse_seconds("10"), Ok(Duration::from_secs(10)));
+        assert_eq!(parse_seconds(" 2.25 "), Ok(Duration::from_millis(2250)));
+        assert_eq!(parse_seconds("0.000000001"), Ok(Duration::from_nanos(1)));
+        assert_eq!(parse_seconds("0.0000000001"), Ok(Duration::from_nanos(1)));
+        assert_eq!(
+            parse_seconds("1000000000"),
+            Ok(Duration::from_secs(1_000_000_000))
+        );
+        assert_eq!(
+            parse_seconds("1000000000.0"),
+            Ok(Duration::from_secs(1_000_000_000))
+        );
+
+        for invalid in [
+            "",
+            "   ",
+            ".",
+            "1.2.3",
+            "-1",
+            "-0",
+            "+1",
+            "1e5",
+            "1e-999",
+            "-1e-999",
+            "nan",
+            "inf",
+            "1000000000.1",
+            "9999999999",
+            "abc",
+        ] {
+            assert!(
+                parse_seconds(invalid).is_err(),
+                "{invalid:?} was unexpectedly accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn cli_and_texpresso_use_their_own_time_limit_defaults() {
+        let cli = Cli::try_parse_from(["difftexr", "old.tex", "new.tex"]).unwrap();
+        assert_eq!(cli.time_limit, Duration::from_secs(10));
+        assert_eq!(
+            cli.markup.to_options(false, cli.time_limit).time_limit,
+            Some(Duration::from_secs(10))
+        );
+
+        let unlimited =
+            Cli::try_parse_from(["difftexr", "--time-limit", "0", "old.tex", "new.tex"]).unwrap();
+        assert_eq!(
+            unlimited
+                .markup
+                .to_options(false, unlimited.time_limit)
+                .time_limit,
+            None
+        );
+
+        let sub = Cli::try_parse_from(["difftexr", "texpresso", "--", "main.tex"]).unwrap();
+        let Some(Tool::Texpresso {
+            markup, time_limit, ..
+        }) = sub.command
+        else {
+            panic!("expected Texpresso subcommand");
+        };
+        assert_eq!(time_limit, Duration::from_secs(2));
+        assert_eq!(
+            markup.to_options(false, time_limit).time_limit,
+            Some(Duration::from_secs(2))
+        );
+    }
 }

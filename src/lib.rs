@@ -22,10 +22,15 @@ pub mod synctex;
 
 pub use markup::{Anchor, MathMarkup, Style};
 
+use std::time::Duration;
+
 use markup::Context;
 
+/// Default [`Options::time_limit`] for [`diff`]: ten seconds.
+pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(10);
+
 /// Settings for [`diff`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Options {
     pub style: Style,
     /// How changed citations and similar commands are marked.
@@ -37,6 +42,28 @@ pub struct Options {
     /// new preamble defines in a simple way are found without this (see
     /// [`text_commands`]).
     pub text_commands: Vec<TextCommand>,
+    /// Maximum time to spend searching for minimal changes, or `None` for no
+    /// limit.
+    ///
+    /// This budget bounds alignment searches only. Lexing, parsing, building
+    /// keys, and writing the output always finish, so [`diff`] still returns
+    /// valid LaTeX with coarser markup when the budget runs out. `None`
+    /// removes all time limits on those searches, which can be slow on large
+    /// rewrites. [`Options::default`] sets this to
+    /// `Some(DEFAULT_TIME_LIMIT)`.
+    pub time_limit: Option<Duration>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            style: Style::default(),
+            citation_markup: CitationMarkup::default(),
+            math_markup: MathMarkup::default(),
+            text_commands: Vec::new(),
+            time_limit: Some(DEFAULT_TIME_LIMIT),
+        }
+    }
 }
 
 /// How changed citations are marked.
@@ -159,9 +186,18 @@ pub fn preamble_extension(options: &Options) -> String {
 
 /// Compares `old` with `new` and returns `new` with the changes marked up.
 pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
+    diff_with_budget(old, new, options, align::Budget::new(options.time_limit))
+}
+
+pub(crate) fn diff_with_budget(
+    old: &str,
+    new: &str,
+    options: &Options,
+    budget: align::Budget,
+) -> Diff {
     let old_nodes = parse::parse(old);
     let new_nodes = parse::parse(new);
-    let mut differ = diff::Differ::new(old, new, options);
+    let mut differ = diff::Differ::new(old, new, options, budget);
     let cx = Context::default();
 
     let Some((new_doc_index, new_doc, new_env)) = parse::find_document(&new_nodes) else {
@@ -189,7 +225,7 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
     let old_info = commands::PreambleInfo::new(old_preamble, old_preamble_nodes);
     let new_info = commands::PreambleInfo::new(new_preamble, new_preamble_nodes);
 
-    markup::mark_preamble(old_preamble, new_preamble, &mut differ.out);
+    markup::mark_preamble(old_preamble, new_preamble, &mut differ.out, budget);
     differ.out.raw(&preamble_extension(options));
     differ
         .out
@@ -198,7 +234,7 @@ pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
     // removes together with the line break after them. That gives back the
     // original only if the body starts with a line break.
     if new[new_env.begin.end..].starts_with('\n') {
-        for line in front_matter_repeats(&old_info, &new_info, options) {
+        for line in front_matter_repeats(&old_info, &new_info, options, budget) {
             differ.out.raw("\n");
             differ.out.raw(&line);
             differ.out.raw("%DIFAUXCMD");
@@ -236,6 +272,7 @@ fn front_matter_repeats(
     old: &commands::PreambleInfo,
     new: &commands::PreambleInfo,
     options: &Options,
+    budget: align::Budget,
 ) -> Vec<String> {
     let Some(class) = new.class_name() else {
         return Vec::new();
@@ -274,7 +311,7 @@ fn front_matter_repeats(
         if old.src[o.clone()] == new.src[n.clone()] {
             continue;
         }
-        let marked = diff(&old.src[o], &new.src[n], &options).text;
+        let marked = diff_with_budget(&old.src[o], &new.src[n], &options, budget).text;
         if marked.contains('%') || marked.contains("\n\n") {
             continue;
         }
@@ -353,5 +390,63 @@ mod tests {
         let text = diff(&old, &new, &Options::default()).text;
         let line = text.lines().find(|l| l.ends_with("%DIFAUXCMD")).unwrap();
         assert!(line.contains("\u{a0}Title"), "{line}");
+    }
+
+    #[test]
+    fn default_options_set_ten_second_time_limit_and_none_is_accepted() {
+        assert_eq!(Options::default().time_limit, Some(DEFAULT_TIME_LIMIT));
+        let old = document("\\documentclass{article}\n\\title{Old title}\n");
+        let new = document("\\documentclass{article}\n\\title{New title}\n");
+        let unlimited = Options {
+            time_limit: None,
+            ..Options::default()
+        };
+        let result = diff(&old, &new, &unlimited);
+        assert!(
+            result
+                .text
+                .contains("\\DIFadd{New }\\DIFaddend title}%DIFAUXCMD\n"),
+            "{}",
+            result.text
+        );
+        for anchor in &result.anchors {
+            assert_eq!(
+                result.text[anchor.output..anchor.output + anchor.len],
+                new[anchor.source..anchor.source + anchor.len]
+            );
+        }
+    }
+
+    #[test]
+    fn front_matter_repeats_share_the_document_budget() {
+        let middle = (0..100)
+            .map(|i| format!("w{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let old = document(&format!(
+            "\\documentclass{{article}}\n\\title{{a {middle} b}}\n"
+        ));
+        let new = document(&format!(
+            "\\documentclass{{article}}\n\\title{{c {middle} d}}\n"
+        ));
+        let open = diff_with_budget(&old, &new, &Options::default(), align::Budget::new(None));
+        let open_repeat = open
+            .text
+            .lines()
+            .find(|l| l.ends_with("%DIFAUXCMD"))
+            .unwrap();
+        assert!(open_repeat.contains(" w50 "), "{open_repeat}");
+
+        // Even though Options::default() has a 10-second time_limit, passing an
+        // expired budget into diff_with_budget stops similarity pairing for
+        // \title, so the old \title is commented out with %DIFDELCMD and
+        // front_matter_repeats omits the repeat instead of emitting a broken
+        // multi-line %DIFAUXCMD block.
+        let expired = diff_with_budget(&old, &new, &Options::default(), align::Budget::expired());
+        assert!(
+            !expired.text.contains("%DIFAUXCMD"),
+            "front_matter_repeats ignored the document budget: {}",
+            expired.text
+        );
     }
 }

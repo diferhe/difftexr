@@ -23,21 +23,17 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::time::{Duration, Instant};
 
 use similar::{Algorithm, DiffTag};
 
-use crate::align::{Keyed, Pair, Region, align, diff_slices, key_similarity, regions, similarity};
+use crate::align::{
+    Budget, Keyed, Pair, Region, align, diff_slices, key_similarity, regions, similarity,
+};
 use crate::commands::{self, EnvClass, Safety};
 use crate::markup::{Context, Writer};
 use crate::parse::{ArgKind, Command, Env, Node, NodeKind};
 
 use self::keys::{Shape, arg_key, atom_keys, holds_text, is_colour_only, leaves, seq_key, shape};
-
-/// How long the comparison of a whole document may take. After this, blocks
-/// are no longer paired by similarity and each diff returns its first
-/// correct result, so the output is still valid but coarser.
-const DOCUMENT_TIME_LIMIT: Duration = Duration::from_secs(10);
 
 /// Differences between the old and new preambles that decide which deleted
 /// commands and environments may still be typeset in the output.
@@ -86,9 +82,8 @@ pub struct Differ<'a> {
     new: &'a str,
     options: &'a crate::Options,
     pub out: Writer,
-    /// When the whole comparison should be finished (see
-    /// [`DOCUMENT_TIME_LIMIT`]).
-    deadline: Instant,
+    /// Time budget for alignment searches across this comparison.
+    budget: Budget,
     preamble: PreambleDiff,
     /// The document's own macros with a text argument
     /// (see [`crate::TextCommand`]).
@@ -255,13 +250,13 @@ enum Side {
 // --- The differ ----------------------------------------------------------------
 
 impl<'a> Differ<'a> {
-    pub fn new(old: &'a str, new: &'a str, options: &'a crate::Options) -> Self {
+    pub fn new(old: &'a str, new: &'a str, options: &'a crate::Options, budget: Budget) -> Self {
         let mut differ = Self {
             old,
             new,
             options,
             out: Writer::default(),
-            deadline: Instant::now() + DOCUMENT_TIME_LIMIT,
+            budget,
             preamble: PreambleDiff::default(),
             text_macros: TextMacros::default(),
         };
@@ -510,7 +505,7 @@ impl<'a> Differ<'a> {
         let new_blocks = blocks(self.new, new);
         let old_keys: Vec<&str> = old_blocks.iter().map(|b| b.key.as_str()).collect();
         let new_keys: Vec<&str> = new_blocks.iter().map(|b| b.key.as_str()).collect();
-        let ops = diff_slices(Algorithm::Patience, &old_keys, &new_keys, self.deadline);
+        let ops = diff_slices(Algorithm::Patience, &old_keys, &new_keys, self.budget);
 
         let mut breaks = Breaks::default();
         for region in regions(&ops) {
@@ -535,10 +530,10 @@ impl<'a> Differ<'a> {
                         .iter()
                         .map(|b| leaves(self.new, b.nodes, fine_math))
                         .collect();
-                    let deadline = self.deadline;
+                    let budget = self.budget;
                     let pairs = align(old_blocks.len(), new_blocks.len(), |i, j| {
                         if old_blocks[i].kind == new_blocks[j].kind {
-                            key_similarity(&old_leaves[i], &new_leaves[j], deadline)
+                            key_similarity(&old_leaves[i], &new_leaves[j], budget)
                         } else {
                             0.0
                         }
@@ -640,7 +635,7 @@ impl<'a> Differ<'a> {
         let new_atoms = atoms(new);
         let old_keys = atom_keys(self.old, &old_atoms);
         let new_keys = atom_keys(self.new, &new_atoms);
-        let ops = diff_slices(Algorithm::Myers, &old_keys, &new_keys, self.deadline);
+        let ops = diff_slices(Algorithm::Myers, &old_keys, &new_keys, self.budget);
         let regions = regions(&ops);
 
         // When little is left in common, many small changes are harder to
@@ -758,7 +753,7 @@ impl<'a> Differ<'a> {
             .enumerate()
             .map(|(i, a)| Keyed::new(i, shape(a, fine, keys, macros)))
             .collect();
-        let ops = diff_slices(Algorithm::Myers, &old_shapes, &new_shapes, self.deadline);
+        let ops = diff_slices(Algorithm::Myers, &old_shapes, &new_shapes, self.budget);
         for op in ops {
             let (old_range, new_range) = (op.old_range(), op.new_range());
             if op.tag() == DiffTag::Equal {

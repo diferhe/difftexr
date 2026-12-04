@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use crate::project::{self, Disk, Files, directory_of, line_at, line_starts, tidy};
-use crate::{Options, diff};
+use crate::{Options, align::Budget, diff_with_budget};
 use buffer::Buffer;
 use wire::{Format, Value};
 
@@ -434,10 +434,17 @@ impl Session {
     /// Call it after handling the messages that arrived together, so that a
     /// burst of edits leads to one comparison.
     fn flush(&mut self) -> Vec<Message> {
+        if self.dirty.is_empty() {
+            return Vec::new();
+        }
+        self.flush_with_budget(Budget::new(self.options.time_limit))
+    }
+
+    fn flush_with_budget(&mut self, budget: Budget) -> Vec<Message> {
         let dirty = std::mem::take(&mut self.dirty);
         let mut messages = Vec::new();
         for source in dirty {
-            messages.extend(self.render(&source));
+            messages.extend(self.render(&source, budget));
         }
         messages
     }
@@ -457,7 +464,7 @@ impl Session {
     /// Compares the current text of `source` with its old version and
     /// returns an `open` message with the result for each name of the file.
     /// A file that is gone from the disk is closed and no longer tracked.
-    fn render(&mut self, source: &Path) -> Vec<Message> {
+    fn render(&mut self, source: &Path, budget: Budget) -> Vec<Message> {
         let Some(tracked) = self.files.get(source) else {
             return Vec::new();
         };
@@ -491,7 +498,7 @@ impl Session {
             options.text_commands.extend(self.root_text_commands());
             options
         };
-        let result = diff(&old, &new, &options);
+        let result = diff_with_budget(&old, &new, &options, budget);
         let lines = real_lines(&result, &new);
         let format = self.format;
         let tracked = self.files.get_mut(source).expect("checked above");
