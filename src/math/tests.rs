@@ -216,21 +216,35 @@ fn handles_comments_and_nested_environments() {
 }
 
 #[test]
-fn expired_deadline_finishes_with_valid_steps() {
-    let old: String = (0..200)
+fn expired_deadline_gives_up_but_finishes_with_valid_steps() {
+    // Only the first and the last term change, so the long unchanged middle
+    // is found only by searching for it. With time left, the search finds
+    // it. With the deadline already past, the search stops at once and the
+    // middle counts as deleted and added. If the deadline were ignored, both
+    // results would be the same.
+    let middle = (0..100)
         .map(|i| format!("x_{{{i}}}"))
         .collect::<Vec<_>>()
         .join(" + ");
-    let new: String = (0..200)
-        .map(|i| format!("y_{{{}}}", i * 2))
-        .collect::<Vec<_>>()
-        .join(" + ");
+    let old = format!("a + {middle} + b");
+    let new = format!("c + {middle} + d");
+    let open = Instant::now() + std::time::Duration::from_secs(60);
     let expired = Instant::now()
         .checked_sub(std::time::Duration::from_secs(1))
         .unwrap_or_else(Instant::now);
-    let analysis = analyse(&old, 0..old.len(), &new, 0..new.len(), None, expired).unwrap();
+
+    let searched = analyse(&old, 0..old.len(), &new, 0..new.len(), None, open).unwrap();
+    let given_up = analyse(&old, 0..old.len(), &new, 0..new.len(), None, expired).unwrap();
+    assert!(searched.similarity > 0.9, "{}", searched.similarity);
+    assert!(
+        given_up.similarity < 0.5,
+        "the expired deadline was not honoured: {}",
+        given_up.similarity
+    );
+
+    // Giving up still writes every byte of the new source, in order.
     let mut cursor = 0;
-    for op in &analysis.ops {
+    for op in &given_up.ops {
         if let Op::Copy(range) | Op::Add(range) | Op::AddRaw(range) = op {
             assert_eq!(range.start, cursor);
             cursor = range.end;
