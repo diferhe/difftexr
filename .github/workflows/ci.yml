@@ -1,0 +1,42 @@
+# Checks every push to main and every pull request with the same tools as a
+# local run: `nix flake check` builds difftexr, runs its tests, and compiles
+# and round-trips every fixture with the pinned TeX Live. The lint job adds
+# formatting and clippy, which the flake checks do not run.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request cancels the older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  flake-check:
+    name: nix flake check
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: Run the flake checks
+        run: nix flake check --print-build-logs
+
+  lint:
+    name: fmt and clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: Check formatting
+        run: nix develop --command cargo fmt --check
+      - name: Run clippy
+        run: nix develop --command cargo clippy --all-targets -- --deny warnings
