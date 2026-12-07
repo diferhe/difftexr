@@ -62,15 +62,18 @@ impl Buffer {
         end_column: i64,
         data: &str,
     ) -> bool {
-        let (Ok(start_column), Ok(end_column)) =
-            (usize::try_from(start_column), usize::try_from(end_column))
-        else {
+        let (Ok(start_line), Ok(end_line), Ok(start_column), Ok(end_column)) = (
+            usize::try_from(start_line),
+            usize::try_from(end_line),
+            usize::try_from(start_column),
+            usize::try_from(end_column),
+        ) else {
             return false;
         };
-        let Ok(lines) = usize::try_from(end_line - start_line) else {
+        let Some(lines) = end_line.checked_sub(start_line) else {
             return false;
         };
-        let Some(start_of_line) = self.line_start(0, start_line.max(0) as usize) else {
+        let Some(start_of_line) = self.line_start(0, start_line) else {
             return false;
         };
         let Some(start) = self.utf16_offset(start_of_line, start_column) else {
@@ -192,5 +195,14 @@ mod tests {
         // The position just before the line break is valid.
         assert!(b.change_range(0, 1, 0, 1, "X"));
         assert_eq!(b.text(), "aX\nb");
+    }
+
+    #[test]
+    fn rejects_negative_and_overflowing_line_ranges() {
+        let mut b = buffer("one\ntwo\nthree\n");
+        assert!(!b.change_range(-1, 0, 0, 1, "X"));
+        assert!(!b.change_range(-1, 0, i64::MAX, 0, "X"));
+        assert!(!b.change_range(0, 0, -1, 0, "X"));
+        assert_eq!(b.text(), "one\ntwo\nthree\n");
     }
 }

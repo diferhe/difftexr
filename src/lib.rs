@@ -237,7 +237,8 @@ pub(crate) fn diff_with_budget(
         .copy(&new[new_env.begin.clone()], new_env.begin.start);
     // The repeated commands go on lines of their own that latexrevise
     // removes together with the line break after them. That gives back the
-    // original only if the body starts with a line break.
+    // original only if the body starts with `\n` (with `\r\n`, the line would
+    // end in `%DIFAUXCMD\r` and latexrevise would not remove it).
     if new[new_env.begin.end..].starts_with('\n') {
         for line in front_matter_repeats(&old_info, &new_info, options, budget) {
             differ.out.raw("\n");
@@ -301,10 +302,6 @@ fn front_matter_repeats(
         let node = info.nodes.iter().find(|n| n.is_command(name))?;
         (uses == 1).then(|| node.span.clone())
     };
-    let options = Options {
-        text_commands: to_text_commands(&new.text_macros),
-        ..options.clone()
-    };
     let mut repeats = Vec::new();
     for name in ["title", "subtitle", "author", "date"] {
         if !commands::overwrites(class, name) {
@@ -316,7 +313,14 @@ fn front_matter_repeats(
         if old.src[o.clone()] == new.src[n.clone()] {
             continue;
         }
-        let marked = diff_with_budget(&old.src[o], &new.src[n], &options, budget).text;
+        let old_src = &old.src[o];
+        let new_src = &new.src[n];
+        let old_nodes = parse::parse(old_src);
+        let new_nodes = parse::parse(new_src);
+        let mut differ = diff::Differ::new(old_src, new_src, options, budget);
+        differ.set_preamble(old, new);
+        differ.diff_blocks(&old_nodes, &new_nodes, Context::default());
+        let (marked, _) = differ.out.finish();
         if marked.contains('%') || marked.contains("\n\n") {
             continue;
         }
@@ -452,6 +456,44 @@ mod tests {
             !expired.text.contains("%DIFAUXCMD"),
             "front_matter_repeats ignored the document budget: {}",
             expired.text
+        );
+    }
+
+    #[test]
+    fn front_matter_repeats_keep_user_text_commands() {
+        let old = document("\\documentclass{article}\n\\title{\\tag{Old} name}\n");
+        let new = document("\\documentclass{article}\n\\title{\\tag{New} name}\n");
+        let options = Options {
+            text_commands: vec![TextCommand::new("tag")],
+            ..Options::default()
+        };
+        let result = diff(&old, &new, &options);
+        let repeat = result
+            .text
+            .lines()
+            .find(|l| l.ends_with("%DIFAUXCMD"))
+            .expect("title should be repeated");
+        assert!(
+            repeat.contains("\\tag{\\DIFdelbegin \\DIFdel{Old}\\DIFdelend \\DIFaddbegin \\DIFadd{New}\\DIFaddend }"),
+            "{repeat}"
+        );
+    }
+
+    #[test]
+    fn front_matter_repeats_do_not_emit_removed_preamble_macros() {
+        let old = document(
+            "\\documentclass{article}\n\\newcommand{\\oldtag}{Alpha}\n\\title{\\oldtag\\ Paper}\n",
+        );
+        let new = document("\\documentclass{article}\n\\title{Beta Paper}\n");
+        let result = diff(&old, &new, &Options::default());
+        let body = result
+            .text
+            .split_once("\\begin{document}")
+            .map(|(_, b)| b)
+            .expect("full document");
+        assert!(
+            !body.contains("\\oldtag"),
+            "removed macro leaked into document body: {body}"
         );
     }
 }

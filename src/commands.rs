@@ -20,8 +20,12 @@ pub enum Safety {
     Safe,
     /// The command typesets text, but the `ulem` package, which draws the
     /// underlines and strike-outs, cannot process it. It works inside markup
-    /// that only changes the colour. Citations are like this.
+    /// that only changes the colour. Cross references from `cleveref` and
+    /// `siunitx` quantities are like this.
     ColourOnly,
+    /// Like `ColourOnly`, for citation commands, which `--citation-markup off`
+    /// leaves unmarked.
+    Citation,
     /// The command must stay outside markup. When it is added, it is kept as
     /// it is. When it is deleted, it is commented out.
     Unsafe,
@@ -170,7 +174,7 @@ command_specs! {
     // Citations. A whole call is marked as one unit: changing the keys
     // inside one call would change how the citation package sorts and
     // compresses them.
-    ColourOnly("oom"):
+    Citation("oom"):
         "cite" | "citep" | "citet" | "citealp" | "citealt" | "citeauthor" | "citeyear"
         | "parencite" | "textcite" | "autocite" | "fullcite" | "Citet" | "Citep" | "Parencite"
         | "Textcite" | "Autocite";
@@ -183,6 +187,7 @@ command_specs! {
         "label" | "input" | "include" | "vspace" | "hspace" | "cline" | "bibliography"
         | "bibliographystyle" | "index" | "glossary" | "addbibresource" | "pagestyle"
         | "thispagestyle" | "stepcounter" | "refstepcounter";
+    Unsafe("moom"): "newcommand" | "renewcommand" | "providecommand" | "DeclareRobustCommand";
     Unsafe("mm"): "setcounter" | "addtocounter" | "setlength" | "addtolength";
     Unsafe("o"):
         "linebreak" | "pagebreak" | "nolinebreak" | "nopagebreak" | "toprule" | "midrule"
@@ -196,7 +201,7 @@ command_specs! {
         | "sf" | "tt" | "sc" | "sl" | "em" | "bfseries" | "itshape" | "mdseries" | "upshape"
         | "normalfont" | "ttfamily" | "sffamily" | "rmfamily" | "scshape" | "slshape" | "tiny"
         | "scriptsize" | "footnotesize" | "small" | "normalsize" | "large" | "Large" | "LARGE"
-        | "huge" | "Huge";
+        | "huge" | "Huge" | "begingroup" | "endgroup";
 }
 
 /// Returns true for commands that change the state of the document, for
@@ -284,7 +289,8 @@ impl<'a> PreambleInfo<'a> {
         let packages = loaded_packages(src, &tokens);
         let defined_commands = defined_commands(src, &tokens);
         let mut text_macros = Vec::new();
-        collect_text_macros(src, nodes, &mut text_macros);
+        let mut seen = HashSet::new();
+        collect_text_macros(src, nodes, &mut text_macros, &mut seen, MacroScope::Top);
         let autocite_footnotes = autocite_makes_footnotes(src, &tokens);
         Self {
             src,
@@ -313,32 +319,103 @@ impl<'a> PreambleInfo<'a> {
 pub fn text_macros(preamble: &str) -> Vec<(String, usize, usize)> {
     let nodes = parse::parse(preamble);
     let mut found = Vec::new();
-    collect_text_macros(preamble, &nodes, &mut found);
+    let mut defined = HashSet::new();
+    collect_text_macros(preamble, &nodes, &mut found, &mut defined, MacroScope::Top);
     found
 }
 
-fn collect_text_macros(src: &str, nodes: &[Node], found: &mut Vec<(String, usize, usize)>) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MacroScope {
+    /// Top-level preamble: definitions persist into the document body.
+    Top,
+    /// Inside a TeX group (`{...}` or `\begingroup...\endgroup`): non-global
+    /// definitions end with the group.
+    LocalGroup,
+    /// Inside an argument of another command (such as `\makeatletter{...}` or
+    /// `\AtBeginDocument{...}`): new definitions may be discovered, but
+    /// conflicting redefinitions of an already-defined macro drop it safely.
+    CommandArg,
+}
+
+fn collect_text_macros(
+    src: &str,
+    nodes: &[Node],
+    found: &mut Vec<(String, usize, usize)>,
+    defined: &mut HashSet<String>,
+    scope: MacroScope,
+) {
+    let mut begingroup_depth = 0usize;
+    let mut global_prefix = false;
     for (i, node) in nodes.iter().enumerate() {
+        if matches!(node.kind, NodeKind::Space | NodeKind::Comment) {
+            continue;
+        }
         if let NodeKind::Group(group) = &node.kind {
-            collect_text_macros(src, &group.body, found);
+            global_prefix = false;
+            collect_text_macros(src, &group.body, found, defined, MacroScope::LocalGroup);
             continue;
         }
         let Some(command) = node.as_command() else {
+            global_prefix = false;
             continue;
         };
-        let defines = matches!(
+        if command.name == "global" {
+            global_prefix = true;
+            continue;
+        }
+        let has_global = std::mem::take(&mut global_prefix);
+        if command.name == "begingroup" {
+            begingroup_depth += 1;
+            for arg in &command.args {
+                collect_text_macros(src, &arg.body, found, defined, MacroScope::LocalGroup);
+            }
+            continue;
+        }
+        if command.name == "endgroup" {
+            begingroup_depth = begingroup_depth.saturating_sub(1);
+            continue;
+        }
+        let current_scope = if begingroup_depth > 0 {
+            MacroScope::LocalGroup
+        } else {
+            scope
+        };
+        let is_text_definer = matches!(
             command.name.as_str(),
             "newcommand" | "renewcommand" | "providecommand" | "DeclareRobustCommand"
         );
-        if !defines {
+        let is_other_definer = matches!(
+            command.name.as_str(),
+            "NewDocumentCommand"
+                | "RenewDocumentCommand"
+                | "ProvideDocumentCommand"
+                | "DeclareDocumentCommand"
+                | "DeclareMathOperator"
+                | "def"
+                | "gdef"
+                | "edef"
+                | "xdef"
+                | "let"
+        );
+        if !is_text_definer && !is_other_definer {
             // A group after an unknown command, such as `\makeatletter`,
             // is parsed as its argument, and may hold definitions.
+            let child_scope = match current_scope {
+                MacroScope::LocalGroup => MacroScope::LocalGroup,
+                MacroScope::Top | MacroScope::CommandArg => MacroScope::CommandArg,
+            };
             for arg in &command.args {
-                collect_text_macros(src, &arg.body, found);
+                collect_text_macros(src, &arg.body, found, defined, child_scope);
             }
             continue;
         }
         let definer = command;
+        let is_global = has_global || matches!(definer.name.as_str(), "gdef" | "xdef");
+        // Local definitions inside `{...}` or `\begingroup...\endgroup` do not
+        // survive past the group unless marked global (`\gdef`, `\xdef`, `\global`).
+        if current_scope == MacroScope::LocalGroup && !is_global {
+            continue;
+        }
         // `\newcommand{\name}[1]{...}` keeps everything in its arguments.
         // In `\newcommand\name[1]{...}`, the name takes them instead.
         let (name, args) = match definer.args.first() {
@@ -360,6 +437,27 @@ fn collect_text_macros(src: &str, nodes: &[Node], found: &mut Vec<(String, usize
         let Some(name) = name.strip_prefix('\\') else {
             continue;
         };
+        let provide_only = matches!(
+            definer.name.as_str(),
+            "providecommand" | "ProvideDocumentCommand"
+        );
+        let already_defined = defined.contains(name);
+        if provide_only && already_defined {
+            continue;
+        }
+        defined.insert(name.to_owned());
+        // A later definition replaces any earlier text-macro entry, even if
+        // the new definition does not pass its argument straight to text.
+        found.retain(|(existing, _, _)| existing != name);
+        // Inside an unknown command's argument (which may itself be a local
+        // group such as `\makeatletter{...}`), do not adopt a replacement
+        // signature for a macro that was already defined.
+        if current_scope == MacroScope::CommandArg && already_defined && !is_global {
+            continue;
+        }
+        if !is_text_definer {
+            continue;
+        }
         // An optional argument with a default makes the first argument
         // optional, which this does not handle.
         let (count, body) = match args {
@@ -821,5 +919,60 @@ mod tests {
 
         let active = "\\usepackage[\n  % note\n  style = verbose\n]{biblatex}\n";
         assert!(autocite_makes_footnotes(active, &lex::tokenize(active)));
+    }
+
+    #[test]
+    fn redefined_macros_stop_counting_as_text_macros() {
+        let preamble = r"
+\newcommand{\foo}[1]{\textbf{#1}}
+\renewcommand{\foo}[1]{\hspace{#1}}
+\newcommand{\bar}[1]{\emph{#1}}
+\renewcommand{\bar}[2]{\textcolor{#1}{#2}}
+\newcommand{\baz}[1]{\textbf{#1}}
+\def\baz#1{\hspace{#1}}
+\newcommand{\keep}[1]{\textbf{#1}}
+\providecommand{\keep}[1]{\hspace{#1}}
+";
+        let mut found = text_macros(preamble);
+        found.sort();
+        assert_eq!(
+            found,
+            vec![("bar".to_owned(), 2, 1), ("keep".to_owned(), 1, 0)]
+        );
+    }
+
+    #[test]
+    fn local_redefinitions_do_not_overwrite_global_text_macros() {
+        let preamble = r"
+\newcommand{\foo}[2]{\textcolor{#2}{#1}}
+{\renewcommand{\foo}[2]{\textcolor{#1}{#2}}}
+\newcommand{\bar}[2]{\textcolor{#2}{#1}}
+\begingroup
+\renewcommand{\bar}[2]{\textcolor{#1}{#2}}
+\endgroup
+\newcommand{\baz}[1]{\textbf{#1}}
+{\gdef\baz#1{\hspace{#1}}}
+\newcommand{\qux}[1]{\textbf{#1}}
+{\global\renewcommand{\qux}[1]{\hspace{#1}}}
+";
+        let mut found = text_macros(preamble);
+        found.sort();
+        assert_eq!(
+            found,
+            vec![("bar".to_owned(), 2, 0), ("foo".to_owned(), 2, 0)]
+        );
+
+        // End-to-end: changing the colour argument must not insert diff
+        // markup inside it.
+        let old = "\\documentclass{article}\n\\usepackage{xcolor}\n\
+            \\newcommand{\\foo}[2]{\\textcolor{#2}{#1}}\n\
+            \\begingroup\\renewcommand{\\foo}[2]{\\textcolor{#1}{#2}}\\endgroup\n\
+            \\begin{document}\n\\foo{Text}{red}\n\\end{document}\n";
+        let new = "\\documentclass{article}\n\\usepackage{xcolor}\n\
+            \\newcommand{\\foo}[2]{\\textcolor{#2}{#1}}\n\
+            \\begingroup\\renewcommand{\\foo}[2]{\\textcolor{#1}{#2}}\\endgroup\n\
+            \\begin{document}\n\\foo{Text}{blue}\n\\end{document}\n";
+        let diff = crate::diff(old, new, &crate::Options::default()).text;
+        assert!(!diff.contains("\\foo{Text}{\\DIF"), "{diff}");
     }
 }

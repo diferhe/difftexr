@@ -6,11 +6,12 @@
 //! `\subfile` with the contents of the files they name, so that a document
 //! split over several files can be compared as one.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
 use crate::lex::{self, TokenKind};
 use crate::parse::{self, Arg, ArgKind, Node, NodeKind};
@@ -46,6 +47,8 @@ impl Files for Disk {
     }
 }
 
+type CachedRead = Result<String, (io::ErrorKind, String)>;
+
 /// Files as they were in one git commit.
 #[derive(Debug, Clone)]
 pub struct GitRevision {
@@ -56,6 +59,9 @@ pub struct GitRevision {
     /// The commit, as an object ID, so that every file comes from the same
     /// commit even if a branch moves meanwhile.
     commit: String,
+    /// Cached results of reading repository-relative paths from `commit`.
+    /// Because `commit` is an immutable object ID, the contents never change.
+    cache: Arc<Mutex<HashMap<String, CachedRead>>>,
 }
 
 impl GitRevision {
@@ -109,6 +115,7 @@ impl GitRevision {
             top: PathBuf::from(top),
             prefix,
             commit,
+            cache: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -150,7 +157,15 @@ impl GitRevision {
 impl Files for GitRevision {
     fn read(&self, path: &Path) -> io::Result<String> {
         let path = self.repository_path(path)?;
-        git(&self.top, &["show", &format!("{}:{path}", self.commit)]).map_err(|error| {
+        if let Ok(cache) = self.cache.lock()
+            && let Some(cached) = cache.get(&path)
+        {
+            return match cached {
+                Ok(text) => Ok(text.clone()),
+                Err((kind, message)) => Err(io::Error::new(*kind, message.clone())),
+            };
+        }
+        let result = git(&self.top, &["show", &format!("{}:{path}", self.commit)]).map_err(|error| {
             match self.submodule_of(&path) {
                 Some(submodule) => io::Error::new(
                     io::ErrorKind::Unsupported,
@@ -160,7 +175,23 @@ impl Files for GitRevision {
                 ),
                 None => error,
             }
-        })
+        });
+        let cacheable = match &result {
+            Ok(_) => true,
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => true,
+            // Only cache failures when git confirms the path is absent from
+            // this immutable commit, so transient spawn/OS errors are retried.
+            Err(_) => git(&self.top, &["ls-tree", &self.commit, "--", &path])
+                .is_ok_and(|entry| entry.is_empty()),
+        };
+        if cacheable && let Ok(mut cache) = self.cache.lock() {
+            let entry = match &result {
+                Ok(text) => Ok(text.clone()),
+                Err(error) => Err((error.kind(), error.to_string())),
+            };
+            cache.insert(path, entry);
+        }
+        result
     }
 }
 
@@ -908,5 +939,40 @@ mod tests {
         );
         assert_eq!(normalise(Path::new("../x")), None);
         assert_eq!(tidy(Path::new("a/../../x")), PathBuf::from("../x"));
+    }
+
+    #[test]
+    fn git_revision_caches_reads_and_missing_paths() {
+        let dir =
+            std::env::temp_dir().join(format!("difftexr-git-cache-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.tex"), "hello\n").unwrap();
+        let run_git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run_git(&["init", "-q"]);
+        run_git(&["add", "-A"]);
+        run_git(&["commit", "-qm", "init"]);
+
+        let rev = GitRevision::open(&dir, "HEAD").unwrap();
+        assert_eq!(rev.read(Path::new("a.tex")).unwrap(), "hello\n");
+        assert!(rev.read(Path::new("missing.tex")).is_err());
+
+        // Removing the repository proves subsequent reads come from the cache
+        // and do not invoke git again.
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(rev.read(Path::new("a.tex")).unwrap(), "hello\n");
+        assert!(rev.read(Path::new("missing.tex")).is_err());
     }
 }

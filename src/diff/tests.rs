@@ -308,3 +308,30 @@ fn expired_budget_keeps_lists_and_tables_valid() {
         );
     }
 }
+
+#[test]
+fn citation_markup_off_still_marks_cleveref_and_siunitx() {
+    let options = crate::Options {
+        citation_markup: crate::CitationMarkup::Off,
+        ..crate::Options::default()
+    };
+    let old = "See \\cite{a}, \\cref{eq:1}, and \\qty{1}{m}.\n";
+    let new = "See \\cite{b}, \\cref{eq:2}, and \\qty{2}{m}.\n";
+    let result = crate::diff(old, new, &options).text;
+    assert!(result.contains("%DIFDELCMD < \\cite{a}"), "{result}");
+    assert!(!result.contains("\\DIFdelFL{\\cite{a}}"), "{result}");
+    assert!(!result.contains("\\DIFaddFL{\\cite{b}}"), "{result}");
+    assert!(result.contains("\\DIFdelFL{\\cref{eq:1}}"), "{result}");
+    assert!(result.contains("\\DIFaddFL{\\cref{eq:2}}"), "{result}");
+    assert!(result.contains("\\DIFdelFL{\\qty{1}{m}}"), "{result}");
+    assert!(result.contains("\\DIFaddFL{\\qty{2}{m}}"), "{result}");
+}
+
+#[test]
+fn unclosed_inline_math_is_commented_out_instead_of_wrapped() {
+    let old = "$a\n\nkeep\n";
+    let new = "keep\n";
+    let result = crate::diff(old, new, &crate::Options::default()).text;
+    assert!(!result.contains("\\DIFdel{$a}"), "{result}");
+    assert!(result.contains("%DIFDELCMD < $a"), "{result}");
+}

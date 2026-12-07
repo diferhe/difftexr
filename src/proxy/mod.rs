@@ -442,9 +442,17 @@ impl Session {
 
     fn flush_with_budget(&mut self, budget: Budget) -> Vec<Message> {
         let dirty = std::mem::take(&mut self.dirty);
+        let mut root_commands: Option<Vec<crate::TextCommand>> = None;
         let mut messages = Vec::new();
         for source in dirty {
-            messages.extend(self.render(&source, budget));
+            let extra = if source == self.root {
+                &[][..]
+            } else {
+                root_commands
+                    .get_or_insert_with(|| self.root_text_commands())
+                    .as_slice()
+            };
+            messages.extend(self.render(&source, budget, extra));
         }
         messages
     }
@@ -464,7 +472,12 @@ impl Session {
     /// Compares the current text of `source` with its old version and
     /// returns an `open` message with the result for each name of the file.
     /// A file that is gone from the disk is closed and no longer tracked.
-    fn render(&mut self, source: &Path, budget: Budget) -> Vec<Message> {
+    fn render(
+        &mut self,
+        source: &Path,
+        budget: Budget,
+        root_text_commands: &[crate::TextCommand],
+    ) -> Vec<Message> {
         let Some(tracked) = self.files.get(source) else {
             return Vec::new();
         };
@@ -491,11 +504,11 @@ impl Session {
         let old = self.old.read(source).unwrap_or_default();
         // A file that the root document includes has no preamble of its
         // own, so its macros with text arguments come from the root's.
-        let options = if source == self.root {
+        let options = if root_text_commands.is_empty() {
             self.options.clone()
         } else {
             let mut options = self.options.clone();
-            options.text_commands.extend(self.root_text_commands());
+            options.text_commands.extend_from_slice(root_text_commands);
             options
         };
         let result = diff_with_budget(&old, &new, &options, budget);

@@ -101,12 +101,16 @@ pub fn analyse(
     let (numbered, row_edits) = env.map_or((false, false), display_rows);
     let old_tokens = math_tokens(old, old_body.clone());
     let new_tokens = math_tokens(new, new_body.clone());
-    let old_rows = Parser::new(old, &old_tokens, old_body.end)
-        .rows(0, old_tokens.len())
-        .ok()?;
-    let new_rows = Parser::new(new, &new_tokens, new_body.end)
-        .rows(0, new_tokens.len())
-        .ok()?;
+    let old_parser = Parser::new(old, &old_tokens, old_body.end);
+    let old_rows = old_parser.rows(0, old_tokens.len()).ok()?;
+    if old_parser.too_deep() {
+        return None;
+    }
+    let new_parser = Parser::new(new, &new_tokens, new_body.end);
+    let new_rows = new_parser.rows(0, new_tokens.len()).ok()?;
+    if new_parser.too_deep() {
+        return None;
+    }
 
     let mut analyser = Analyser {
         old,

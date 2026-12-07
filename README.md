@@ -42,12 +42,14 @@ Options:
   With `keys`, only the changed keys are marked, for `\cite`, `\citep` and
   `\parencite` without notes: the citation is shown split by key, here
   [1][2][3] with [2] deleted and [3] added. That split copy is what TeX
-  cites, so it also decides citation order and counts. Other citations, such
+  cites, so it also decides citation order and counts. (`latexrevise -a` may
+  warn about remaining deleted tokens on the split line, although its output
+  is right.) Other citations, such
   as `\citet` or citations with a page note, are shown whole. `off` leaves
   citations out of the markup (`--no-citation-markup` does the same).
-  In the `underline` style, citations, cross references from `cleveref` and
-  the contents of floats are marked by colour only, because the `ulem`
-  package that draws the lines cannot handle them.
+  In the `underline` style, citations, cross references from `cleveref`,
+  quantities from `siunitx` and the contents of floats are marked by colour
+  only, because the `ulem` package that draws the lines cannot handle them.
 - `--math-markup whole|fine`: how changed equations look. With `whole` (the
   default, like latexdiff's `--math-markup=whole`), a changed equation is
   shown twice: the old one deleted and the new one added. With `fine`, only
@@ -130,14 +132,17 @@ and style with environment variables:
 | `DIFFTEXR_TEXPRESSO`   | the texpresso program to start           | `texpresso` |
 
 Messages in texpresso's log, such as the line of a TeX error, refer to the
-marked-up text, not to the file you edit.
+marked-up text, not to the file you edit. The git revision is resolved once at
+startup, so new commits do not shift the baseline during a session.
 
 ## Live preview with other viewers
 
 `--watch` keeps difftexr running. Each time one of the files it read changes
 on the disk, it compares again and replaces the output file, but only if the
 result changed. The output is written to a temporary file first and then
-renamed, so a viewer never sees half a file. `--watch` needs `-o`.
+renamed, so a viewer never sees half a file. `--watch` needs `-o`. As with
+`difftexr texpresso`, a git revision such as `HEAD` is resolved once when
+`--watch` starts.
 
 ```sh
 difftexr --watch --git HEAD --flatten main.tex -o diff.tex

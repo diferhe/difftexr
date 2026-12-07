@@ -97,6 +97,7 @@ pub fn parse(line: &str, format: Format) -> Result<Value, String> {
     let mut parser = Parser {
         chars: line.char_indices().peekable(),
         text: line,
+        depth: 0,
     };
     let value = match format {
         Format::Sexp => parser.sexp()?,
@@ -222,12 +223,25 @@ fn write_json_str(text: &str, out: &mut String) {
     out.push('"');
 }
 
+const MAX_DEPTH: usize = 128;
+
 struct Parser<'a> {
     chars: std::iter::Peekable<std::str::CharIndices<'a>>,
     text: &'a str,
+    depth: usize,
 }
 
 impl Parser<'_> {
+    fn descend<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
+        if self.depth >= MAX_DEPTH {
+            return Err("message nesting is too deep".to_owned());
+        }
+        self.depth += 1;
+        let result = f(self);
+        self.depth -= 1;
+        result
+    }
+
     fn skip_space(&mut self) {
         while self.chars.peek().is_some_and(|&(_, c)| c.is_whitespace()) {
             self.chars.next();
@@ -238,21 +252,21 @@ impl Parser<'_> {
         self.skip_space();
         let &(start, c) = self.chars.peek().ok_or_else(ended)?;
         match c {
-            '(' => {
-                self.chars.next();
+            '(' => self.descend(|parser| {
+                parser.chars.next();
                 let mut items = Vec::new();
                 loop {
-                    self.skip_space();
-                    match self.chars.peek() {
+                    parser.skip_space();
+                    match parser.chars.peek() {
                         Some(&(_, ')')) => {
-                            self.chars.next();
+                            parser.chars.next();
                             return Ok(Value::List(items));
                         }
-                        Some(_) => items.push(self.sexp()?),
+                        Some(_) => items.push(parser.sexp()?),
                         None => return Err(ended()),
                     }
                 }
-            }
+            }),
             '"' => self.sexp_string(),
             ')' => Err(format!("unexpected ) at byte {start}")),
             _ => {
@@ -364,7 +378,10 @@ impl Parser<'_> {
                 return Err("unpaired surrogate in \\u escape".to_owned());
             }
             let second = read_hex(self)?;
-            let code = 0x10000 + ((first - 0xd800) << 10) + (second.wrapping_sub(0xdc00) & 0x3ff);
+            if !(0xdc00..=0xdfff).contains(&second) {
+                return Err("bad low surrogate in \\u escape".to_owned());
+            }
+            let code = 0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00);
             return char::from_u32(code).ok_or_else(|| "bad \\u escape".to_owned());
         }
         Ok(char::from_u32(first).unwrap_or('\u{fffd}'))
@@ -374,8 +391,8 @@ impl Parser<'_> {
         self.skip_space();
         let &(start, c) = self.chars.peek().ok_or_else(ended)?;
         match c {
-            '[' => self.json_array(),
-            '{' => self.json_object(),
+            '[' => self.descend(Self::json_array),
+            '{' => self.descend(Self::json_object),
             '"' => self.string(),
             _ => {
                 let mut end = start;
@@ -554,5 +571,14 @@ mod tests {
         assert_eq!(decode_base64("aGVsbG8=").unwrap(), b"hello");
         assert_eq!(decode_base64("aGVs\nbG8h").unwrap(), b"hello!");
         assert!(decode_base64("a*b").is_none());
+    }
+
+    #[test]
+    fn rejects_bad_low_surrogates_and_deep_nesting() {
+        assert!(parse(r#"["\ud800\u0041"]"#, Format::Json).is_err());
+        let deep_json = format!("{}{}", "[".repeat(200), "]".repeat(200));
+        assert!(parse(&deep_json, Format::Json).is_err());
+        let deep_sexp = format!("{}{}", "(".repeat(200), ")".repeat(200));
+        assert!(parse(&deep_sexp, Format::Sexp).is_err());
     }
 }

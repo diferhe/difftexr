@@ -356,11 +356,8 @@ impl<'a> Differ<'a> {
     /// markup.
     fn wrappable_at(&self, node: &Node, top: bool) -> bool {
         match &node.kind {
-            NodeKind::Word
-            | NodeKind::Other
-            | NodeKind::Space
-            | NodeKind::Symbol
-            | NodeKind::InlineMath(_) => true,
+            NodeKind::Word | NodeKind::Other | NodeKind::Space | NodeKind::Symbol => true,
+            NodeKind::InlineMath(math) => math.close.is_some(),
             NodeKind::Command(command) => {
                 let closed = command
                     .args
@@ -377,9 +374,10 @@ impl<'a> Differ<'a> {
                                 .iter()
                                 .all(|arg| arg.body.iter().all(|n| self.wrappable_at(n, false)))
                     }
-                    // The arguments of a citation or a quantity are keys,
+                    // The arguments of a reference or a quantity are keys,
                     // numbers or units, which go to the package as they are.
-                    Safety::ColourOnly => {
+                    Safety::ColourOnly => closed && (top || !self.underline_style()),
+                    Safety::Citation => {
                         closed
                             && self.options.citation_markup != crate::CitationMarkup::Off
                             && (top || !self.underline_style())

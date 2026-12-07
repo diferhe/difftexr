@@ -382,6 +382,14 @@ impl Parser<'_> {
         pos
     }
 
+    /// Returns true if the token at `index` is a braced verbatim argument such
+    /// as the `{...}` after `\url`, and not a standalone `\verb|...|`.
+    fn is_raw_group(&self, index: usize) -> bool {
+        self.tokens.get(index).is_some_and(|t| {
+            t.kind == TokenKind::Verbatim && self.src[t.span.clone()].starts_with('{')
+        })
+    }
+
     /// Parses arguments that follow the signature `pattern` (see
     /// [`commands::Spec::args`]). Spaces and comments before an argument are
     /// allowed, as in TeX.
@@ -395,10 +403,7 @@ impl Parser<'_> {
                     .tokens
                     .get(next)
                     .is_some_and(|t| t.kind == TokenKind::BeginGroup),
-                'r' => self
-                    .tokens
-                    .get(next)
-                    .is_some_and(|t| t.kind == TokenKind::Verbatim),
+                'r' => self.is_raw_group(next),
                 _ => false,
             };
             if found {
@@ -426,10 +431,11 @@ impl Parser<'_> {
             };
             let optional = self.is(next, TokenKind::Other, "[");
             let required = allow_required
-                && self
+                && (self
                     .tokens
                     .get(next)
-                    .is_some_and(|t| matches!(t.kind, TokenKind::BeginGroup | TokenKind::Verbatim));
+                    .is_some_and(|t| t.kind == TokenKind::BeginGroup)
+                    || self.is_raw_group(next));
             if !optional && !required {
                 return args;
             }
@@ -506,14 +512,16 @@ impl Parser<'_> {
     /// `\end`) followed by `{name}`, returns the name and the index of the
     /// token after the closing brace.
     fn environment_name_after(&self, index: usize, command: &str) -> Option<(&str, usize)> {
-        if !self.is(index, TokenKind::ControlWord, command)
-            || self.tokens.get(index + 1)?.kind != TokenKind::BeginGroup
-        {
+        if !self.is(index, TokenKind::ControlWord, command) {
             return None;
         }
-        let close = (index + 2..self.tokens.len().min(index + 10))
+        let open = self.skip_ignorable(index + 1);
+        if self.tokens.get(open)?.kind != TokenKind::BeginGroup {
+            return None;
+        }
+        let close = (open + 1..self.tokens.len().min(open + 9))
             .find(|&i| self.tokens[i].kind == TokenKind::EndGroup)?;
-        let name_tokens = &self.tokens[index + 2..close];
+        let name_tokens = &self.tokens[open + 1..close];
         if name_tokens.is_empty()
             || !name_tokens
                 .iter()
@@ -614,6 +622,17 @@ mod tests {
         let nodes = parse(src);
         assert_eq!(nodes[0].as_command().unwrap().args.len(), 2);
         assert_eq!(nodes[1].kind, NodeKind::ParBreak);
+    }
+
+    #[test]
+    fn unknown_commands_do_not_swallow_inline_verb() {
+        let src = "\\mytool \\verb|flag|";
+        let nodes = parse(src);
+        assert_eq!(nodes.len(), 3);
+        assert!(nodes[0].as_command().unwrap().args.is_empty());
+        assert_eq!(nodes[1].kind, NodeKind::Space);
+        assert_eq!(nodes[2].kind, NodeKind::Verbatim);
+        assert_eq!(nodes[2].text(src), "\\verb|flag|");
     }
 
     #[test]

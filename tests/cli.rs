@@ -174,6 +174,47 @@ fn watch_updates_the_output_when_an_included_file_changes() {
 }
 
 #[test]
+fn watch_recovers_when_a_missing_source_directory_appears() {
+    let dir = TempDir::new();
+    dir.write(
+        "old/main.tex",
+        "\\documentclass{article}\n\\begin{document}\nOld.\n\\end{document}\n",
+    );
+    let output = dir.0.join("diff.tex");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .args(["--watch", "old/main.tex", "new/main.tex", "-o", "diff.tex"])
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+
+    // Give --watch a moment to start while `new/` does not exist yet.
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    dir.write(
+        "new/main.tex",
+        "\\documentclass{article}\n\\begin{document}\nFirst.\n\\end{document}\n",
+    );
+    let read = || fs::read_to_string(&output).unwrap_or_default();
+    let first = wait_for(|| read().contains("\\DIFadd{First"));
+
+    dir.write(
+        "new/main.tex",
+        "\\documentclass{article}\n\\begin{document}\nSecond.\n\\end{document}\n",
+    );
+    let second = wait_for(|| read().contains("\\DIFadd{Second"));
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    assert!(first, "watch did not recover when new/ appeared");
+    assert!(
+        second,
+        "watch did not register new/ after recovery: {}",
+        read()
+    );
+}
+
+#[test]
 fn watch_needs_an_output_file() {
     let dir = TempDir::new();
     let output = difftexr(&dir.0, &["--watch", "a.tex", "b.tex"]);

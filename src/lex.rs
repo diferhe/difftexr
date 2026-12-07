@@ -56,6 +56,7 @@ pub fn tokenize(src: &str) -> Vec<Token> {
         tokens: Vec::new(),
         raw_group_pending: false,
         bracket_depth: 0,
+        brace_depth: 0,
     };
     lexer.run();
     lexer.tokens
@@ -70,6 +71,7 @@ struct Lexer<'a> {
     /// reads verbatim. Any optional `[...]` arguments come first.
     raw_group_pending: bool,
     bracket_depth: usize,
+    brace_depth: usize,
 }
 
 impl Lexer<'_> {
@@ -96,7 +98,7 @@ impl Lexer<'_> {
             .peek()
             .expect("next_token is only called before the end");
 
-        if self.raw_group_pending {
+        if self.raw_group_pending && c != '%' {
             self.track_raw_group(c);
             if self.raw_group_pending && c == '{' && self.bracket_depth == 0 {
                 self.raw_group_pending = false;
@@ -137,12 +139,25 @@ impl Lexer<'_> {
     /// Updates the state that decides where the verbatim argument of a
     /// command such as `\url` or `\href` starts.
     fn track_raw_group(&mut self, c: char) {
+        if self.bracket_depth > 0 {
+            match c {
+                '{' => self.brace_depth += 1,
+                '}' => self.brace_depth = self.brace_depth.saturating_sub(1),
+                '[' if self.brace_depth == 0 => self.bracket_depth += 1,
+                ']' if self.brace_depth == 0 => {
+                    self.bracket_depth = self.bracket_depth.saturating_sub(1);
+                }
+                _ => {}
+            }
+            return;
+        }
         match c {
-            '[' => self.bracket_depth += 1,
-            ']' => self.bracket_depth = self.bracket_depth.saturating_sub(1),
+            '[' => {
+                self.bracket_depth = 1;
+                self.brace_depth = 0;
+            }
             '{' => {}
             c if is_space(c) => {}
-            _ if self.bracket_depth > 0 => {}
             _ => self.raw_group_pending = false,
         }
     }
@@ -200,6 +215,7 @@ impl Lexer<'_> {
                 if commands::takes_verbatim_argument(name) {
                     self.raw_group_pending = true;
                     self.bracket_depth = 0;
+                    self.brace_depth = 0;
                 }
             }
         }
@@ -246,7 +262,8 @@ impl Lexer<'_> {
     /// verbatim, lexes the name and arguments normally and the body as a
     /// single [`TokenKind::Verbatim`] token.
     fn maybe_verbatim_environment(&mut self) {
-        let rest = &self.src[self.pos..self.end];
+        let name_start = skip_inline_ignorable(self.src, self.pos, self.end);
+        let rest = &self.src[name_start..self.end];
         let Some(name) = rest
             .strip_prefix('{')
             .and_then(|r| r.split_once('}'))
@@ -258,11 +275,12 @@ impl Lexer<'_> {
             return;
         };
 
-        let mut body_start = self.pos + name.len() + 2;
+        let mut body_start = name_start + name.len() + 2;
         for arg in args.chars() {
-            match (arg, self.src[body_start..self.end].chars().next()) {
-                ('o', Some('[')) => body_start = find_bracket_end(self.src, body_start, self.end),
-                ('m', Some('{')) => body_start = find_group_end(self.src, body_start, self.end),
+            let next = skip_inline_ignorable(self.src, body_start, self.end);
+            match (arg, self.src[next..self.end].chars().next()) {
+                ('o', Some('[')) => body_start = find_bracket_end(self.src, next, self.end),
+                ('m', Some('{')) => body_start = find_group_end(self.src, next, self.end),
                 _ => {}
             }
         }
@@ -290,6 +308,25 @@ impl Lexer<'_> {
 
 fn is_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\r' | '\n')
+}
+
+/// Skips horizontal spaces and `%` comments (including the newline that ends a
+/// comment), without crossing a bare newline. Stopping at a bare newline is a
+/// deliberate conservative choice so that a line such as `[package]` at the
+/// start of a `lstlisting` body is not mistaken for an optional `[...]`
+/// argument.
+fn skip_inline_ignorable(src: &str, mut pos: usize, end: usize) -> usize {
+    let bytes = src.as_bytes();
+    while pos < end {
+        match bytes[pos] {
+            b' ' | b'\t' | b'\r' => pos += 1,
+            b'%' => {
+                pos = src[pos..end].find('\n').map_or(end, |i| pos + i + 1);
+            }
+            _ => break,
+        }
+    }
+    pos
 }
 
 fn is_word_char(c: char) -> bool {
@@ -442,6 +479,31 @@ mod tests {
         let tokens = kinds(src);
         assert!(tokens.contains(&(TokenKind::Word, "language")));
         assert!(tokens.contains(&(TokenKind::Verbatim, "\nint x; % {\n")));
+    }
+
+    #[test]
+    fn reads_url_across_comments_and_braces_in_optional_args() {
+        let commented = "\\url%\n{https://example.com/a%20b}";
+        assert!(kinds(commented).contains(&(TokenKind::Verbatim, "{https://example.com/a%20b}")));
+
+        let braced = "\\href[key={a]b}]{https://example.com/a%20b}{text}";
+        assert!(kinds(braced).contains(&(TokenKind::Verbatim, "{https://example.com/a%20b}")));
+    }
+
+    #[test]
+    fn reads_verbatim_environment_with_spaces_before_arguments() {
+        let minted = "\\begin{minted} [linenos] {python}\n# comment\nx = 1\n\\end{minted}";
+        let tokens = kinds(minted);
+        assert!(tokens.contains(&(TokenKind::Word, "linenos")));
+        assert!(tokens.contains(&(TokenKind::Word, "python")));
+        assert!(tokens.contains(&(TokenKind::Verbatim, "\n# comment\nx = 1\n")));
+
+        let spaced_begin = "\\begin {verbatim}\n% {x\n\\end{verbatim}";
+        assert!(kinds(spaced_begin).contains(&(TokenKind::Verbatim, "\n% {x\n")));
+
+        // A bracket at the start of the next line is body text, not an option.
+        let toml = "\\begin{lstlisting}\n[package]\nname = \"x\"\n\\end{lstlisting}";
+        assert!(kinds(toml).contains(&(TokenKind::Verbatim, "\n[package]\nname = \"x\"\n")));
     }
 
     #[test]

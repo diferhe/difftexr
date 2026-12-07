@@ -245,17 +245,45 @@ fn nested_env(name: &str) -> Option<(&'static str, bool)> {
     })
 }
 
+/// Groups, scripts, commands and environments nested deeper than this are not
+/// analysed finely, so that unusual input cannot exhaust the stack.
+const MAX_NESTING: usize = 200;
+
 pub(super) struct Parser<'a> {
     src: &'a str,
     toks: &'a [Token],
     /// The end of the body in the source, which is where a token index past
     /// the last token starts.
     limit: usize,
+    depth: std::cell::Cell<usize>,
+    too_deep: std::cell::Cell<bool>,
 }
 
 impl<'a> Parser<'a> {
     pub(super) fn new(src: &'a str, toks: &'a [Token], limit: usize) -> Self {
-        Self { src, toks, limit }
+        Self {
+            src,
+            toks,
+            limit,
+            depth: std::cell::Cell::new(0),
+            too_deep: std::cell::Cell::new(false),
+        }
+    }
+
+    pub(super) fn too_deep(&self) -> bool {
+        self.too_deep.get()
+    }
+
+    fn descend<T>(&self, f: impl FnOnce() -> Res<T>) -> Res<T> {
+        let depth = self.depth.get();
+        if self.too_deep.get() || depth >= MAX_NESTING {
+            self.too_deep.set(true);
+            return Err(Unsupported);
+        }
+        self.depth.set(depth + 1);
+        let result = f();
+        self.depth.set(depth);
+        result
     }
 
     fn text(&self, i: usize) -> &'a str {
@@ -371,111 +399,119 @@ impl<'a> Parser<'a> {
     /// Splits tokens `start..end` into rows at `\\` and into cells at `&`,
     /// outside braces and nested environments.
     pub(super) fn rows(&self, start: usize, end: usize) -> Res<Vec<Row>> {
-        let mut rows = Vec::new();
-        let mut cells = Vec::new();
-        let mut tabs = Vec::new();
-        let mut row_start = start;
-        let mut cell_start = start;
-        let mut k = start;
-        while k < end {
-            match self.toks[k].kind {
-                TokenKind::BeginGroup => k = self.group_end(k, end)?,
-                TokenKind::ControlWord if self.text(k) == "\\begin" => {
-                    let (name, body) = self.env_name(k, end).ok_or(Unsupported)?;
-                    let close = self.env_end(body, end, name)?;
-                    k = self.env_name(close, end).ok_or(Unsupported)?.1 - 1;
-                }
-                TokenKind::AlignTab => {
-                    cells.push(self.sequence(cell_start, k)?);
-                    tabs.push(self.toks[k].span.clone());
-                    cell_start = k + 1;
-                }
-                TokenKind::ControlSymbol if self.text(k) == "\\\\" => {
-                    cells.push(self.sequence(cell_start, k)?);
-                    let mut after = k + 1;
-                    if self.is(after, end, "*") {
-                        after += 1;
+        self.descend(|| {
+            let mut rows = Vec::new();
+            let mut cells = Vec::new();
+            let mut tabs = Vec::new();
+            let mut row_start = start;
+            let mut cell_start = start;
+            let mut k = start;
+            while k < end {
+                match self.toks[k].kind {
+                    TokenKind::BeginGroup => k = self.group_end(k, end)?,
+                    TokenKind::ControlWord if self.text(k) == "\\begin" => {
+                        let (name, body) = self.env_name(k, end).ok_or(Unsupported)?;
+                        let close = self.env_end(body, end, name)?;
+                        k = self.env_name(close, end).ok_or(Unsupported)?.1 - 1;
                     }
-                    if self.is(after, end, "[") {
-                        after = self.delimited_end(after, end, "[", "]")? + 1;
+                    TokenKind::AlignTab => {
+                        cells.push(self.sequence(cell_start, k)?);
+                        tabs.push(self.toks[k].span.clone());
+                        cell_start = k + 1;
                     }
-                    rows.push(Row {
-                        cells: std::mem::take(&mut cells),
-                        tabs: std::mem::take(&mut tabs),
-                        sep: Some(self.span(k, after - 1)),
-                        content: self.pos(row_start)..self.pos(k),
-                    });
-                    k = after - 1;
-                    row_start = after;
-                    cell_start = after;
+                    TokenKind::ControlSymbol if self.text(k) == "\\\\" => {
+                        cells.push(self.sequence(cell_start, k)?);
+                        let mut after = k + 1;
+                        if self.is(after, end, "*") {
+                            after += 1;
+                        }
+                        if self.is(after, end, "[") {
+                            after = self.delimited_end(after, end, "[", "]")? + 1;
+                        }
+                        rows.push(Row {
+                            cells: std::mem::take(&mut cells),
+                            tabs: std::mem::take(&mut tabs),
+                            sep: Some(self.span(k, after - 1)),
+                            content: self.pos(row_start)..self.pos(k),
+                        });
+                        k = after - 1;
+                        row_start = after;
+                        cell_start = after;
+                    }
+                    _ => {}
                 }
-                _ => {}
+                k += 1;
             }
-            k += 1;
-        }
-        cells.push(self.sequence(cell_start, end)?);
-        rows.push(Row {
-            cells,
-            tabs,
-            sep: None,
-            content: self.pos(row_start)..self.pos(end),
-        });
-        Ok(rows)
+            cells.push(self.sequence(cell_start, end)?);
+            rows.push(Row {
+                cells,
+                tabs,
+                sep: None,
+                content: self.pos(row_start)..self.pos(end),
+            });
+            Ok(rows)
+        })
     }
 
     /// Splits tokens `start..end` into pieces.
     fn sequence(&self, start: usize, end: usize) -> Res<Vec<Piece>> {
-        let mut pieces: Vec<Piece> = Vec::new();
-        let mut i = start;
-        while i < end {
-            let tok = &self.toks[i];
-            let text = self.text(i);
-            let attachment = match tok.kind {
-                TokenKind::Other => matches!(text, "^" | "_" | "'"),
-                TokenKind::ControlWord => {
-                    matches!(text, "\\limits" | "\\nolimits" | "\\displaylimits")
+        self.descend(|| {
+            let mut pieces: Vec<Piece> = Vec::new();
+            let mut i = start;
+            while i < end {
+                if self.too_deep.get() {
+                    return Err(Unsupported);
                 }
-                _ => false,
-            };
-            if attachment {
-                let (attachment, next) = self.attachment(i, end)?;
-                attach(&mut pieces, attachment);
-                i = next;
-                continue;
-            }
-            let (piece, next) = match tok.kind {
-                TokenKind::Space => (Piece::Space(tok.span.clone()), i + 1),
-                TokenKind::Comment => (Piece::Control(tok.span.clone()), i + 1),
-                TokenKind::BeginGroup => {
-                    let close = self.group_end(i, end)?;
-                    let base = match self.sequence(i + 1, close) {
-                        Ok(inner) => Base::Group {
-                            open: tok.span.clone(),
-                            inner,
-                            close: self.toks[close].span.clone(),
-                        },
-                        Err(_) => Base::Atomic(self.span(i, close)),
-                    };
-                    (term(base, self.span(i, close)), close + 1)
+                let tok = &self.toks[i];
+                let text = self.text(i);
+                let attachment = match tok.kind {
+                    TokenKind::Other => matches!(text, "^" | "_" | "'"),
+                    TokenKind::ControlWord => {
+                        matches!(text, "\\limits" | "\\nolimits" | "\\displaylimits")
+                    }
+                    _ => false,
+                };
+                if attachment {
+                    let (attachment, next) = self.attachment(i, end)?;
+                    attach(&mut pieces, attachment);
+                    i = next;
+                    continue;
                 }
-                TokenKind::Word | TokenKind::Other => (
-                    term(Base::Atomic(tok.span.clone()), tok.span.clone()),
-                    i + 1,
-                ),
-                TokenKind::ControlSymbol => match text {
-                    "\\\\" | "\\(" | "\\)" | "\\[" | "\\]" => return Err(Unsupported),
-                    _ => (
+                let (piece, next) = match tok.kind {
+                    TokenKind::Space => (Piece::Space(tok.span.clone()), i + 1),
+                    TokenKind::Comment => (Piece::Control(tok.span.clone()), i + 1),
+                    TokenKind::BeginGroup => {
+                        let close = self.group_end(i, end)?;
+                        let base = match self.sequence(i + 1, close) {
+                            Ok(inner) => Base::Group {
+                                open: tok.span.clone(),
+                                inner,
+                                close: self.toks[close].span.clone(),
+                            },
+                            Err(_) if self.too_deep.get() => return Err(Unsupported),
+                            Err(_) => Base::Atomic(self.span(i, close)),
+                        };
+                        (term(base, self.span(i, close)), close + 1)
+                    }
+                    TokenKind::Word | TokenKind::Other => (
                         term(Base::Atomic(tok.span.clone()), tok.span.clone()),
                         i + 1,
                     ),
-                },
-                TokenKind::ControlWord => self.command(i, end)?,
-                _ => return Err(Unsupported),
-            };
-            pieces.push(piece);
-            i = next;
-        }
-        Ok(pieces)
+                    TokenKind::ControlSymbol => match text {
+                        "\\\\" | "\\(" | "\\)" | "\\[" | "\\]" => return Err(Unsupported),
+                        _ => (
+                            term(Base::Atomic(tok.span.clone()), tok.span.clone()),
+                            i + 1,
+                        ),
+                    },
+                    TokenKind::ControlWord => self.command(i, end)?,
+                    _ => return Err(Unsupported),
+                };
+                pieces.push(piece);
+                i = next;
+            }
+            Ok(pieces)
+        })
     }
 
     /// Reads a script, prime or `\limits` at `i`.

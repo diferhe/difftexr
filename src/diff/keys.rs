@@ -210,7 +210,7 @@ pub(super) fn is_colour_only(node: &Node) -> bool {
         || node
             .as_command()
             .and_then(|c| commands::command(&c.name))
-            .is_some_and(|spec| spec.safety == Safety::ColourOnly)
+            .is_some_and(|spec| matches!(spec.safety, Safety::ColourOnly | Safety::Citation))
 }
 
 pub(super) fn atom_keys(src: &str, atoms: &[Atom]) -> Vec<String> {

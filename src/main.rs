@@ -652,9 +652,17 @@ fn write_atomically(path: &Path, text: &[u8]) -> Result<()> {
     let name = path
         .file_name()
         .context("the output path has no file name")?;
-    let temporary = path.with_file_name(format!(".{}.difftexr-tmp", name.to_string_lossy()));
+    let temporary = path.with_file_name(format!(
+        ".{}.{}.difftexr-tmp",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
     fs::write(&temporary, text)
-        .and_then(|()| fs::rename(&temporary, path))
+        .and_then(|()| {
+            fs::rename(&temporary, path).inspect_err(|_| {
+                let _ = fs::remove_file(&temporary);
+            })
+        })
         .with_context(|| format!("cannot write {}", path.display()))
 }
 
@@ -675,6 +683,7 @@ fn watch(
     let mut debouncer =
         new_debouncer(Duration::from_millis(100), None, sender).context("cannot watch files")?;
     let mut watched_directories = HashSet::new();
+    let mut reported_watch_errors = HashSet::new();
     // The main files are always watched, so that a failed first comparison
     // is retried once they change.
     let main_files: Vec<PathBuf> = [old, new]
@@ -686,7 +695,7 @@ fn watch(
 
     loop {
         let started = Instant::now();
-        match compare(cli, options, old, new) {
+        let comparison = match compare(cli, options, old, new) {
             Ok(comparison) => {
                 sources = comparison
                     .sources
@@ -694,45 +703,81 @@ fn watch(
                     .chain(&main_files)
                     .map(|p| canonical(p))
                     .collect();
-                // The map can change while the text stays the same, for
-                // example when an included file is renamed.
-                let unchanged = last_written.as_ref().is_some_and(|(text, map)| {
-                    *text == comparison.text && *map == comparison.line_map
-                });
-                if !unchanged {
-                    write_result(output, &comparison)?;
-                    eprintln!(
-                        "difftexr: wrote {} in {} ms",
-                        output.display(),
-                        started.elapsed().as_millis()
-                    );
-                    last_written = Some((comparison.text, comparison.line_map));
-                }
+                Some(comparison)
             }
-            Err(error) => eprintln!("difftexr: {error:#}"),
-        }
+            Err(error) => {
+                eprintln!("difftexr: {error:#}");
+                None
+            }
+        };
+        // Register watches before writing the output, so changes made as soon
+        // as the output appears cannot be missed.
+        let mut has_unwatched = false;
         for file in &sources {
             let directory = file
                 .parent()
                 .map_or_else(|| PathBuf::from("."), Path::to_owned);
-            if watched_directories.insert(directory.clone()) {
-                debouncer
-                    .watch(&directory, RecursiveMode::NonRecursive)
-                    .with_context(|| format!("cannot watch {}", directory.display()))?;
+            if !watched_directories.contains(&directory) {
+                match debouncer.watch(&directory, RecursiveMode::NonRecursive) {
+                    Ok(()) => {
+                        reported_watch_errors.remove(&directory);
+                        watched_directories.insert(directory);
+                    }
+                    Err(error) => {
+                        has_unwatched = true;
+                        if reported_watch_errors.insert(directory.clone()) {
+                            eprintln!("difftexr: cannot watch {}: {error}", directory.display());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(comparison) = comparison {
+            // The map can change while the text stays the same, for
+            // example when an included file is renamed.
+            let unchanged = last_written
+                .as_ref()
+                .is_some_and(|(text, map)| *text == comparison.text && *map == comparison.line_map);
+            if !unchanged {
+                write_result(output, &comparison)?;
+                eprintln!(
+                    "difftexr: wrote {} in {} ms",
+                    output.display(),
+                    started.elapsed().as_millis()
+                );
+                last_written = Some((comparison.text, comparison.line_map));
             }
         }
 
-        // Wait until one of the files that the comparison read changes.
+        // Wait until one of the files that the comparison read changes. When a
+        // source directory could not be watched yet (for example because it
+        // does not exist yet), retry periodically so recreating it is noticed.
+        let retry_at = has_unwatched.then(|| Instant::now() + Duration::from_millis(500));
         loop {
-            let events = match receiver.recv() {
-                Ok(Ok(events)) => events,
-                Ok(Err(errors)) => {
+            let received = match retry_at {
+                Some(deadline) => {
+                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                        break;
+                    };
+                    match receiver.recv_timeout(remaining) {
+                        Ok(result) => result,
+                        Err(mpsc::RecvTimeoutError::Timeout) => break,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                    }
+                }
+                None => match receiver.recv() {
+                    Ok(result) => result,
+                    Err(_) => return Ok(()),
+                },
+            };
+            let events = match received {
+                Ok(events) => events,
+                Err(errors) => {
                     for error in errors {
                         eprintln!("difftexr: watching: {error}");
                     }
                     continue;
                 }
-                Err(_) => return Ok(()),
             };
             let relevant = events
                 .iter()
@@ -847,5 +892,23 @@ mod tests {
         assert_eq!(unlimited.markup.to_options(false, limit).time_limit, None);
         assert_eq!(CLI_TIME_LIMIT, Duration::from_secs(10));
         assert_eq!(TEXPRESSO_TIME_LIMIT, Duration::from_secs(2));
+    }
+
+    #[test]
+    fn write_atomically_cleans_up_temporary_file_on_rename_failure() {
+        let dir = std::env::temp_dir().join(format!("difftexr-atomic-test-{}", std::process::id()));
+        let target = dir.join("is-a-dir");
+        fs::create_dir_all(&target).unwrap();
+
+        let err = write_atomically(&target, b"hello");
+        assert!(err.is_err());
+
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains("difftexr-tmp"))
+            .collect();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
     }
 }

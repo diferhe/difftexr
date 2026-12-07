@@ -250,3 +250,29 @@ fn expired_deadline_gives_up_but_finishes_with_valid_steps() {
     }
     assert_eq!(cursor, new.len());
 }
+
+#[test]
+fn deep_nesting_falls_back_instead_of_overflowing_the_stack() {
+    let deep_old = format!("{}a{}", "{".repeat(20_000), "}".repeat(20_000));
+    let deep_new = format!("{}b{}", "{".repeat(20_000), "}".repeat(20_000));
+    assert!(
+        analyse(
+            &deep_old,
+            0..deep_old.len(),
+            &deep_new,
+            0..deep_new.len(),
+            None,
+            Budget::new(None),
+        )
+        .is_none()
+    );
+
+    let old_doc = format!("${deep_old}$");
+    let new_doc = format!("${deep_new}$");
+    let options = crate::Options {
+        math_markup: crate::MathMarkup::Fine,
+        ..crate::Options::default()
+    };
+    let diff = crate::diff(&old_doc, &new_doc, &options);
+    assert!(diff.text.contains(&new_doc));
+}
