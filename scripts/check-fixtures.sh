@@ -25,13 +25,19 @@
 # different contents in the two versions. The output and the accepted
 # document are compiled in new/, and the declined document in old/.
 #
-# Needs pdflatex, latexrevise and perl on the PATH. The difftexr binary is
-# taken from $DIFFTEXR if set, and from the PATH otherwise.
+# Needs pdflatex, pdftotext, latexrevise and perl on the PATH. The difftexr
+# binary is taken from $DIFFTEXR if set, and from the PATH otherwise.
 # Fixtures are checked in parallel. Set $JOBS to limit how many at a time.
 # A fixture directory may hold an options file with extra difftexr options,
 # such as `--citation-markup keys`, on one line.
 
 set -euo pipefail
+
+# A missing tool must stop the checks: without perl, for example, every
+# comparison would compare two empty texts and pass.
+for tool in latexrevise pdflatex pdftotext perl; do
+  command -v "$tool" > /dev/null || { echo "check-fixtures.sh needs $tool on the PATH" >&2; exit 1; }
+done
 
 fixtures=$(realpath "${1:-tests/fixtures}")
 difftexr=$(realpath "$(command -v "${DIFFTEXR:-difftexr}")")
