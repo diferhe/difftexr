@@ -94,49 +94,63 @@ const CONDITIONALS: &[&str] = &[
 ];
 
 /// These macros from ifthen and etoolbox choose between their arguments.
-/// Their names start with `if`, but they are not TeX conditionals.
-const CHOOSING_MACROS: &[&str] = &[
-    "ifthenelse",
-    "ifdef",
-    "ifundef",
-    "ifcsdef",
-    "ifcsundef",
-    "ifdefmacro",
-    "ifdefparam",
-    "ifdefprefix",
-    "ifdefprotected",
-    "ifdefempty",
-    "ifdefvoid",
-    "ifdefequal",
-    "ifdefstring",
-    "ifdefstrequal",
-    "ifcsempty",
-    "ifcsvoid",
-    "ifcsequal",
-    "ifcsstring",
-    "ifstrequal",
-    "ifstrempty",
-    "ifblank",
-    "ifbool",
-    "ifnotbool",
-    "iftoggle",
-    "ifnottoggle",
-    "ifboolexpr",
-    "ifboolexpe",
-    "ifnumcomp",
-    "ifnumequal",
-    "ifnumgreater",
-    "ifnumless",
-    "ifnumodd",
-    "ifdimcomp",
-    "ifdimequal",
-    "ifdimgreater",
-    "ifdimless",
-    "ifinlist",
-    "ifinlistcs",
-    "ifrmnum",
-    "ifltxcounter",
-    "ifpatchable",
+/// Their names start with `if`, but they are not TeX conditionals. The
+/// number is how many arguments each one takes.
+const CHOOSING_MACROS: &[(&str, usize)] = &[
+    ("ifthenelse", 3),
+    ("ifdef", 3),
+    ("ifundef", 3),
+    ("ifcsdef", 3),
+    ("ifcsundef", 3),
+    ("ifdefmacro", 3),
+    ("ifcsmacro", 3),
+    ("ifdefparam", 3),
+    ("ifcsparam", 3),
+    ("ifdefprefix", 3),
+    ("ifcsprefix", 3),
+    ("ifdefprotected", 3),
+    ("ifcsprotected", 3),
+    ("ifdefltxprotect", 3),
+    ("ifcsltxprotect", 3),
+    ("ifdefempty", 3),
+    ("ifcsempty", 3),
+    ("ifdefvoid", 3),
+    ("ifcsvoid", 3),
+    ("ifdefequal", 4),
+    ("ifcsequal", 4),
+    ("ifdefstring", 4),
+    ("ifcsstring", 4),
+    ("ifdefstrequal", 4),
+    ("ifcsstrequal", 4),
+    ("ifdefcounter", 3),
+    ("ifcscounter", 3),
+    ("ifltxcounter", 3),
+    ("ifdeflength", 3),
+    ("ifcslength", 3),
+    ("ifdefdimen", 3),
+    ("ifcsdimen", 3),
+    ("ifstrequal", 4),
+    ("ifstrempty", 3),
+    ("ifblank", 3),
+    ("ifbool", 3),
+    ("ifnotbool", 3),
+    ("iftoggle", 3),
+    ("ifnottoggle", 3),
+    ("ifboolexpr", 3),
+    ("ifboolexpe", 3),
+    ("ifnumcomp", 5),
+    ("ifnumequal", 4),
+    ("ifnumgreater", 4),
+    ("ifnumless", 4),
+    ("ifnumodd", 3),
+    ("ifdimcomp", 5),
+    ("ifdimequal", 4),
+    ("ifdimgreater", 4),
+    ("ifdimless", 4),
+    ("ifinlist", 4),
+    ("ifinlistcs", 4),
+    ("ifrmnum", 3),
+    ("ifpatchable", 4),
 ];
 
 /// These commands repeat what follows them.
@@ -146,6 +160,8 @@ const LOOPS: &[&str] = &[
     "whiledo",
     "forloop",
     "loop",
+    "@for",
+    "@tfor",
     "forcsvlist",
     "docsvlist",
     "dolistloop",
@@ -162,8 +178,22 @@ pub(super) fn regions(src: &str) -> Regions {
         tokens: &tokens,
         regions: Regions::default(),
     };
-    scan.run();
+    scan.run(0, false);
     scan.regions
+}
+
+/// This says where TeX stopped skipping a branch.
+struct Skipped {
+    /// This is the token where running starts again.
+    resume: usize,
+    /// This is the byte where the skipped source ends.
+    end: usize,
+    /// This is true if the skipped branch ended at an `\else`, so that the
+    /// other branch runs.
+    at_else: bool,
+    /// This is true if a name inside may or may not be a conditional, or if
+    /// the branch does not end.
+    uncertain: bool,
 }
 
 struct Scan<'a> {
@@ -173,143 +203,169 @@ struct Scan<'a> {
 }
 
 impl<'a> Scan<'a> {
-    fn run(&mut self) {
-        let mut i = 0;
+    /// Goes through the tokens from `from` as TeX runs them. In a branch of
+    /// a conditional (`in_branch`), it stops at the `\else` or `\fi` that
+    /// ends the branch and returns that token. Otherwise it goes to the end.
+    fn run(&mut self, from: usize, in_branch: bool) -> usize {
+        let mut i = from;
         while i < self.tokens.len() {
-            i = match self.name(i) {
-                Some(name) => self.command(i, name),
-                None => i + 1,
+            let Some((name, after)) = self.control_sequence(i) else {
+                i += 1;
+                continue;
             };
+            if in_branch && matches!(name, "else" | "fi" | "or") {
+                return i;
+            }
+            i = self.command(i, name, after);
         }
+        self.tokens.len()
     }
 
-    /// Handles the command at token `i` and returns the next token to look
-    /// at.
-    fn command(&mut self, i: usize, name: &str) -> usize {
+    /// Handles the command `name` at token `i`, whose name ends before token
+    /// `after`, and returns the next token to look at.
+    fn command(&mut self, i: usize, name: &str, after: usize) -> usize {
         let start = self.tokens[i].span.start;
         if PRIMITIVE_DEFINERS.contains(&name) {
-            let end = self.primitive_definition_end(i + 1);
+            let end = self.primitive_definition_end(after);
             return self.exclude(i, end);
         }
         if let Some(&(_, groups)) = DEFINERS.iter().find(|(definer, _)| *definer == name) {
-            let end = self.definition_end(i + 1, groups);
+            let end = self.definition_end(after, groups);
             return self.exclude(i, end);
+        }
+        if let Some(&(_, count)) = CHOOSING_MACROS.iter().find(|(m, _)| *m == name) {
+            // Each argument may run or not. What is inside them is still
+            // looked at, for definitions and the like.
+            let mut end = after;
+            for _ in 0..count {
+                match self.operand_end(end) {
+                    Some(next) => end = next,
+                    None => {
+                        end = self.tokens.len();
+                        break;
+                    }
+                }
+            }
+            self.mark_uncertain(start, self.byte_at(end));
+            return after;
         }
         match name {
             "detokenize" => {
-                let next = self.skip_spaces(i + 1);
-                let end = if self.is(next, TokenKind::BeginGroup) {
-                    self.group_end(next)
-                } else {
-                    Some(next)
-                };
+                let end = self.operand_end(after);
                 self.exclude(i, end)
             }
             "let" => {
                 // In `\let\target = \source`, neither of the two runs here.
-                let target = self.skip_spaces(i + 1);
-                let mut next = self.skip_spaces(target + 1);
+                let Some(target) = self.operand_end(after) else {
+                    return self.exclude(i, None);
+                };
+                let mut next = self.skip_spaces(target);
                 if self.is_other(next, "=") {
                     next = self.skip_one_space(next + 1);
                 }
-                self.exclude(i, Some(next + 1))
+                let end = self.single_operand_end(next);
+                self.exclude(i, end)
             }
-            "iffalse" | "iftrue" => self.known_conditional(i, name == "iftrue"),
-            _ if CHOOSING_MACROS.contains(&name) => {
-                // Each argument may run or not.
-                let mut end = i + 1;
-                loop {
-                    let next = self.skip_spaces(end);
-                    if !self.is(next, TokenKind::BeginGroup) {
-                        break;
-                    }
-                    match self.group_end(next) {
-                        Some(after) => end = after,
-                        None => {
-                            end = self.tokens.len();
-                            break;
-                        }
-                    }
+            "newif" => {
+                // `\newif\ifdraft` declares a name. It does not test it.
+                let end = self.operand_end(after);
+                self.exclude(i, end)
+            }
+            "iffalse" => {
+                let skipped = self.skip(after);
+                self.regions.excluded.push(start..skipped.end);
+                if skipped.uncertain {
+                    self.mark_uncertain(start, skipped.end);
                 }
-                self.mark_uncertain(start, end);
-                end
+                if skipped.at_else {
+                    let end = self.run(skipped.resume, true);
+                    end + 1
+                } else {
+                    skipped.resume
+                }
             }
-            _ if name.starts_with("if") => {
+            "iftrue" => {
+                let end = self.run(after, true);
+                if self.name(end) == Some("fi") || end >= self.tokens.len() {
+                    return end + 1;
+                }
+                let else_start = self.tokens[end].span.start;
+                let skipped = self.skip(end + 1);
+                self.regions.excluded.push(else_start..skipped.end);
+                if skipped.uncertain {
+                    self.mark_uncertain(else_start, skipped.end);
+                }
+                skipped.resume
+            }
+            _ if CONDITIONALS.contains(&name) || name.starts_with("if") => {
                 // This conditional cannot be decided here, so each branch may
-                // or may not run.
-                let end = self.conditional_end(i + 1).fi;
-                self.mark_uncertain(start, end);
-                i + 1
+                // or may not run. Both are looked at as if they ran.
+                let mut end = self.run(after, true);
+                while matches!(self.name(end), Some("else" | "or")) {
+                    end = self.run(end + 1, true);
+                }
+                let end_byte = self.tokens.get(end).map_or(self.src.len(), |t| t.span.end);
+                self.mark_uncertain(start, end_byte);
+                end + 1
             }
             _ if LOOPS.contains(&name) => {
                 // What follows the loop command may repeat, up to the end of
                 // the group that holds it.
-                let end = self.enclosing_group_end(i + 1);
-                self.mark_uncertain(start, end);
-                i + 1
+                let end = self.enclosing_group_end(after);
+                self.mark_uncertain(start, self.byte_at(end));
+                after
             }
-            _ => i + 1,
+            _ => after,
         }
     }
 
-    /// Handles `\iftrue` or `\iffalse` at token `i`: the branch that does not
-    /// run is excluded, and the other one is looked at as usual.
-    fn known_conditional(&mut self, i: usize, is_true: bool) -> usize {
-        let start = self.tokens[i].span.start;
-        let parts = self.conditional_end(i + 1);
-        if parts.uncertain {
-            // A name inside that may or may not be a conditional makes the
-            // end unclear.
-            self.regions.uncertain.push(start..self.byte_at(parts.fi));
-        }
-        if is_true {
-            if let Some(else_at) = parts.else_at {
-                let else_start = self.tokens[else_at].span.start;
-                self.regions
-                    .excluded
-                    .push(else_start..self.byte_at(parts.fi));
-            }
-            i + 1
-        } else {
-            let false_end = parts.else_at.map_or(parts.fi, |e| e + 1);
-            self.regions.excluded.push(start..self.byte_at(false_end));
-            false_end
-        }
-    }
-
-    /// Finds the `\else` and the `\fi` of a conditional whose branches start
-    /// at token `from`, counting the conditionals inside it as TeX does.
-    fn conditional_end(&self, from: usize) -> ConditionalEnd {
+    /// Skips a branch that does not run, from token `from`, as TeX does: it
+    /// only counts conditionals, so definitions and braces do not matter.
+    /// TeX also does not treat `\verb` specially while it skips, so the
+    /// names inside verbatim tokens count too.
+    fn skip(&self, from: usize) -> Skipped {
         let mut depth = 0usize;
-        let mut else_at = None;
         let mut uncertain = false;
         for i in from..self.tokens.len() {
-            let Some(name) = self.name(i) else {
-                continue;
+            let token = &self.tokens[i];
+            let names: Vec<(&str, usize)> = match token.kind {
+                TokenKind::ControlWord => {
+                    vec![(
+                        &self.src[token.span.start + 1..token.span.end],
+                        token.span.end,
+                    )]
+                }
+                TokenKind::Verbatim => control_words(self.src, token.span.clone()),
+                _ => continue,
             };
-            match name {
-                "fi" if depth == 0 => {
-                    return ConditionalEnd {
-                        else_at,
-                        fi: i + 1,
-                        uncertain,
-                    };
+            for (name, end) in names {
+                match name {
+                    "fi" | "else" if depth == 0 => {
+                        return Skipped {
+                            resume: i + 1,
+                            end,
+                            at_else: name == "else",
+                            uncertain,
+                        };
+                    }
+                    "fi" => depth -= 1,
+                    _ if CONDITIONALS.contains(&name) => depth += 1,
+                    _ if name.starts_with("if")
+                        && !CHOOSING_MACROS.iter().any(|(m, _)| *m == name) =>
+                    {
+                        // This is probably a conditional from \newif, but a
+                        // macro with such a name would change the count.
+                        uncertain = true;
+                        depth += 1;
+                    }
+                    _ => {}
                 }
-                "fi" => depth -= 1,
-                "else" if depth == 0 && else_at.is_none() => else_at = Some(i),
-                _ if CONDITIONALS.contains(&name) => depth += 1,
-                _ if name.starts_with("if") && !CHOOSING_MACROS.contains(&name) => {
-                    // This is probably a conditional from \newif, but a macro
-                    // with such a name would change the count.
-                    uncertain = true;
-                    depth += 1;
-                }
-                _ => {}
             }
         }
-        ConditionalEnd {
-            else_at,
-            fi: self.tokens.len(),
+        Skipped {
+            resume: self.tokens.len(),
+            end: self.src.len(),
+            at_else: false,
             uncertain: true,
         }
     }
@@ -319,10 +375,8 @@ impl<'a> Scan<'a> {
     /// first `{`, whatever comes before it, such as `[`.
     fn primitive_definition_end(&self, from: usize) -> Option<usize> {
         let name = self.skip_spaces(from);
-        if !self.is_control_sequence(name) {
-            return None;
-        }
-        let body = (name + 1..self.tokens.len()).find(|&i| self.is(i, TokenKind::BeginGroup))?;
+        let (_, after) = self.control_sequence(name)?;
+        let body = (after..self.tokens.len()).find(|&i| self.is(i, TokenKind::BeginGroup))?;
         self.group_end(body)
     }
 
@@ -334,14 +388,7 @@ impl<'a> Scan<'a> {
         if self.is_other(next, "*") {
             next += 1;
         }
-        next = self.skip_spaces(next);
-        next = if self.is(next, TokenKind::BeginGroup) {
-            self.group_end(next)?
-        } else if self.is_control_sequence(next) {
-            next + 1
-        } else {
-            return None;
-        };
+        next = self.operand_end(next)?;
         let mut remaining = groups;
         while remaining > 0 {
             next = self.skip_spaces(next);
@@ -357,6 +404,63 @@ impl<'a> Scan<'a> {
         Some(next)
     }
 
+    /// Returns the token after the argument that starts at or after token
+    /// `from`, after spaces: a group, a control sequence or one token.
+    fn operand_end(&self, from: usize) -> Option<usize> {
+        let next = self.skip_spaces(from);
+        if self.is(next, TokenKind::BeginGroup) {
+            self.group_end(next)
+        } else {
+            self.single_operand_end(next)
+        }
+    }
+
+    /// Returns the token after the single TeX token at token `at`: a control
+    /// sequence, including `\csname...\endcsname`, or one character.
+    fn single_operand_end(&self, at: usize) -> Option<usize> {
+        if at >= self.tokens.len() {
+            return None;
+        }
+        match self.control_sequence(at) {
+            Some(("csname", after)) => (after..self.tokens.len())
+                .find(|&i| self.name(i) == Some("endcsname"))
+                .map(|i| i + 1),
+            Some((_, after)) => Some(after),
+            None => Some(at + 1),
+        }
+    }
+
+    /// Returns the name of the control sequence at token `i`, without the
+    /// backslash, and the token after it. A name can go on with `@` and
+    /// letters, as in `\saved@x` or `\@for`, which the lexer splits.
+    fn control_sequence(&self, i: usize) -> Option<(&'a str, usize)> {
+        let token = self.tokens.get(i)?;
+        let text = &self.src[token.span.clone()];
+        let mut seen_at = match token.kind {
+            TokenKind::ControlWord => false,
+            TokenKind::ControlSymbol if text == "\\@" => true,
+            TokenKind::ControlSymbol => return None,
+            _ => return None,
+        };
+        let mut end = i + 1;
+        let mut end_byte = token.span.end;
+        while let Some(next) = self.tokens.get(end) {
+            let piece = &self.src[next.span.clone()];
+            let joins = next.span.start == end_byte
+                && ((next.kind == TokenKind::Other && piece == "@")
+                    || (seen_at
+                        && next.kind == TokenKind::Word
+                        && piece.bytes().all(|b| b.is_ascii_alphabetic())));
+            if !joins {
+                break;
+            }
+            seen_at |= piece == "@";
+            end_byte = next.span.end;
+            end += 1;
+        }
+        Some((&self.src[token.span.start + 1..end_byte], end))
+    }
+
     /// Excludes the source from token `i` up to the token `end`, or to the end
     /// of the source if `end` is `None`, and returns the next token to look
     /// at.
@@ -369,10 +473,9 @@ impl<'a> Scan<'a> {
         end
     }
 
-    /// Marks the source from byte `start` up to the token `end` as uncertain.
+    /// Marks the source from byte `start` to byte `end` as uncertain.
     fn mark_uncertain(&mut self, start: usize, end: usize) {
-        let end_byte = self.byte_at(end);
-        self.regions.uncertain.push(start..end_byte.max(start));
+        self.regions.uncertain.push(start..end.max(start));
     }
 
     /// Returns the token after the `}` that matches the `{` at token `open`,
@@ -452,10 +555,6 @@ impl<'a> Scan<'a> {
         self.is(i, TokenKind::Other) && self.text(i) == text
     }
 
-    fn is_control_sequence(&self, i: usize) -> bool {
-        self.is(i, TokenKind::ControlWord) || self.is(i, TokenKind::ControlSymbol)
-    }
-
     /// Returns the first token at or after `from` that is not a space or a
     /// comment.
     fn skip_spaces(&self, mut from: usize) -> usize {
@@ -475,13 +574,29 @@ impl<'a> Scan<'a> {
     }
 }
 
-/// This says where a conditional ends.
-struct ConditionalEnd {
-    /// This is the token of its `\else`, if it has one.
-    else_at: Option<usize>,
-    /// This is the token after its `\fi`, or the end of the source.
-    fi: usize,
-    /// This is true if a name inside may or may not be a conditional, or if
-    /// the `\fi` is missing.
-    uncertain: bool,
+/// Returns the control words in `src[span]`, each with the byte where it
+/// ends.
+fn control_words(src: &str, span: std::ops::Range<usize>) -> Vec<(&str, usize)> {
+    let bytes = src.as_bytes();
+    let mut words = Vec::new();
+    let mut i = span.start;
+    while i < span.end {
+        if bytes[i] == b'\\' {
+            let start = i + 1;
+            let mut end = start;
+            while end < span.end && bytes[end].is_ascii_alphabetic() {
+                end += 1;
+            }
+            if end > start {
+                words.push((&src[start..end], end));
+                i = end;
+                continue;
+            }
+            // A control symbol such as `\\` or `\{` takes the next byte too.
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    words
 }

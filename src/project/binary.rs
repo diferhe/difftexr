@@ -9,7 +9,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Stdio};
 
-/// Why a file could not be opened as bytes.
+/// This says why a file could not be opened as bytes.
 #[derive(Debug)]
 pub enum FileError {
     /// The file does not exist in this version.
@@ -56,17 +56,18 @@ impl<T> From<Result<T, FileError>> for Probe {
     }
 }
 
-/// What `git cat-file --batch-check` says about one object name.
+/// This is what `git cat-file --batch-check` says about one object name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Entry {
     Missing,
-    /// A submodule, whose commit is not in this repository.
+    /// The name is a submodule, whose commit is not in this repository.
     Submodule,
     Object {
-        /// The tree entry mode, such as `100644`, `120000` for a symbolic
-        /// link or `160000` for a submodule.
+        /// This is the tree entry mode, such as `100644`, `120000` for a
+        /// symbolic link or `160000` for a submodule. It is empty for an
+        /// object named without a path, such as a commit.
         mode: String,
-        /// `blob`, `tree`, `commit` or `tag`.
+        /// This is the object type: `blob`, `tree`, `commit` or `tag`.
         kind: String,
         id: String,
     },
@@ -97,15 +98,22 @@ pub(super) fn batch_check(top: &Path, names: &[String]) -> Result<Vec<Entry>, Fi
         input.push_str(name);
         input.push('\n');
     }
-    // The answers are short and the names few, so git cannot fill its
-    // output pipe while the names are still being written.
-    child
-        .stdin
-        .take()
-        .expect("stdin is piped")
-        .write_all(input.as_bytes())
-        .map_err(FileError::Read)?;
-    let output = child.wait_with_output().map_err(FileError::Read)?;
+    // The names are written from a thread of their own while the answers
+    // are read here. Writing them all first could fill both pipes, and then
+    // git and difftexr would wait for each other. wait_with_output always
+    // waits for git, also when writing failed.
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let (written, output) = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || stdin.write_all(input.as_bytes()));
+        let output = child.wait_with_output();
+        (writer.join(), output)
+    });
+    let output = output.map_err(FileError::Read)?;
+    match written {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => return Err(FileError::Read(error)),
+        Err(_) => return Err(FileError::Read(io::Error::other("writing to git failed"))),
+    }
     if !output.status.success() {
         return Err(FileError::Read(io::Error::other(format!(
             "git cat-file failed with {}",
@@ -141,7 +149,10 @@ fn parse_entry(name: &str, line: &str) -> Result<Entry, FileError> {
     else {
         return Err(unexpected());
     };
-    let mode_ok = mode.len() == 6 && mode.bytes().all(|b| (b'0'..=b'7').contains(&b));
+    // An object named without a path, such as the commit itself, has no
+    // mode.
+    let mode_ok =
+        mode.is_empty() || (mode.len() == 6 && mode.bytes().all(|b| (b'0'..=b'7').contains(&b)));
     let kind_ok = matches!(kind, "blob" | "tree" | "commit" | "tag");
     let id_ok = id.len() >= 40 && id.bytes().all(|b| b.is_ascii_hexdigit());
     if !(mode_ok && kind_ok && id_ok) {
@@ -175,9 +186,9 @@ pub(super) fn open_blob(top: &Path, id: &str) -> Result<ChildReader, FileError> 
     Ok(ChildReader::new(child))
 }
 
-/// Reads the output of a child process. At the end of the output, it waits
-/// for the process and gives an error if the process failed, so that output
-/// cut short by a failure is never taken for the whole file.
+/// This reads the output of a child process. At the end of the output, it
+/// waits for the process and gives an error if the process failed, so that
+/// output cut short by a failure is never taken for the whole file.
 pub struct ChildReader {
     child: Child,
     stdout: ChildStdout,

@@ -473,4 +473,57 @@ mod tests {
             assert!(!found.list[0].supported, "{preamble}");
         }
     }
+
+    #[test]
+    fn a_running_branch_ends_at_its_own_else_and_a_skipped_one_ignores_definitions() {
+        // The \fi inside the definition belongs to the definition.
+        assert_eq!(
+            names("\\iftrue\\def\\x{\\fi}\\includegraphics{yes}\\else\\includegraphics{no}\\fi"),
+            ["yes"]
+        );
+        // While TeX skips, the brace and the definition mean nothing.
+        assert_eq!(
+            names("\\iftrue\\else\\def\\x{\\fi\\includegraphics{yes}"),
+            ["yes"]
+        );
+        // While TeX skips, \verb means nothing either.
+        assert_eq!(
+            names("\\iffalse\\verb|\\fi|\\includegraphics{yes}"),
+            ["yes"]
+        );
+    }
+
+    #[test]
+    fn choosing_macros_take_their_own_number_of_arguments() {
+        assert_eq!(
+            listed("\\def\\foo{}\\ifdef\\foo{\\includegraphics{a}}{\\includegraphics{b}}"),
+            [("a".to_owned(), false), ("b".to_owned(), false)]
+        );
+        assert_eq!(
+            listed("\\ifthenelse{true}{text}{text}{\\includegraphics{yes}}"),
+            [("yes".to_owned(), true)]
+        );
+    }
+
+    #[test]
+    fn operands_are_whole_control_sequences() {
+        assert!(listed("\\makeatletter\\let\\saved@x\\includegraphics{text}").is_empty());
+        assert!(
+            listed("\\expandafter\\let\\csname saved\\endcsname\\includegraphics{text}").is_empty()
+        );
+        assert_eq!(
+            names("\\newcommand\\foo@bar{unused}\\includegraphics{yes}"),
+            ["yes"]
+        );
+        assert_eq!(
+            listed("\\makeatletter\\@for\\x:=a,b\\do{\\includegraphics{a}}"),
+            [("a".to_owned(), false)]
+        );
+    }
+
+    #[test]
+    fn newif_declares_a_name_without_testing_it() {
+        assert_eq!(names("\\newif\\ifdraft\n\\includegraphics{yes}"), ["yes"]);
+        assert_eq!(names("\\newif\\ifx\n\\includegraphics{yes}"), ["yes"]);
+    }
 }
