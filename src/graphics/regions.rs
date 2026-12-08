@@ -6,6 +6,7 @@
 //! tree puts both groups under `\x`, while TeX's definition ends after `{a}`
 //! and runs `{b}`.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::lex::{self, Token, TokenKind};
@@ -64,8 +65,10 @@ const DEFINERS: &[(&str, usize)] = &[
 /// name and the body, as in `\def\x#1#2{...}`.
 const PRIMITIVE_DEFINERS: &[&str] = &["def", "gdef", "edef", "xdef"];
 
-/// These are TeX's conditionals. Other names that start with `if` are taken
-/// for conditionals made with `\newif`, unless they are known macros.
+/// These are TeX's conditionals. Another name that starts with `if` is taken
+/// for a conditional made with `\newif` if the source declares it that way,
+/// or if a `\else` or `\fi` that could end it follows. Known macros with such
+/// names are not conditionals.
 const CONDITIONALS: &[&str] = &[
     "if",
     "ifcat",
@@ -93,11 +96,20 @@ const CONDITIONALS: &[&str] = &[
     "ifpdfabsdim",
 ];
 
-/// These macros from ifthen and etoolbox choose between their arguments.
+/// These macros have names that start with `if`, but they are neither TeX
+/// conditionals nor macros that choose between their arguments. `\iff` is
+/// the arrow of amsmath.
+const NOT_CONDITIONALS: &[&str] = &["iff"];
+
+/// These macros choose between their arguments, like those of ifthen and
+/// etoolbox, babel's `\iflanguage` and hyperref's `\ifpdfstringunicode`.
 /// Their names start with `if`, but they are not TeX conditionals. The
 /// number is how many arguments each one takes.
 const CHOOSING_MACROS: &[(&str, usize)] = &[
     ("ifthenelse", 3),
+    ("iflanguage", 3),
+    ("ifpdfstringunicode", 2),
+    ("ifmtarg", 3),
     ("ifdef", 3),
     ("ifundef", 3),
     ("ifcsdef", 3),
@@ -179,6 +191,7 @@ pub(super) fn regions(src: &str) -> Regions {
     let mut scan = Scan {
         src,
         tokens: &tokens,
+        declared: declared_conditionals(src, &tokens),
         regions: Regions::default(),
         letter_at: false,
         groups: Vec::new(),
@@ -203,11 +216,17 @@ struct Skipped {
     /// This is true if a name inside may or may not be a conditional, or if
     /// the branch does not end.
     uncertain: bool,
+    /// This is true if a `\else` or `\fi` ended the branch, and false if the
+    /// source ended first.
+    ended: bool,
 }
 
 struct Scan<'a> {
     src: &'a str,
     tokens: &'a [Token],
+    /// These are the names, such as `ifdraft`, that `\newif` declares in the
+    /// source.
+    declared: HashSet<&'a str>,
     regions: Regions,
     /// This is true after `\makeatletter`, when `@` is a letter in names.
     letter_at: bool,
@@ -339,7 +358,7 @@ impl<'a> Scan<'a> {
                 self.after_skip(else_start, &skipped);
                 skipped.resume
             }
-            _ if CONDITIONALS.contains(&name) || name.starts_with("if") => {
+            _ if self.is_conditional(name, after) => {
                 // This conditional cannot be decided here, so each branch may
                 // or may not run. Both are looked at as if they ran, after the
                 // tokens that the conditional compares.
@@ -359,14 +378,99 @@ impl<'a> Scan<'a> {
                 end + 1
             }
             _ if LOOPS.contains(&name) => {
-                // What follows the loop command may repeat, up to the end of
-                // the group that holds it.
-                let end = self.enclosing_group_end(after);
+                // The body of the loop may run any number of times. Where the
+                // syntax of the loop is not recognised, everything up to the
+                // end of the group that holds it may repeat.
+                let end = self
+                    .loop_end(name, after)
+                    .unwrap_or_else(|| self.enclosing_group_end(after));
                 self.mark_uncertain(start, self.byte_at(end));
+                if name == "loop" {
+                    // The conditional in `\loop ... \if... \repeat` has no
+                    // `\fi`, because `\repeat` takes its place. So the body
+                    // is not looked at, and its conditional is not followed.
+                    return end;
+                }
                 after
             }
             _ => after,
         }
+    }
+
+    /// Returns true if `name`, whose token ends before token `after`, is
+    /// taken for a conditional. A name that starts with `if` and is neither
+    /// one of TeX's conditionals nor declared with `\newif` in the source
+    /// counts only if a `\else` or `\fi` follows that could end it. Otherwise,
+    /// like the `\iff` of amsmath, it would leave the rest of the source
+    /// uncertain.
+    fn is_conditional(&self, name: &str, after: usize) -> bool {
+        if CONDITIONALS.contains(&name) || self.declared.contains(name) {
+            return true;
+        }
+        name.starts_with("if") && !NOT_CONDITIONALS.contains(&name) && self.skip(after).ended
+    }
+
+    /// Returns the token after the body of the loop `name`, whose name ends
+    /// before token `after`, or `None` if its syntax is not recognised.
+    fn loop_end(&self, name: &str, after: usize) -> Option<usize> {
+        let operands =
+            |count: usize, from: usize| (0..count).try_fold(from, |next, _| self.operand_end(next));
+        match name {
+            // `\foreach \x [options] in {list} body`, where the body is a
+            // group, another loop or a statement that ends with `;`.
+            "foreach" | "pgfplotsforeachungrouped" => {
+                let limit = self.enclosing_group_end(after);
+                let keyword = (after..limit)
+                    .find(|&i| self.is(i, TokenKind::Word) && self.text(i) == "in")?;
+                let list = self.operand_end(keyword + 1)?;
+                self.statement_end(list, limit)
+            }
+            "multido" => operands(3, after),
+            "whiledo" | "pgfplotsinvokeforeach" | "forcsvlist" => operands(2, after),
+            "docsvlist" | "dolistloop" | "dolistcsloop" => operands(1, after),
+            "forloop" => {
+                let mut next = self.skip_spaces(after);
+                if self.is_other(next, "[") {
+                    next = self.optional_end(next)?;
+                }
+                operands(4, next)
+            }
+            // `\loop ... \repeat`
+            "loop" => (after..self.tokens.len())
+                .find(|&i| self.name(i) == Some("repeat"))
+                .map(|i| i + 1),
+            // `\@for \x := list \do {body}`
+            "@for" | "@tfor" => {
+                let limit = self.enclosing_group_end(after);
+                let keyword = (after..limit).find(|&i| self.name(i) == Some("do"))?;
+                self.operand_end(keyword + 1)
+            }
+            _ => None,
+        }
+    }
+
+    /// Returns the token after the body of a `\foreach` that starts at token
+    /// `from`. The body ends before token `limit` at the latest.
+    fn statement_end(&self, from: usize, limit: usize) -> Option<usize> {
+        let next = self.skip_spaces(from);
+        if self.is(next, TokenKind::BeginGroup) {
+            return self.group_end(next);
+        }
+        if let Some((name, after)) = self.control_sequence(next)
+            && LOOPS.contains(&name)
+        {
+            return self.loop_end(name, after);
+        }
+        let mut depth = 0usize;
+        for i in next..limit {
+            match self.tokens[i].kind {
+                TokenKind::BeginGroup => depth += 1,
+                TokenKind::EndGroup => depth = depth.saturating_sub(1),
+                TokenKind::Other if depth == 0 && self.text(i) == ";" => return Some(i + 1),
+                _ => {}
+            }
+        }
+        None
     }
 
     /// Marks the source that is uncertain after a skipped branch. `start` is
@@ -453,11 +557,15 @@ impl<'a> Scan<'a> {
                             // read commands or groups in it.
                             cut: self.src[end..token.span.end].contains(['\\', '{', '}', '%']),
                             uncertain,
+                            ended: true,
                         };
                     }
                     "fi" => depth -= 1,
-                    _ if CONDITIONALS.contains(&name) => depth += 1,
+                    _ if CONDITIONALS.contains(&name) || self.declared.contains(name) => {
+                        depth += 1;
+                    }
                     _ if name.starts_with("if")
+                        && !NOT_CONDITIONALS.contains(&name)
                         && !CHOOSING_MACROS.iter().any(|(m, _)| *m == name) =>
                     {
                         // This is probably a conditional from \newif, but a
@@ -475,15 +583,17 @@ impl<'a> Scan<'a> {
             at_else: false,
             cut: false,
             uncertain: true,
+            ended: false,
         }
     }
 
     /// Returns the token after `\x<parameter text>{body}`, where token `from`
-    /// is the first one after `\def`. TeX's parameter text runs up to the
-    /// first `{`, whatever comes before it, such as `[`.
+    /// is the first one after `\def`. The name is one TeX token, such as
+    /// `\x`, `\,` or the active character `~`. TeX's parameter text runs up
+    /// to the first `{`, whatever comes before it, such as `[`.
     fn primitive_definition_end(&self, from: usize) -> Option<usize> {
         let name = self.skip_spaces(from);
-        let (_, after) = self.control_sequence(name)?;
+        let after = self.single_operand_end(name)?;
         let body = (after..self.tokens.len()).find(|&i| self.is(i, TokenKind::BeginGroup))?;
         self.group_end(body)
     }
@@ -688,6 +798,34 @@ impl<'a> Scan<'a> {
             from
         }
     }
+}
+
+/// Returns the names, such as `ifdraft` or `if@draft`, that `\newif` declares
+/// in `src`. A name may contain `@`, which the lexer splits off, so it is read
+/// from the source up to the first byte that is neither a letter nor `@`.
+fn declared_conditionals<'a>(src: &'a str, tokens: &[Token]) -> HashSet<&'a str> {
+    let mut names = HashSet::new();
+    for (i, token) in tokens.iter().enumerate() {
+        if token.kind != TokenKind::ControlWord || &src[token.span.clone()] != "\\newif" {
+            continue;
+        }
+        let Some(next) = tokens[i + 1..]
+            .iter()
+            .find(|t| !matches!(t.kind, TokenKind::Space | TokenKind::Comment))
+        else {
+            continue;
+        };
+        if next.kind != TokenKind::ControlWord {
+            continue;
+        }
+        let start = next.span.start + 1;
+        let len = src[start..]
+            .bytes()
+            .take_while(|b| b.is_ascii_alphabetic() || *b == b'@')
+            .count();
+        names.insert(&src[start..start + len]);
+    }
+    names
 }
 
 /// Returns the control words in `src[span]`, each with the byte where it

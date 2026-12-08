@@ -498,7 +498,7 @@ mod tests {
                 ("c".to_owned(), false),
                 ("d".to_owned(), false),
                 ("e".to_owned(), false),
-                ("f".to_owned(), false),
+                ("f".to_owned(), true),
             ]
         );
         // A loop inside a group repeats only up to the end of the group.
@@ -506,6 +506,64 @@ mod tests {
             listed("{\\multido{}{3}{\\includegraphics{e}}} \\includegraphics{f}"),
             [("e".to_owned(), false), ("f".to_owned(), true)]
         );
+    }
+
+    #[test]
+    fn loops_repeat_only_their_bodies() {
+        for body in [
+            "\\foreach \\x in {1,2} {\\includegraphics{a}}",
+            "\\foreach \\x [count=\\i] in {1,2} \\foreach \\y in {3} {\\includegraphics{a}}",
+            "\\foreach \\x in {1,2} \\node at (\\x,0) {\\includegraphics{a}};",
+            "\\multido{}{3}{\\includegraphics{a}}",
+            "\\forloop[2]{n}{1}{\\value{n}<5}{\\includegraphics{a}}",
+            "\\loop \\includegraphics{a}\\ifnum\\n<3 \\advance\\n 1 \\repeat",
+            "\\makeatletter\\@for\\x:=a,b\\do{\\includegraphics{a}}\\makeatother",
+        ] {
+            assert_eq!(
+                listed(&format!("{body}\n\\includegraphics{{f}}")),
+                [("a".to_owned(), false), ("f".to_owned(), true)],
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn names_that_only_look_like_conditionals_leave_the_rest_alone() {
+        for body in [
+            "$a \\iff b$",
+            "\\iflanguage{english}{x}{y}",
+            "\\ifpdfstringunicode{x}{y}",
+            "\\ifsomething without an end",
+        ] {
+            assert_eq!(
+                listed(&format!("{body}\n\\includegraphics{{f}}")),
+                [("f".to_owned(), true)],
+                "{body}"
+            );
+        }
+        // A name that \newif declares is a conditional, so its branches are
+        // uncertain, while what follows is not.
+        assert_eq!(
+            listed("\\ifdraft \\includegraphics{a}\\fi\n\\includegraphics{f}"),
+            [("a".to_owned(), false), ("f".to_owned(), true)]
+        );
+        assert_eq!(
+            listed(
+                "\\newif\\ifdraft \\ifdraft \\includegraphics{a}\\else $a\\iff b$\\fi\n\\includegraphics{f}"
+            ),
+            [("a".to_owned(), false), ("f".to_owned(), true)]
+        );
+    }
+
+    #[test]
+    fn definitions_of_symbols_and_active_characters_end_with_their_body() {
+        for body in ["\\def\\1{x}", "\\def\\,{x}", "\\def~{x}", "\\gdef\\@{x}"] {
+            assert_eq!(
+                listed(&format!("{body}\n\\includegraphics{{f}}")),
+                [("f".to_owned(), true)],
+                "{body}"
+            );
+        }
     }
 
     #[test]
