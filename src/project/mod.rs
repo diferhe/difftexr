@@ -401,6 +401,10 @@ impl GitRevision {
     /// that a path is missing also when the commit is gone, so a missing
     /// commit makes the whole batch fail instead.
     fn batch(&self, names: &[String]) -> Result<Vec<binary::Entry>, FileError> {
+        // Without names there is nothing to ask, so git is not started.
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut all = Vec::with_capacity(names.len() + 1);
         all.push(self.commit.clone());
         all.extend_from_slice(names);

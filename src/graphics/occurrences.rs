@@ -26,7 +26,18 @@ const NOT_LITERAL: &[char] = &['\\', '#', '%', '{', '}', '~', '$'];
 /// those of the document that includes it.
 pub fn occurrences(src: &str) -> Occurrences {
     // Most documents have no images, so the search returns at once for them.
-    if !src.contains("includegraphics") {
+    // A root document may still hold the settings for the images of the
+    // files that it includes.
+    let mentions = |word| src.contains(word);
+    if ![
+        "includegraphics",
+        "graphicspath",
+        "DeclareGraphicsExtensions",
+        "input@path",
+    ]
+    .into_iter()
+    .any(mentions)
+    {
         return Occurrences {
             settings: Settings {
                 supported: true,
@@ -681,6 +692,14 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    #[test]
+    fn a_root_without_images_still_gives_its_settings() {
+        let root = "\\graphicspath{{figures/}}\n\\begin{document}\n\\input{ch1}\n\\end{document}";
+        assert_eq!(occurrences(root).settings.paths, ["figures/"]);
+        let root = "\\graphicspath{{\\dir/}}\n\\begin{document}\n\\input{ch1}\n\\end{document}";
+        assert!(!occurrences(root).settings.supported);
     }
 
     #[test]
