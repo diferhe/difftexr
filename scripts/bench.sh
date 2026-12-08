@@ -55,6 +55,9 @@ if [[ -n $results ]]; then results=$(realpath "$results"); fi
 if [[ -n $keep ]]; then
   mkdir -p "$keep"
   work=$(realpath "$keep")
+  # A directory of an earlier run starts afresh, so that no file or time of
+  # that run is counted again.
+  rm -rf "$work/old" "$work/new" "$work/repo" "$work/times"
 else
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
@@ -211,6 +214,9 @@ for ((round = 0; round <= runs; round++)); do
     if [[ $document == git ]]; then dir="$work/repo"; else dir="$work/new"; fi
     for tool in difftexr pdflatex; do
       if [[ $tool == difftexr ]]; then
+        # The copies of old images from the run before are removed, so that
+        # each run of --graphics-markup both writes them, as a first run does.
+        rm -rf "$dir/difftexr-graphics"
         command=$(difftexr_command "$document" "$options" "$dir/out-$name.tex")
       else
         command=$(compile_command "$name" "$dir")

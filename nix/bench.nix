@@ -3,6 +3,7 @@
 # pass the options of the script after `--`, as in
 # `nix run .#bench -- -o bench.md`.
 {
+  bash,
   callPackage,
   coreutils,
   difftexr,
@@ -15,6 +16,7 @@
 writeShellApplication {
   name = "difftexr-bench";
   runtimeInputs = [
+    bash
     coreutils
     difftexr
     gawk
