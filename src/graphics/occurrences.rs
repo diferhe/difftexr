@@ -314,12 +314,13 @@ fn overrides_lookup(options: &str) -> bool {
 }
 
 /// Returns true if `text`, the name of a key or of a key family, may be one
-/// of `names`. A name that is not plain letters, such as one with a macro,
-/// an active character or a space inside, may stand for one of them in a way
-/// that is not followed here, so it counts as one. The cost of that is a
-/// missing frame, never a wrong one.
+/// of `names`. A name with other characters than letters and spaces, such as
+/// a macro or an active character, may stand for one of them in a way that
+/// is not followed here, so it counts as one. The cost of that is a missing
+/// frame, never a wrong one. Spaces stay part of a name, as in the
+/// `max width` key of adjustbox.
 fn maybe_name(text: &str, names: &[&str]) -> bool {
-    names.contains(&text) || !text.chars().all(|c| c.is_ascii_alphabetic())
+    names.contains(&text) || !text.chars().all(|c| c.is_ascii_alphabetic() || c == ' ')
 }
 
 /// Returns the options of an image in a normal form, so that options which
@@ -829,12 +830,19 @@ mod tests {
             " { ext } = .png",
             "{type=png}",
             " { {read}=.png }",
-            "t ype=png",
             "\\k=png",
         ] {
             assert_eq!(
                 listed(&format!("\\includegraphics[{option}]{{a}}")),
                 [("a".to_owned(), false)],
+                "{option}"
+            );
+        }
+        // Keys of other packages, also with spaces, do not change the lookup.
+        for option in ["max width=\\linewidth", "valign=c", "keepaspectratio"] {
+            assert_eq!(
+                listed(&format!("\\includegraphics[{option}]{{a}}")),
+                [("a".to_owned(), true)],
                 "{option}"
             );
         }
@@ -848,7 +856,6 @@ mod tests {
             "\\setkeys{Gin}{width=1cm}\n\\begin{document}\n\\includegraphics{a}\n\\end{document}";
         assert!(occurrences(src).settings.supported);
         for setkeys in [
-            "\\setkeys{G in}{type=png}",
             "\\setkeys{Gin}{{type=png}}",
             "\\setkeys{\\family}{type=png}",
             "\\setkeys{~}{type=png}",
