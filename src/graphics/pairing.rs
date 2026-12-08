@@ -13,7 +13,10 @@
 //!   image: its own name is new, and the old image has the same command,
 //!   star and options, a file with the same contents, and a name that no
 //!   longer occurs in the new version. Each old image is taken for one
-//!   rename at most.
+//!   rename at most. The image is not framed either if the old version has
+//!   as many images with the same signature and contents as the new one.
+//!   Then only the text around it changed, as when its paragraph was
+//!   rewritten.
 //!
 //! An image gets no mark if markup cannot be written around it (see
 //! [`Occurrence::markable`]).
@@ -108,6 +111,18 @@ impl Marks {
             }
         }
 
+        // The text comparison may write an image as added only because the
+        // text around it changed, as when a paragraph is rewritten or the
+        // command that holds it changes. Such an image is not framed if the
+        // old version has as many images with its signature and contents as
+        // the new one has. The contents count only if the file was found.
+        let old_counts = counts(&old_list, &graphics.old);
+        let new_counts = counts(&new_list, &graphics.new);
+        let more_than_before = |n: &Occurrence| {
+            let key = (&n.signature, contents(new_file(n)));
+            new_counts.get(&key) > old_counts.get(&key)
+        };
+
         let mut marks = BTreeMap::new();
         for n in new_list.iter().filter(|n| n.markable) {
             let file = new_file(n);
@@ -151,7 +166,7 @@ impl Marks {
                     span: n.span.clone(),
                     command: n.command_span.clone(),
                     in_float: n.in_float,
-                    when_added: !renames,
+                    when_added: !renames && more_than_before(n),
                     when_shared,
                     old_file,
                     options: n.signature.options.clone(),
@@ -176,6 +191,28 @@ impl Marks {
     pub(crate) fn any_within(&self, range: Range<usize>) -> bool {
         self.marks.range(range).any(|(_, mark)| mark.when_added)
     }
+}
+
+/// Returns the digest of `file` if it was found.
+fn contents(file: Option<&Resolution>) -> Option<Digest> {
+    match file {
+        Some(Resolution::Resolved { digest, .. }) => Some(*digest),
+        _ => None,
+    }
+}
+
+/// Counts the images in `list` by their signature and the contents of their
+/// file, which `files` gives by the byte where each command starts.
+fn counts<'a>(
+    list: &'a [Occurrence],
+    files: &BTreeMap<usize, Resolution>,
+) -> HashMap<(&'a Signature, Option<Digest>), usize> {
+    let mut counts = HashMap::new();
+    for o in list {
+        let file = files.get(&o.command_span.start);
+        *counts.entry((&o.signature, contents(file))).or_default() += 1;
+    }
+    counts
 }
 
 /// Returns true if the file of an image changed: both files are known and

@@ -624,4 +624,31 @@ mod images {
         );
         assert!(!result.uses_graphics, "{}", result.text);
     }
+
+    #[test]
+    fn an_unchanged_image_in_rewritten_text_is_not_framed() {
+        let files = [("fig.png", "same"), ("other.png", "same too")];
+        for (old, new) in [
+            (
+                "\\fbox{\\includegraphics{fig}}",
+                "\\framebox{\\includegraphics{fig}}",
+            ),
+            (
+                "One sentence about it. \\includegraphics{fig} And more.",
+                "A wholly different paragraph now. \\includegraphics{fig} Even more.",
+            ),
+        ] {
+            let (_, _, result) = compare(old, new, &files, &files, GraphicsMarkup::NewOnly);
+            assert!(!result.text.contains("\\DIFgraphicsnext%"), "{}", result.text);
+        }
+        // A copy that the old version did not have is framed.
+        let (_, _, result) = compare(
+            "\\includegraphics{fig}",
+            "\\includegraphics{fig} New text \\includegraphics{fig}",
+            &files,
+            &files,
+            GraphicsMarkup::NewOnly,
+        );
+        assert_eq!(result.text.matches("\\DIFgraphicsnext%").count(), 1, "{}", result.text);
+    }
 }
