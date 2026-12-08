@@ -188,13 +188,15 @@ impl Scanner<'_> {
             .args
             .iter()
             .filter(|arg| arg.kind == ArgKind::Optional)
-            .map(|arg| src[arg.inner.clone()].to_owned())
+            .map(|arg| normalised_options(&src[arg.inner.clone()]))
             .collect();
         let required = command
             .args
             .iter()
             .find(|arg| arg.kind == ArgKind::Required);
-        let name = required.map_or(String::new(), |arg| src[arg.inner.clone()].to_owned());
+        let name = required.map_or(String::new(), |arg| {
+            without_comments(&src[arg.inner.clone()])
+        });
         // graphics' `\includegraphics[a][b]{name}` leaves the second optional
         // argument and the name outside the command, so there is no required
         // argument.
@@ -230,6 +232,76 @@ impl Scanner<'_> {
             supported,
         });
     }
+}
+
+/// Returns `text` without its comments, as TeX reads it. A `%` that is not
+/// escaped removes the rest of its line, the line break, and the spaces at
+/// the start of the next line. So `1%` followed by `0` on the next line reads
+/// as `10`.
+fn without_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                out.push(c);
+                out.extend(chars.next());
+            }
+            '%' => {
+                chars.by_ref().find(|&c| c == '\n');
+                chars = chars.as_str().trim_start_matches([' ', '\t']).chars();
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Returns the options of an image in a normal form, so that options which
+/// differ only in comments and spaces are equal. The key-value parser of
+/// graphicx removes spaces around each entry and around its `=`, and TeX
+/// reads any other run of spaces and line breaks as one space. Empty entries
+/// are left out.
+fn normalised_options(text: &str) -> String {
+    let text = without_comments(text);
+    let mut entries = Vec::new();
+    let (mut depth, mut start) = (0usize, 0);
+    for (i, c) in text.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                entries.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    entries.push(&text[start..]);
+    let spaced = |part: &str| part.split_whitespace().collect::<Vec<_>>().join(" ");
+    entries
+        .into_iter()
+        .map(|entry| match top_level_equals(entry) {
+            Some(at) => format!("{}={}", spaced(&entry[..at]), spaced(&entry[at + 1..])),
+            None => spaced(entry),
+        })
+        .filter(|entry| !entry.is_empty())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Returns the byte of the first `=` in `entry` that is outside braces.
+fn top_level_equals(entry: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    entry.char_indices().find_map(|(i, c)| {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            '=' if depth == 0 => return Some(i),
+            _ => {}
+        }
+        None
+    })
 }
 
 /// Returns true if `src` uses `\input@path` or `\Ginput@path` outside comments.
@@ -505,6 +577,25 @@ mod tests {
         assert_eq!(
             listed("{\\multido{}{3}{\\includegraphics{e}}} \\includegraphics{f}"),
             [("e".to_owned(), false), ("f".to_owned(), true)]
+        );
+    }
+
+    #[test]
+    fn options_and_names_that_differ_in_comments_and_spaces_are_equal() {
+        assert_eq!(
+            normalised_options(" width = 0.8\\linewidth ,\n  height=3cm, % note\n,angle=9%\n   0 "),
+            "width=0.8\\linewidth,height=3cm,angle=90"
+        );
+        assert_eq!(
+            normalised_options("trim = {1  2\n3 4}, clip, x={a=b}"),
+            "trim={1 2 3 4},clip,x={a=b}"
+        );
+        assert_eq!(normalised_options("width=50\\%,clip"), "width=50\\%,clip");
+        assert_eq!(without_comments("fig%\n  ure"), "figure");
+        let signature = |body: &str| occurrences(body).list[0].signature.clone();
+        assert_eq!(
+            signature("\\includegraphics[width=1cm,\n   angle=90]{fig}"),
+            signature("\\includegraphics[width=1cm, angle=90 % turned\n]{fig%\n}")
         );
     }
 

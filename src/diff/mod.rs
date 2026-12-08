@@ -1056,9 +1056,11 @@ impl<'a> Differ<'a> {
 /// Returns the options of an image that also apply to its old version
 /// shown next to it: `page`, `trim`, `viewport`, `clip` and `angle`, with
 /// plain values. Sizes are left out, because the old image is set at the
-/// height of the new one. An entry whose value uses a macro or a group is left
-/// out too, because it may not work in the new preamble, and the other entries
-/// are kept. `starred` stands for `\includegraphics*`, which starts with
+/// height of the new one. An entry whose value uses a macro is left out
+/// too, because it may not work in the new preamble, and the other entries
+/// are kept. A value in braces, such as `trim={1 2 3 4}`, is kept. The
+/// options come in the normal form of [`crate::graphics::Signature`], without
+/// comments. `starred` stands for `\includegraphics*`, which starts with
 /// clipping on, so `clip` goes first and a later `clip=false` still counts.
 fn old_options(options: &[String], starred: bool) -> String {
     let mut kept = Vec::new();
@@ -1068,20 +1070,6 @@ fn old_options(options: &[String], starred: bool) -> String {
     let Some(text) = options.first() else {
         return kept.join(",");
     };
-    // TeX ignores a comment up to the end of its line, commas included.
-    let text: String = text
-        .lines()
-        .map(|line| {
-            let bytes = line.as_bytes();
-            let comment = (0..bytes.len()).find(|&i| {
-                bytes[i] == b'%'
-                    && bytes[..i].iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 0
-            });
-            &line[..comment.unwrap_or(line.len())]
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    let text = text.as_str();
     // Entries are split at commas outside braces.
     let mut entries = Vec::new();
     let (mut depth, mut start) = (0usize, 0);
@@ -1099,12 +1087,28 @@ fn old_options(options: &[String], starred: bool) -> String {
     entries.push(&text[start..]);
     for entry in entries.into_iter().map(str::trim) {
         let key = entry.split('=').next().unwrap_or("").trim();
-        let plain = !entry.contains(['\\', '{', '}', '%', '#', '[', ']']);
+        let plain = !entry.contains(['\\', '%', '#', '[', ']']) && balanced(entry);
         if plain && matches!(key, "page" | "trim" | "viewport" | "clip" | "angle") {
             kept.push(entry.to_owned());
         }
     }
     kept.join(",")
+}
+
+/// Returns true if the braces in `text` are balanced.
+fn balanced(text: &str) -> bool {
+    let mut depth = 0usize;
+    for c in text.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    depth == 0
 }
 
 #[cfg(test)]
@@ -1119,15 +1123,18 @@ mod old_options_tests {
             "page=2,trim=1 2 3 4,clip"
         );
         assert_eq!(options("angle=-90,height=2cm", false), "angle=-90");
-        assert_eq!(options("viewport={0 0 10 10},page=\\p", false), "");
+        assert_eq!(
+            options("viewport={0 0 10 10},page=\\p", false),
+            "viewport={0 0 10 10}"
+        );
+        assert_eq!(
+            options("trim={1 2 3 4},clip,trim={1 2", false),
+            "trim={1 2 3 4},clip"
+        );
         assert_eq!(
             options("trim=1 2 3 4,clip=false", true),
             "clip,trim=1 2 3 4,clip=false"
         );
         assert_eq!(old_options(&[], true), "clip");
-        assert_eq!(
-            options("width=\\linewidth,% disabled,angle=90,\nclip", false),
-            "clip"
-        );
     }
 }

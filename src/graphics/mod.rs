@@ -106,9 +106,13 @@ pub struct Signature {
     /// `includegraphics`.
     pub command: String,
     pub starred: bool,
-    /// These are the texts inside the optional arguments, in order.
+    /// These are the texts inside the optional arguments, in order, without
+    /// comments and with the spaces that the key-value parser ignores taken
+    /// out. Options that differ only in comments, spaces and line breaks are
+    /// equal.
     pub options: Vec<String>,
-    /// This is the text inside the required argument, which is the file name.
+    /// This is the text inside the required argument, which is the file name,
+    /// without comments.
     pub name: String,
 }
 
