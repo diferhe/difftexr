@@ -17,8 +17,9 @@ input_file: tests/fixtures/frontmatter-article/new.tex
 \makeatother
 \RequirePackage{xcolor}
 \RequirePackage{cancel}
-\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
-\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFlinkcolor[1]{\ifdefined\hypersetup\hypersetup{allcolors=#1}\fi}
+\ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{blue}\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{red}\color{red}\sout{#1}}}
 \providecommand\DIFaddbegin{}
 \providecommand\DIFaddend{}
 \providecommand\DIFdelbegin{}
@@ -29,8 +30,8 @@ input_file: tests/fixtures/frontmatter-article/new.tex
 \providecommand\DIFaddendFL{}
 \providecommand\DIFdelbeginFL{}
 \providecommand\DIFdelendFL{}
-\ProvideDocumentCommand\DIFaddFL{+m}{\ifmmode\begingroup\color{blue}#1\endgroup\else{\color{blue}#1}\fi}
-\ProvideDocumentCommand\DIFdelFL{+m}{{\color{red}\ifmmode\cancel{#1}\else #1\fi}}
+\ProvideDocumentCommand\DIFaddFL{+m}{\ifmmode\begingroup\DIFlinkcolor{blue}\color{blue}#1\endgroup\else{\DIFlinkcolor{blue}\color{blue}#1}\fi}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{red}\color{red}\ifmmode\cancel{#1}\else #1\fi}}
 \makeatletter
 \AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
   \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone

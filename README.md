@@ -35,7 +35,12 @@ Options:
 - `-o, --output FILE`: write to `FILE` instead of standard output.
 - `--style underline|cfont`: how changes look. `underline` (the default, as in
   latexdiff) shows added text in blue with a wavy underline and deleted text
-  in red, struck out. `cfont` uses only colour and font changes.
+  in red, struck out. `cfont` uses only colour and font changes. With
+  `\usepackage[colorlinks]{hyperref}`, links in changed text, such as
+  `\ref` and `\cite`, take the colour of the markup in both styles. The
+  arguments of `\url` and `\href` are read verbatim, so these commands are
+  never put inside markup: the text of a changed `\href` is marked inside the
+  link, an added `\url` is kept as it is, and a deleted one is commented out.
 - `--citation-markup whole|keys|off`: how changed citations look. With
   `whole` (the default), a changed citation such as `\cite{a,b}` →
   `\cite{a,c}` is shown twice: the old one deleted and the new one added.
@@ -238,7 +243,11 @@ nix flake check  # all of the above, in the Nix sandbox
 
 Each directory in `tests/fixtures/` holds an `old.tex` and a `new.tex`. The
 snapshot test stores the output in `tests/snapshots/`; review changes with
-`cargo insta review`.
+`cargo insta review`. The check script also reads these optional files in a
+fixture directory: `options`, with extra difftexr options on one line,
+`visible.txt`, with words that must be found in the compiled output, and
+`absent-colours.txt`, with colours (such as `00ff00`, one per line) that must
+not be found in the rendered pages of the output.
 
 ## License
 

@@ -276,13 +276,13 @@ pub fn preamble_extension(style: Style, math: MathMarkup, citation_keys: bool) -
             // so it is only loaded if the document has not done so.
             "\\makeatletter\n\\@ifpackageloaded{ulem}{}{\\RequirePackage[normalem]{ulem}}\n\
              \\makeatother\n\\RequirePackage{xcolor}\n",
-            "{\\color{blue}\\uwave{#1}}",
-            "{\\color{red}\\sout{#1}}",
+            "{\\DIFlinkcolor{blue}\\color{blue}\\uwave{#1}}",
+            "{\\DIFlinkcolor{red}\\color{red}\\sout{#1}}",
         ),
         Style::Cfont => (
             "\\RequirePackage{xcolor}\n",
-            "{\\color{blue}\\ifmmode\\else\\sffamily\\fi #1}",
-            "{\\color{red}\\ifmmode\\else\\scriptsize\\fi #1}",
+            "{\\DIFlinkcolor{blue}\\color{blue}\\ifmmode\\else\\sffamily\\fi #1}",
+            "{\\DIFlinkcolor{red}\\color{red}\\ifmmode\\else\\scriptsize\\fi #1}",
         ),
     };
     let mut text = String::from(EXTENSION_BEGIN);
@@ -294,6 +294,17 @@ pub fn preamble_extension(style: Style, math: MathMarkup, citation_keys: bool) -
     if math == MathMarkup::Fine {
         text.push_str("\\RequirePackage{cancel}\n");
     }
+    // With `\usepackage[colorlinks]{hyperref}`, a link sets its own colour,
+    // so a changed `\ref` or `\cite` would be shown in the link colour and
+    // not in the colour of the markup. Each markup command therefore sets
+    // all link colours to its own colour. `\hypersetup` only redefines
+    // macros locally, so the setting ends with the group of the markup
+    // command. Without hyperref, `\hypersetup` is undefined and
+    // `\DIFlinkcolor` does nothing. TeX reads one `allcolors` key about twice
+    // as fast as a separate key for each kind of link.
+    text.push_str(
+        "\\providecommand\\DIFlinkcolor[1]{\\ifdefined\\hypersetup\\hypersetup{allcolors=#1}\\fi}\n",
+    );
     text.push_str(&format!(
         "\\ProvideDocumentCommand\\DIFadd{{+m}}{{{add}}}\n"
     ));
@@ -318,8 +329,8 @@ pub fn preamble_extension(style: Style, math: MathMarkup, citation_keys: bool) -
         // In floats and around citations, changes are shown by colour only:
         // `ulem` cannot process the contents of floats or citation commands.
         (Style::Underline, MathMarkup::Whole) => concat!(
-            "\\ProvideDocumentCommand\\DIFaddFL{+m}{{\\color{blue}#1}}\n",
-            "\\ProvideDocumentCommand\\DIFdelFL{+m}{{\\color{red}#1}}\n",
+            "\\ProvideDocumentCommand\\DIFaddFL{+m}{{\\DIFlinkcolor{blue}\\color{blue}#1}}\n",
+            "\\ProvideDocumentCommand\\DIFdelFL{+m}{{\\DIFlinkcolor{red}\\color{red}#1}}\n",
         ),
         (Style::Cfont, MathMarkup::Whole) => concat!(
             "\\ProvideDocumentCommand\\DIFaddFL{+m}{\\DIFadd{#1}}\n",
@@ -331,15 +342,15 @@ pub fn preamble_extension(style: Style, math: MathMarkup, citation_keys: bool) -
         // the spacing around an added relation such as `=`.
         (Style::Underline, MathMarkup::Fine) => concat!(
             "\\ProvideDocumentCommand\\DIFaddFL{+m}\
-             {\\ifmmode\\begingroup\\color{blue}#1\\endgroup\\else{\\color{blue}#1}\\fi}\n",
+             {\\ifmmode\\begingroup\\DIFlinkcolor{blue}\\color{blue}#1\\endgroup\\else{\\DIFlinkcolor{blue}\\color{blue}#1}\\fi}\n",
             "\\ProvideDocumentCommand\\DIFdelFL{+m}\
-             {{\\color{red}\\ifmmode\\cancel{#1}\\else #1\\fi}}\n",
+             {{\\DIFlinkcolor{red}\\color{red}\\ifmmode\\cancel{#1}\\else #1\\fi}}\n",
         ),
         (Style::Cfont, MathMarkup::Fine) => concat!(
             "\\ProvideDocumentCommand\\DIFaddFL{+m}\
-             {\\ifmmode\\begingroup\\color{blue}#1\\endgroup\\else\\DIFadd{#1}\\fi}\n",
+             {\\ifmmode\\begingroup\\DIFlinkcolor{blue}\\color{blue}#1\\endgroup\\else\\DIFadd{#1}\\fi}\n",
             "\\ProvideDocumentCommand\\DIFdelFL{+m}\
-             {\\ifmmode{\\color{red}\\cancel{#1}}\\else\\DIFdel{#1}\\fi}\n",
+             {\\ifmmode{\\DIFlinkcolor{red}\\color{red}\\cancel{#1}}\\else\\DIFdel{#1}\\fi}\n",
         ),
     });
     // Per-key citation markup: \DIFcitekeys typesets the citation split by

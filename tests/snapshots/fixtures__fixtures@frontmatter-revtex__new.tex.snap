@@ -10,8 +10,9 @@ input_file: tests/fixtures/frontmatter-revtex/new.tex
 \@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
 \makeatother
 \RequirePackage{xcolor}
-\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
-\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\providecommand\DIFlinkcolor[1]{\ifdefined\hypersetup\hypersetup{allcolors=#1}\fi}
+\ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{blue}\color{blue}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{red}\color{red}\sout{#1}}}
 \providecommand\DIFaddbegin{}
 \providecommand\DIFaddend{}
 \providecommand\DIFdelbegin{}
@@ -22,8 +23,8 @@ input_file: tests/fixtures/frontmatter-revtex/new.tex
 \providecommand\DIFaddendFL{}
 \providecommand\DIFdelbeginFL{}
 \providecommand\DIFdelendFL{}
-\ProvideDocumentCommand\DIFaddFL{+m}{{\color{blue}#1}}
-\ProvideDocumentCommand\DIFdelFL{+m}{{\color{red}#1}}
+\ProvideDocumentCommand\DIFaddFL{+m}{{\DIFlinkcolor{blue}\color{blue}#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{red}\color{red}#1}}
 \makeatletter
 \AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
   \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone

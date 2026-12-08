@@ -11,16 +11,20 @@
 #   3. each word in the fixture's visible.txt, if it has one, can be found in
 #      the text of the compiled output, so that the change can be seen, and
 #      no citation or reference in it is undefined,
-#   4. latexrevise turns each output back into new.tex (accepting all
+#   4. no colour listed in the fixture's absent-colours.txt, if it has one,
+#      can be found in the rendered pages of the output, although each of
+#      them can be found in those of old.tex or new.tex. This shows, for
+#      example, that links in changed text take the colour of the markup,
+#   5. latexrevise turns each output back into new.tex (accepting all
 #      changes) and into old.tex (declining all changes), and both of those
 #      compile. Comments and the amount of whitespace are ignored when
 #      comparing, but paragraph breaks and the line breaks that comments
 #      remove are not.
 #
 # Fixtures without \begin{document} are fragments, so only the comparison
-# in step 4 runs for them.
+# in step 5 runs for them.
 #
-# Needs pdflatex, latexrevise and perl on the PATH. The difftexr binary is
+# Needs pdflatex, latexrevise, perl, pdftotext and pdftoppm on the PATH. The difftexr binary is
 # taken from $DIFFTEXR if set, and from the PATH otherwise.
 # Fixtures are checked in parallel. Set $JOBS to limit how many at a time.
 # A fixture directory may hold an options file with extra difftexr options,
@@ -82,6 +86,7 @@ check() {
   if $full_document; then
     compile "$dir/old.tex" || fail "$name: old.tex does not compile"
     compile "$dir/new.tex" || fail "$name: new.tex does not compile"
+    check_colours_seen "$dir" "$name"
   fi
 
   local style math out xelatex=false
@@ -102,6 +107,7 @@ check() {
             || fail "$name: output in $style style, $math math, does not compile with xelatex"
         fi
         check_visible "$dir" "$name ($style style, $math math)" "$out.pdf"
+        check_colours "$dir" "$name ($style style, $math math)" "$out.pdf"
       fi
       check_revisions "$dir" "$name ($style style, $math math)" "$out.tex" "$full_document" "$math"
     done
@@ -126,6 +132,56 @@ check_visible() {
     [[ -z $word ]] && continue
     grep -qiF -- "$word" <<< "$text" || fail "$name: \"$word\" is not visible in the PDF"
   done < "$dir/visible.txt"
+}
+
+# Prints the colours of all pixels in the pages of PDF $1, each once, as six
+# hexadecimal digits. The pages are rendered without anti-aliasing, so that
+# the pixels of text have exactly the colour of the text.
+pixel_colours() {
+  pdftoppm -r 50 -aa no -aaVector no "$1" | perl -e '
+    binmode STDIN;
+    local $/;
+    my $data = <STDIN>;
+    my %seen;
+    while ($data =~ /\GP6\s+(\d+)\s+(\d+)\s+\d+\s/gc) {
+      my $size = 3 * $1 * $2;
+      $seen{$_} = 1 for unpack("(H6)*", substr($data, pos($data), $size));
+      pos($data) += $size;
+    }
+    print "$_\n" for sort keys %seen;
+  '
+}
+
+# Prints the colours listed in absent-colours.txt in directory $1. Each line
+# holds one colour as six hexadecimal digits, which may be followed by a
+# description.
+absent_colours() {
+  awk 'NF { print tolower($1) }' "$1/absent-colours.txt"
+}
+
+# Checks that each colour in absent-colours.txt in directory $1 can be found
+# in old.pdf or new.pdf there. Otherwise check_colours could not show
+# anything.
+check_colours_seen() {
+  local dir=$1 name=$2 colour seen
+  [[ -f "$dir/absent-colours.txt" && -f "$dir/old.pdf" && -f "$dir/new.pdf" ]] || return 0
+  seen=$(pixel_colours "$dir/old.pdf" && pixel_colours "$dir/new.pdf")
+  for colour in $(absent_colours "$dir"); do
+    grep -qx -- "$colour" <<< "$seen" || fail "$name: colour $colour is not in old.pdf or new.pdf"
+  done
+}
+
+# Checks that no colour in absent-colours.txt in directory $1 can be found
+# in the PDF $3.
+check_colours() {
+  local dir=$1 name=$2 pdf=$3 colour seen
+  [[ -f "$dir/absent-colours.txt" && -f "$dir/$pdf" ]] || return 0
+  seen=$(pixel_colours "$dir/$pdf")
+  for colour in $(absent_colours "$dir"); do
+    if grep -qx -- "$colour" <<< "$seen"; then
+      fail "$name: colour $colour can be seen in the PDF"
+    fi
+  done
 }
 
 # Prints file $1 the way check_revisions compares it. With fine math markup
@@ -189,7 +245,7 @@ for dir in "$fixtures"/*/; do
   name=$(basename "$dir")
   mkdir -p "$work/$name"
   cp "$dir/old.tex" "$dir/new.tex" "$work/$name/"
-  for extra in visible.txt options; do
+  for extra in visible.txt absent-colours.txt options; do
     if [[ -f "$dir/$extra" ]]; then cp "$dir/$extra" "$work/$name/"; fi
   done
   start "$work/$name" "$name"
