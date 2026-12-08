@@ -34,6 +34,15 @@
 
 set -euo pipefail
 
+# Without perl, for example, the comparisons of check_revisions would compare
+# two empty texts and pass, so a missing tool stops the script.
+for tool in pdflatex latexrevise perl pdftotext pdftoppm; do
+  if ! command -v "$tool" > /dev/null; then
+    echo "check-fixtures.sh needs $tool on the PATH" >&2
+    exit 1
+  fi
+done
+
 fixtures=$(realpath "${1:-tests/fixtures}")
 difftexr=$(realpath "$(command -v "${DIFFTEXR:-difftexr}")")
 work=$(mktemp -d)
@@ -85,6 +94,7 @@ check() {
   cd "$dir"
   grep -q '\\begin{document}' new.tex || full_document=false
 
+  check_colours_file "$dir" "$name"
   if $full_document; then
     compile "$dir/old.tex" || fail "$name: old.tex does not compile"
     compile "$dir/new.tex" || fail "$name: new.tex does not compile"
@@ -103,6 +113,7 @@ check() {
       out="diff-$style-$math"
       "$difftexr" --style "$style" --math-markup "$math" "${options[@]}" old.tex new.tex -o "$out.tex" 2> /dev/null
       if $full_document; then
+        rm -f "$dir/$out.pdf"
         compile "$dir/$out.tex" || fail "$name: output in $style style, $math math, does not compile"
         check_visible "$dir" "$name ($style style, $math math)" "$out.pdf"
         check_colours "$dir" "$name ($style style, $math math)" "$out.pdf"
@@ -147,7 +158,7 @@ check_visible() {
 # the pixels of text have exactly the colour of the text. The function fails
 # if the rendered pages cannot be read.
 pixel_colours() {
-  pdftoppm -r 50 -aa no -aaVector no "$1" | perl -e '
+  pdftoppm -r 150 -aa no -aaVector no "$1" | perl -e '
     binmode STDIN;
     local $/;
     my $data = <STDIN>;
@@ -165,6 +176,25 @@ pixel_colours() {
     $pages > 0 or die "pdftoppm wrote no pages\n";
     print "$_\n" for sort keys %seen;
   '
+}
+
+# Checks that each line of colours.txt in directory $1, if there is one, is
+# empty or holds "absent" or "present", a colour as six hexadecimal digits
+# and possibly a description, and that at least one line holds a colour.
+# Otherwise a misspelt line would silently check nothing.
+check_colours_file() {
+  local dir=$1 name=$2 line kind colour checks=0
+  [[ -f "$dir/colours.txt" ]] || return 0
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ -z ${line//[[:space:]]/} ]] && continue
+    read -r kind colour _ <<< "$line"
+    if [[ $kind =~ ^(absent|present)$ && $colour =~ ^[0-9A-Fa-f]{6}$ ]]; then
+      checks=$((checks + 1))
+    else
+      fail "$name: colours.txt has a line that is not a colour check: $line"
+    fi
+  done < "$dir/colours.txt"
+  ((checks > 0)) || fail "$name: colours.txt has no colour checks"
 }
 
 # Prints the colours listed in colours.txt in directory $1 after the word $2,
