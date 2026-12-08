@@ -168,7 +168,7 @@ impl Writer {
 
     /// Writes `\DIFlinksnext` on an auxiliary line if `text` may have links.
     /// The markup command after it then gives the links the colour of the
-    /// markup. Others leave out that step, which takes time.
+    /// markup. Markup commands without it skip that step, which takes time.
     fn links_next(&mut self, text: &str) {
         if crate::commands::may_have_links(text, &self.document_commands) {
             self.auxiliary_line(LINKS_NEXT);
