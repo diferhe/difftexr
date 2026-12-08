@@ -41,6 +41,14 @@ Options:
   arguments of `\url` and `\href` are read verbatim, so these commands are
   never put inside markup: the text of a changed `\href` is marked inside the
   link, an added `\url` is kept as it is, and a deleted one is commented out.
+- `--add-color COLOR`, `--del-color COLOR`: the colours of added and deleted
+  text, `blue` and `red` by default. Links in changed text take these colours
+  too. A colour is either an xcolor colour such as `teal` or `red!70!black`,
+  made of letters, digits, `!`, `-` and `.`, or an HTML colour written as
+  `HTML:1f77b4`, which becomes `\color[HTML]{1f77b4}`. Other values are
+  rejected, so that a colour cannot add TeX code to the document. A named
+  colour must be known to xcolor when the document is compiled, for example
+  from a `\definecolor` in the document's preamble.
 - `--citation-markup whole|keys|off`: how changed citations look. With
   `whole` (the default), a changed citation such as `\cite{a,b}` →
   `\cite{a,c}` is shown twice: the old one deleted and the new one added.
@@ -73,10 +81,10 @@ Options:
   markup in the remaining changes. `0` removes all time limits, which can be
   slow on large rewrites.
 
-The four markup options also read `DIFFTEXR_STYLE`,
-`DIFFTEXR_CITATION_MARKUP`, `DIFFTEXR_MATH_MARKUP`, and
-`DIFFTEXR_TEXT_COMMANDS` from the environment when they are not given on the
-command line. `--time-limit` reads `DIFFTEXR_TIME_LIMIT` in the same way.
+The markup options also read `DIFFTEXR_STYLE`,
+`DIFFTEXR_CITATION_MARKUP`, `DIFFTEXR_MATH_MARKUP`,
+`DIFFTEXR_TEXT_COMMANDS`, `DIFFTEXR_ADD_COLOR` and `DIFFTEXR_DEL_COLOR` from
+the environment when they are not given on the command line. `--time-limit` reads `DIFFTEXR_TIME_LIMIT` in the same way.
 
 If `new.tex` has no `\begin{document}`, difftexr treats it as a fragment and
 prints a warning. The document that includes the output must then define

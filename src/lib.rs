@@ -20,7 +20,7 @@ pub mod project;
 pub mod proxy;
 pub mod synctex;
 
-pub use markup::{Anchor, MathMarkup, Style};
+pub use markup::{Anchor, Colour, ColourError, MathMarkup, Style};
 
 use std::time::Duration;
 
@@ -52,6 +52,10 @@ pub struct Options {
     /// rewrites. [`Options::default`] sets this to
     /// `Some(DEFAULT_TIME_LIMIT)`.
     pub time_limit: Option<Duration>,
+    /// The colour of added text, blue by default.
+    pub add_colour: Colour,
+    /// The colour of deleted text, red by default.
+    pub del_colour: Colour,
 }
 
 impl Default for Options {
@@ -62,6 +66,8 @@ impl Default for Options {
             math_markup: MathMarkup::default(),
             text_commands: Vec::new(),
             time_limit: Some(DEFAULT_TIME_LIMIT),
+            add_colour: Colour::blue(),
+            del_colour: Colour::red(),
         }
     }
 }
@@ -174,13 +180,16 @@ impl Diff {
     }
 }
 
-/// Returns the definitions of the markup commands for the style and math
-/// markup in `options`, as they are added to the preamble of a full document.
+/// Returns the definitions of the markup commands for the style, math
+/// markup and colours in `options`, as they are added to the preamble of a
+/// full document.
 pub fn preamble_extension(options: &Options) -> String {
     markup::preamble_extension(
         options.style,
         options.math_markup,
         options.citation_markup == CitationMarkup::Keys,
+        &options.add_colour,
+        &options.del_colour,
     )
 }
 

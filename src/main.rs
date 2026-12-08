@@ -113,6 +113,25 @@ struct MarkupArgs {
         value_delimiter = ','
     )]
     text_commands: Vec<String>,
+    /// The colour of added text: an xcolor colour such as `blue` or
+    /// `red!70!black`, or an HTML colour such as `HTML:1f77b4`.
+    #[arg(
+        long = "add-color",
+        value_name = "COLOR",
+        env = "DIFFTEXR_ADD_COLOR",
+        default_value = "blue",
+        value_parser = difftexr::Colour::parse
+    )]
+    add_colour: difftexr::Colour,
+    /// The colour of deleted text, in the same form as --add-color.
+    #[arg(
+        long = "del-color",
+        value_name = "COLOR",
+        env = "DIFFTEXR_DEL_COLOR",
+        default_value = "red",
+        value_parser = difftexr::Colour::parse
+    )]
+    del_colour: difftexr::Colour,
 }
 
 impl MarkupArgs {
@@ -131,6 +150,8 @@ impl MarkupArgs {
                 .map(|n| difftexr::TextCommand::new(n))
                 .collect(),
             time_limit: (!time_limit.is_zero()).then_some(time_limit),
+            add_colour: self.add_colour.clone(),
+            del_colour: self.del_colour.clone(),
         }
     }
 }
