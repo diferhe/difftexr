@@ -181,6 +181,7 @@ pub fn preamble_extension(options: &Options) -> String {
         options.style,
         options.math_markup,
         options.citation_markup == CitationMarkup::Keys,
+        false,
     )
 }
 

@@ -263,13 +263,25 @@ fn has_comment(line: &str) -> bool {
 const EXTENSION_BEGIN: &str = "%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
 const EXTENSION_END: &str = "%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
 
+/// The commands that frame a changed image. They are in a TeX file of their
+/// own, so that `scripts/check-graphics-protocol.sh` can test them before
+/// difftexr writes any markup that uses them.
+const GRAPHICS: &str = include_str!("graphics.tex");
+
 /// Returns the definitions of the markup commands for `style` and `math`.
+/// With `graphics`, they include the commands that frame changed images
+/// (see `graphics.tex`).
 ///
 /// The commands are defined with `\providecommand` and
 /// `\ProvideDocumentCommand`, so definitions that the document already has
 /// take precedence. `\DIFadd` and `\DIFdel` are robust, so they also work in
 /// section titles and captions.
-pub fn preamble_extension(style: Style, math: MathMarkup, citation_keys: bool) -> String {
+pub fn preamble_extension(
+    style: Style,
+    math: MathMarkup,
+    citation_keys: bool,
+    graphics: bool,
+) -> String {
     let (packages, add, del) = match style {
         Style::Underline => (
             // Loading ulem again with different options would be an error,
@@ -367,6 +379,9 @@ pub fn preamble_extension(style: Style, math: MathMarkup, citation_keys: bool) -
         "  \\let\\DIFdelbeginFL\\@empty\\let\\DIFdelendFL\\@empty}}{}}\n",
         "\\makeatother\n",
     ));
+    if graphics {
+        text.push_str(GRAPHICS);
+    }
     text.push_str(EXTENSION_END);
     text
 }
@@ -486,6 +501,21 @@ mod tests {
             assert_eq!(
                 given_up[anchor.output..anchor.output + anchor.len],
                 new[anchor.source..anchor.source + anchor.len]
+            );
+        }
+    }
+
+    #[test]
+    fn graphics_commands_are_added_only_when_asked_for() {
+        for style in [Style::Underline, Style::Cfont] {
+            let without = preamble_extension(style, MathMarkup::Whole, false, false);
+            let with = preamble_extension(style, MathMarkup::Whole, false, true);
+            assert!(!without.contains("DIFgraphics"));
+            assert!(with.contains("\\newcommand\\DIFgraphicsnext"));
+            // The commands come last, inside the lines that mark the extension.
+            assert_eq!(
+                with,
+                without.replace(EXTENSION_END, &format!("{GRAPHICS}{EXTENSION_END}"))
             );
         }
     }

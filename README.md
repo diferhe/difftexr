@@ -233,11 +233,14 @@ cargo test       # unit and snapshot tests
 cargo build
 DIFFTEXR=target/debug/difftexr bash scripts/check-fixtures.sh
                  # compile every fixture and check latexrevise
+DIFFTEXR=target/debug/difftexr bash scripts/check-graphics-protocol.sh
+                 # check the TeX commands that frame changed images
 nix flake check  # all of the above, in the Nix sandbox
 ```
 
-Each directory in `tests/fixtures/` holds an `old.tex` and a `new.tex`. The
-snapshot test stores the output in `tests/snapshots/`; review changes with
+Each directory in `tests/fixtures/` holds an `old.tex` and a `new.tex`, or an
+`old/` and a `new/` directory with a `main.tex` and the images it uses. The
+snapshot test stores the output in `tests/snapshots/`. Review changes with
 `cargo insta review`.
 
 ## License
