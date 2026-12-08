@@ -626,6 +626,37 @@ mod images {
     }
 
     #[test]
+    fn a_changed_file_is_framed_whenever_the_text_comparison_sees_no_change() {
+        for (old, new) in [
+            (
+                "\\includegraphics[trim={1 2 3 4 }]{fig}",
+                "\\includegraphics[trim={1 2 3 4}]{fig}",
+            ),
+            (
+                "\\includegraphics[width=1cm,\n  angle=90]{fig}",
+                "\\includegraphics[width=1cm, angle=90]{fig}",
+            ),
+            (
+                "\\includegraphics[width=2cm]{fig}",
+                "\\includegraphics[width=2cm % size\n]{fig}",
+            ),
+        ] {
+            let (_, _, result) = compare(
+                old,
+                new,
+                &[("fig.png", "old")],
+                &[("fig.png", "new")],
+                GraphicsMarkup::NewOnly,
+            );
+            assert!(
+                result.text.contains("\\DIFgraphicsnext%"),
+                "{old}: {}",
+                result.text
+            );
+        }
+    }
+
+    #[test]
     fn an_unchanged_image_in_rewritten_text_is_not_framed() {
         let files = [("fig.png", "same"), ("other.png", "same too")];
         for (old, new) in [

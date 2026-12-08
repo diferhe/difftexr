@@ -117,7 +117,7 @@ pub fn resolve(files: &dyn Files, occurrences: &[Occurrence], settings: &Setting
         .iter()
         .map(|o| {
             let ready = o.supported && directories.is_some();
-            ready.then(|| Name::parse(&o.signature.name)).flatten()
+            ready.then(|| Name::parse(&o.file_name)).flatten()
         })
         .collect();
 

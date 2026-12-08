@@ -47,13 +47,33 @@ fn push_seq_key(src: &str, nodes: &[Node], key: &mut String) {
                     key.push(separator);
                 }
             }
-            _ => push_node_key(src, node, key),
+            _ => {
+                // After a comment, a word can follow a control word with
+                // nothing between them, as in `\w%` followed by `cm` on the
+                // next line. TeX reads these as two tokens, so the key keeps
+                // them apart with a space, as in `\w cm`.
+                let before = key.len();
+                push_node_key(src, node, key);
+                if key[before..].starts_with(|c: char| c.is_ascii_alphabetic())
+                    && ends_with_control_word(&key[..before])
+                {
+                    key.insert(before, ' ');
+                }
+            }
         }
         after_comment = node.kind == NodeKind::Comment;
     }
     while key.len() > start && key.ends_with([' ', '\n']) {
         key.pop();
     }
+}
+
+/// Returns true if `text` ends with a control word, such as `\w`, whose
+/// backslash is not itself escaped.
+fn ends_with_control_word(text: &str) -> bool {
+    let rest = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let backslashes = rest.len() - rest.trim_end_matches('\\').len();
+    rest.len() < text.len() && backslashes % 2 == 1
 }
 
 fn push_node_key(src: &str, node: &Node, key: &mut String) {
@@ -282,7 +302,7 @@ pub(super) fn holds_text(spec: &commands::Spec, src: &str, arg: &crate::parse::A
     spec.is_text_arg(arg.slot) && !key_value
 }
 
-pub(super) fn arg_key(src: &str, arg: &crate::parse::Arg) -> String {
+pub(crate) fn arg_key(src: &str, arg: &crate::parse::Arg) -> String {
     match arg.kind {
         ArgKind::Verbatim => src[arg.span.clone()].to_owned(),
         _ => seq_key(src, &arg.body),

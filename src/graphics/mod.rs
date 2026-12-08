@@ -80,6 +80,9 @@ pub struct Occurrence {
     /// This covers the command and its arguments only.
     pub command_span: Range<usize>,
     pub signature: Signature,
+    /// This is the text inside the required argument as written, by which
+    /// the file is looked up.
+    pub file_name: String,
     /// This is true if the image stands in a figure or table float, where
     /// markup uses the `FL` commands.
     pub in_float: bool,
@@ -111,8 +114,9 @@ pub struct Signature {
     /// out. Options that differ only in comments, spaces and line breaks are
     /// equal.
     pub options: Vec<String>,
-    /// This is the text inside the required argument, which is the file name,
-    /// without comments.
+    /// This is the text inside the required argument, which names the file,
+    /// without comments and with runs of spaces made one, as the text
+    /// comparison sees it.
     pub name: String,
 }
 
@@ -145,4 +149,59 @@ pub fn resolve_text(
             .collect(),
         dependencies: resolved.dependencies,
     }
+}
+
+/// Returns the bytes in `text` where the character `wanted` stands outside
+/// braces. A character after a backslash, as in `\}` or `\,`, is part of a
+/// control symbol, so it neither opens nor closes a group and is not found.
+pub(crate) fn top_level_bytes(text: &str, wanted: char) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut depth = 0usize;
+    let mut chars = text.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ if c == wanted && depth == 0 => found.push(i),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Splits `text` at each `separator` outside braces, as the key-value parser
+/// of graphicx splits options at commas.
+pub(crate) fn split_top_level(text: &str, separator: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for at in top_level_bytes(text, separator) {
+        parts.push(&text[start..at]);
+        start = at + separator.len_utf8();
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+/// Returns true if the braces in `text` are balanced. Escaped braces, such
+/// as `\{`, do not count.
+pub(crate) fn balanced(text: &str) -> bool {
+    let mut depth = 0usize;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '{' => depth += 1,
+            '}' => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    depth == 0
 }

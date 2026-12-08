@@ -10,10 +10,11 @@
 //! conditional, is listed but not supported.
 
 use crate::commands::{self, EnvClass};
+use crate::diff::keys::arg_key;
 use crate::parse::{self, ArgKind, Command, Node, NodeKind};
 
 use super::regions::{self, Regions};
-use super::{Occurrence, Occurrences, Settings, Signature};
+use super::{Occurrence, Occurrences, Settings, Signature, split_top_level, top_level_bytes};
 
 /// These characters make a file name depend on macros or on how TeX reads
 /// it, so that the name as written is not the name of the file.
@@ -188,15 +189,17 @@ impl Scanner<'_> {
             .args
             .iter()
             .filter(|arg| arg.kind == ArgKind::Optional)
-            .map(|arg| normalised_options(&src[arg.inner.clone()]))
+            .map(|arg| normalised_options(&arg_key(src, arg)))
             .collect();
         let required = command
             .args
             .iter()
             .find(|arg| arg.kind == ArgKind::Required);
-        let name = required.map_or(String::new(), |arg| {
-            without_comments(&src[arg.inner.clone()])
-        });
+        // The file is looked up by the name as written. The name is compared
+        // as the text comparison sees it, so that an image in text that it
+        // calls unchanged has the same signature.
+        let file_name = required.map_or(String::new(), |arg| src[arg.inner.clone()].to_owned());
+        let name = required.map_or(String::new(), |arg| arg_key(src, arg));
         // graphics' `\includegraphics[a][b]{name}` leaves the second optional
         // argument and the name outside the command, so there is no required
         // argument.
@@ -207,7 +210,7 @@ impl Scanner<'_> {
         let once = !self.regions.is_uncertain(command_span.start);
         let supported = complete
             && once
-            && !name.contains(NOT_LITERAL)
+            && !file_name.contains(NOT_LITERAL)
             && !self.changed_in_body
             && self.settings.supported;
         let mut end = command_span.end;
@@ -229,79 +232,34 @@ impl Scanner<'_> {
                 options,
                 name,
             },
+            file_name,
             supported,
         });
     }
 }
 
-/// Returns `text` without its comments, as TeX reads it. A `%` that is not
-/// escaped removes the rest of its line, the line break, and the spaces at
-/// the start of the next line. So `1%` followed by `0` on the next line reads
-/// as `10`.
-fn without_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                out.push(c);
-                out.extend(chars.next());
-            }
-            '%' => {
-                chars.by_ref().find(|&c| c == '\n');
-                chars = chars.as_str().trim_start_matches([' ', '\t']).chars();
-            }
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
 /// Returns the options of an image in a normal form, so that options which
-/// differ only in comments and spaces are equal. The key-value parser of
-/// graphicx removes spaces around each entry and around its `=`, and TeX
-/// reads any other run of spaces and line breaks as one space. Empty entries
-/// are left out.
-fn normalised_options(text: &str) -> String {
-    let text = without_comments(text);
-    let mut entries = Vec::new();
-    let (mut depth, mut start) = (0usize, 0);
-    for (i, c) in text.char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                entries.push(&text[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    entries.push(&text[start..]);
-    let spaced = |part: &str| part.split_whitespace().collect::<Vec<_>>().join(" ");
-    entries
+/// differ only in comments and spaces are equal. `key` is the comparison key
+/// of the argument, which has no comments and has each run of spaces made
+/// one, as the text comparison sees it. The key-value parser of graphicx also
+/// removes spaces around each entry and around its `=`, and empty entries do
+/// nothing, so these go too.
+fn normalised_options(key: &str) -> String {
+    let spaced = |part: &str| {
+        part.split([' ', '\t', '\n'])
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    split_top_level(key, ',')
         .into_iter()
-        .map(|entry| match top_level_equals(entry) {
-            Some(at) => format!("{}={}", spaced(&entry[..at]), spaced(&entry[at + 1..])),
+        .map(|entry| match top_level_bytes(entry, '=').first() {
+            Some(&at) => format!("{}={}", spaced(&entry[..at]), spaced(&entry[at + 1..])),
             None => spaced(entry),
         })
         .filter(|entry| !entry.is_empty())
         .collect::<Vec<_>>()
         .join(",")
-}
-
-/// Returns the byte of the first `=` in `entry` that is outside braces.
-fn top_level_equals(entry: &str) -> Option<usize> {
-    let mut depth = 0usize;
-    entry.char_indices().find_map(|(i, c)| {
-        match c {
-            '{' => depth += 1,
-            '}' => depth = depth.saturating_sub(1),
-            '=' if depth == 0 => return Some(i),
-            _ => {}
-        }
-        None
-    })
 }
 
 /// Returns true if `src` uses `\input@path` or `\Ginput@path` outside comments.
@@ -582,16 +540,37 @@ mod tests {
 
     #[test]
     fn options_and_names_that_differ_in_comments_and_spaces_are_equal() {
+        let options = |body: &str| occurrences(body).list[0].signature.options[0].clone();
         assert_eq!(
-            normalised_options(" width = 0.8\\linewidth ,\n  height=3cm, % note\n,angle=9%\n   0 "),
+            options(
+                "\\includegraphics[ width = 0.8\\linewidth ,\n  height=3cm, % note\n,angle=9%\n   0 ]{f}"
+            ),
             "width=0.8\\linewidth,height=3cm,angle=90"
         );
         assert_eq!(
-            normalised_options("trim = {1  2\n3 4}, clip, x={a=b}"),
+            options("\\includegraphics[trim = {1  2\n3 4 }, clip, x={a=b}]{f}"),
             "trim={1 2 3 4},clip,x={a=b}"
         );
-        assert_eq!(normalised_options("width=50\\%,clip"), "width=50\\%,clip");
-        assert_eq!(without_comments("fig%\n  ure"), "figure");
+        assert_eq!(
+            options("\\includegraphics[width=50\\%,clip]{f}"),
+            "width=50\\%,clip"
+        );
+        // An escaped brace does not end a group, so the comma inside belongs
+        // to the value of `alt`.
+        assert_eq!(
+            options("\\includegraphics[alt={\\},trim={x},y}, clip]{f}"),
+            "alt={\\},trim={x},y},clip"
+        );
+        // A comment ends a control word, so `\w` and `cm` stay apart.
+        assert_ne!(
+            options("\\includegraphics[width=\\w%\ncm]{f}"),
+            options("\\includegraphics[width=\\wcm]{f}")
+        );
+        // Unicode spaces are not TeX's spaces.
+        assert_ne!(
+            options("\\includegraphics[alt=a\u{a0}b]{f}"),
+            options("\\includegraphics[alt=a b]{f}")
+        );
         let signature = |body: &str| occurrences(body).list[0].signature.clone();
         assert_eq!(
             signature("\\includegraphics[width=1cm,\n   angle=90]{fig}"),

@@ -17,7 +17,7 @@
 
 mod containers;
 mod emit;
-mod keys;
+pub(crate) mod keys;
 #[cfg(test)]
 mod tests;
 
@@ -1070,45 +1070,17 @@ fn old_options(options: &[String], starred: bool) -> String {
     let Some(text) = options.first() else {
         return kept.join(",");
     };
-    // Entries are split at commas outside braces.
-    let mut entries = Vec::new();
-    let (mut depth, mut start) = (0usize, 0);
-    for (i, c) in text.char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                entries.push(&text[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    entries.push(&text[start..]);
-    for entry in entries.into_iter().map(str::trim) {
+    for entry in crate::graphics::split_top_level(text, ',')
+        .into_iter()
+        .map(str::trim)
+    {
         let key = entry.split('=').next().unwrap_or("").trim();
-        let plain = !entry.contains(['\\', '%', '#', '[', ']']) && balanced(entry);
+        let plain = !entry.contains(['\\', '%', '#', '[', ']']) && crate::graphics::balanced(entry);
         if plain && matches!(key, "page" | "trim" | "viewport" | "clip" | "angle") {
             kept.push(entry.to_owned());
         }
     }
     kept.join(",")
-}
-
-/// Returns true if the braces in `text` are balanced.
-fn balanced(text: &str) -> bool {
-    let mut depth = 0usize;
-    for c in text.chars() {
-        match c {
-            '{' => depth += 1,
-            '}' => match depth.checked_sub(1) {
-                Some(d) => depth = d,
-                None => return false,
-            },
-            _ => {}
-        }
-    }
-    depth == 0
 }
 
 #[cfg(test)]
@@ -1131,6 +1103,8 @@ mod old_options_tests {
             options("trim={1 2 3 4},clip,trim={1 2", false),
             "trim={1 2 3 4},clip"
         );
+        // The comma after `\}` is inside the value of `alt`.
+        assert_eq!(options("alt={\\},trim={x},y},clip", false), "clip");
         assert_eq!(
             options("trim=1 2 3 4,clip=false", true),
             "clip,trim=1 2 3 4,clip=false"
