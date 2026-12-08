@@ -997,3 +997,61 @@ fn watch_updates_the_output_when_only_an_image_changes() {
         read()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn watch_notices_a_symbolic_link_that_is_pointed_elsewhere() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new();
+    let main = "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n\
+                A \\includegraphics{fig} b \\includegraphics{img/plot} c.\n\\end{document}\n";
+    dir.write("main.tex", main);
+    dir.write("runs/1/fig.png", "one");
+    dir.write("runs/2/fig.png", "two");
+    dir.write("runs/1/plot.png", "one");
+    dir.write("runs/2/plot.png", "two");
+    symlink("runs/1/fig.png", dir.0.join("fig.png")).unwrap();
+    symlink("runs/1", dir.0.join("img")).unwrap();
+    let output = dir.0.join("diff.tex");
+
+    // The old version is a copy of the new one, with the files of run 1.
+    dir.write("old/main.tex", main);
+    dir.write("old/fig.png", "one");
+    dir.write("old/img/plot.png", "one");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .args(["--watch", "old/main.tex", "main.tex", "-o", "diff.tex"])
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let read = || fs::read_to_string(&output).unwrap_or_default();
+    let framed = |name: &str| {
+        let text = read();
+        text.contains(&format!("\\DIFaddFL{{\\includegraphics{{{name}}}}}"))
+    };
+    let first = wait_for(|| read().contains("\\begin{document}"));
+    let unframed = !framed("fig") && !framed("img/plot");
+
+    // The link to a file points to another file.
+    fs::remove_file(dir.0.join("fig.png")).unwrap();
+    symlink("runs/2/fig.png", dir.0.join("fig.png")).unwrap();
+    let after_file_link = wait_for(|| framed("fig"));
+    // The link to a directory points to another directory.
+    fs::remove_file(dir.0.join("img")).unwrap();
+    symlink("runs/2", dir.0.join("img")).unwrap();
+    let after_directory_link = wait_for(|| framed("img/plot"));
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    assert!(first && unframed, "the first result is wrong: {}", read());
+    assert!(
+        after_file_link,
+        "a changed file link was not noticed: {}",
+        read()
+    );
+    assert!(
+        after_directory_link,
+        "a changed directory link was not noticed: {}",
+        read()
+    );
+}

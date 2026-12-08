@@ -812,7 +812,7 @@ fn watch(
         .iter()
         .flat_map(|v| v.disk_paths([&v.main]))
         .collect();
-    let mut sources: HashSet<PathBuf> = main_files.iter().map(|p| canonical(p)).collect();
+    let mut sources: HashSet<PathBuf> = main_files.iter().flat_map(|p| both_forms(p)).collect();
     let mut last_written: Option<(String, Option<LineMap>)> = None;
 
     loop {
@@ -823,7 +823,7 @@ fn watch(
                     .sources
                     .iter()
                     .chain(&main_files)
-                    .map(|p| canonical(p))
+                    .flat_map(|p| both_forms(p))
                     .collect();
                 Some(comparison)
             }
@@ -838,15 +838,26 @@ fn watch(
         let mut newly_watched = false;
         // A directory that is gone has lost its watch.
         watched_directories.retain(|d: &PathBuf| d.is_dir());
-        for file in &sources {
-            // A file in a directory that does not exist yet, such as an image
-            // that the search looked for, is watched through the nearest
-            // directory that exists, where the missing one will appear.
-            let directory = existing_ancestor(
-                &file
-                    .parent()
-                    .map_or_else(|| PathBuf::from("."), Path::to_owned),
-            );
+        // A file in a directory that does not exist yet, such as an image
+        // that the search looked for, is watched through the nearest
+        // directory that exists, where the missing one will appear. A
+        // symbolic link on the way to a file is watched in the directory
+        // that holds it, so that pointing it elsewhere is noticed.
+        let directories: HashSet<PathBuf> = sources
+            .iter()
+            .flat_map(|file| {
+                let links = file
+                    .ancestors()
+                    .filter(|a| fs::symlink_metadata(a).is_ok_and(|m| m.file_type().is_symlink()))
+                    .filter_map(Path::parent);
+                file.parent()
+                    .into_iter()
+                    .chain(links)
+                    .map(existing_ancestor)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        for directory in directories {
             if !watched_directories.contains(&directory) {
                 match debouncer.watch(&directory, RecursiveMode::NonRecursive) {
                     Ok(()) => {
@@ -952,7 +963,7 @@ fn watch(
                     _ => true,
                 })
                 .flat_map(|event| &event.paths)
-                .map(|path| canonical(path))
+                .flat_map(|path| both_forms(path))
                 .any(|path| {
                     // A new directory on the way to a source counts too.
                     sources.contains(&path) || sources.iter().any(|s| s.starts_with(&path))
@@ -962,6 +973,15 @@ fn watch(
             }
         }
     }
+}
+
+/// Returns `path` in two forms: canonical, with symbolic links followed,
+/// and absolute but with symbolic links kept. The first notices changes to
+/// the file that a link points to. The second notices a link that is pointed
+/// elsewhere, removed or replaced, since events name the link itself.
+fn both_forms(path: &Path) -> [PathBuf; 2] {
+    let lexical = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    [canonical(path), lexical]
 }
 
 /// Returns the canonical form of `path`, or `path` itself if it does not
