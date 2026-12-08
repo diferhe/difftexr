@@ -30,6 +30,7 @@ use crate::align::{
     Budget, Keyed, Pair, Region, align, diff_slices, key_similarity, regions, similarity,
 };
 use crate::commands::{self, EnvClass, Safety};
+use crate::graphics::pairing::{Mark, Marks};
 use crate::markup::{Context, Writer};
 use crate::parse::{ArgKind, Command, Env, Node, NodeKind};
 
@@ -88,6 +89,11 @@ pub struct Differ<'a> {
     /// The document's own macros with a text argument
     /// (see [`crate::TextCommand`]).
     text_macros: TextMacros,
+    /// These are the new images that get a frame.
+    marks: Marks,
+    /// This becomes true once the output uses the commands that frame an
+    /// image, so that the preamble extension must define them.
+    pub uses_graphics: bool,
 }
 
 /// What the document itself says about its commands.
@@ -259,11 +265,18 @@ impl<'a> Differ<'a> {
             budget,
             preamble: PreambleDiff::default(),
             text_macros: TextMacros::default(),
+            marks: Marks::default(),
+            uses_graphics: false,
         };
         for m in &options.text_commands {
             differ.insert_text_macro(&m.name, m.args, m.text_arg);
         }
         differ
+    }
+
+    /// Frames the new images in `marks`.
+    pub fn set_marks(&mut self, marks: Marks) {
+        self.marks = marks;
     }
 
     pub fn set_preamble(&mut self, old: &commands::PreambleInfo, new: &commands::PreambleInfo) {
@@ -294,10 +307,89 @@ impl<'a> Differ<'a> {
         self.options.style == crate::Style::Underline
     }
 
-    /// Writes source of the new version.
+    /// Writes source of the new version. An image inside it that gets a
+    /// frame (see [`crate::graphics::pairing`]) is written with its markup.
     fn raw_new(&mut self, range: Range<usize>) {
-        let start = range.start;
-        self.out.copy(&self.new[range], start);
+        // Inside `\DIFadd{...}` the prefix line cannot stand, so the image
+        // is copied without a frame there.
+        let marks: Vec<Mark> = if self.out.in_wrapper() {
+            Vec::new()
+        } else {
+            self.marks.within(range.clone()).cloned().collect()
+        };
+        let mut cursor = range.start;
+        for mark in marks {
+            let in_added = self.out.in_added();
+            if !in_added && mark.old_span.is_none() {
+                continue;
+            }
+            self.out.copy(&self.new[cursor..mark.command.start], cursor);
+            let space = mark.command.end..mark.span.end.min(range.end);
+            if in_added {
+                self.prefixed_image(&mark, space.clone());
+            } else {
+                self.changed_image(&mark, space.clone());
+            }
+            cursor = space.end;
+        }
+        self.out.copy(&self.new[cursor..range.end], cursor);
+    }
+
+    /// Writes an image inside an added region, with a frame:
+    ///
+    /// ```tex
+    /// %
+    /// \DIFgraphicsnext%DIFAUXCMD
+    /// \DIFaddFL{\includegraphics{fig}}
+    /// ```
+    fn prefixed_image(&mut self, mark: &Mark, space: Range<usize>) {
+        self.uses_graphics = true;
+        self.out.auxiliary_line("\\DIFgraphicsnext");
+        self.out.open_added(Context { float: true });
+        self.out
+            .copy(&self.new[mark.command.clone()], mark.command.start);
+        self.out.close();
+        self.out.copy(&self.new[space.clone()], space.start);
+    }
+
+    /// Writes an image whose line stayed the same while its file changed.
+    /// The old command is shown as deleted, and the new one as added with a
+    /// frame:
+    ///
+    /// ```tex
+    /// \DIFdelbegin %DIFDELCMD < \includegraphics{fig} %%%
+    /// \DIFdelend %
+    /// \DIFgraphicsnext%DIFAUXCMD
+    /// \DIFaddbegin \DIFaddFL{\includegraphics{fig}}\DIFaddFL{ }\DIFaddend
+    /// ```
+    ///
+    /// The space after the image goes with each version but outside the
+    /// frame, which cannot break or stretch a space.
+    fn changed_image(&mut self, mark: &Mark, space: Range<usize>) {
+        let Some(old_span) = mark.old_span.clone() else {
+            return;
+        };
+        self.uses_graphics = true;
+        let cx = Context {
+            float: mark.in_float,
+        };
+        let wrapper = Context { float: true };
+        self.out.point(mark.command.start);
+        self.out.begin_deleted(cx);
+        self.out.comment_out(&self.old[old_span]);
+        self.out.end_deleted(cx);
+        self.out.auxiliary_line("\\DIFgraphicsnext");
+        self.out.begin_added(cx);
+        self.out.open_added(wrapper);
+        self.out
+            .copy(&self.new[mark.command.clone()], mark.command.start);
+        self.out.close();
+        if !space.is_empty() {
+            self.out.open_added(wrapper);
+            self.out.copy(&self.new[space.clone()], space.start);
+            self.out.close();
+        }
+        self.out.end_added(cx);
     }
 
     /// Returns, for each new item of a changed region and for the end of the

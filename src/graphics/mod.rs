@@ -7,13 +7,25 @@
 //! its contents.
 
 mod occurrences;
+pub(crate) mod pairing;
 mod regions;
 mod resolve;
 
 pub use occurrences::occurrences;
 pub use resolve::{Digest, Resolution, Resolved, resolve};
 
+use std::collections::BTreeMap;
 use std::ops::Range;
+
+/// This holds what the caller found about the image files of both versions,
+/// for [`crate::diff_with_graphics`]. Each map gives the resolution of an
+/// image by the byte where its command starts, in the text that is compared.
+/// An image that is not in a map counts as [`Resolution::Unknown`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Graphics {
+    pub old: BTreeMap<usize, Resolution>,
+    pub new: BTreeMap<usize, Resolution>,
+}
 
 /// This holds the `\includegraphics` commands of one document and the
 /// settings in its preamble that decide where their files are.
@@ -76,4 +88,35 @@ pub struct Signature {
     pub options: Vec<String>,
     /// This is the text inside the required argument, which is the file name.
     pub name: String,
+}
+
+/// This holds the files of the images of one text, as
+/// [`Graphics::old`] or [`Graphics::new`] needs them, and every path that
+/// was looked at.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TextFiles {
+    pub resolutions: BTreeMap<usize, Resolution>,
+    pub dependencies: Vec<std::path::PathBuf>,
+}
+
+/// Finds the images of `text` and the files that they load in `files`.
+/// `settings` replaces the text's own graphics settings, for an included
+/// file whose settings are those of the root document.
+pub fn resolve_text(
+    text: &str,
+    files: &dyn crate::project::Files,
+    settings: Option<&Settings>,
+) -> TextFiles {
+    let found = occurrences(text);
+    let settings = settings.unwrap_or(&found.settings);
+    let resolved = resolve(files, &found.list, settings);
+    TextFiles {
+        resolutions: found
+            .list
+            .iter()
+            .map(|o| o.command_span.start)
+            .zip(resolved.resolutions)
+            .collect(),
+        dependencies: resolved.dependencies,
+    }
 }

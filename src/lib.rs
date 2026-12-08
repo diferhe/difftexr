@@ -53,6 +53,9 @@ pub struct Options {
     /// rewrites. [`Options::default`] sets this to
     /// `Some(DEFAULT_TIME_LIMIT)`.
     pub time_limit: Option<Duration>,
+    /// How images whose file changed are marked. Only
+    /// [`diff_with_graphics`] marks them, because it needs to know the files.
+    pub graphics_markup: GraphicsMarkup,
 }
 
 impl Default for Options {
@@ -63,6 +66,7 @@ impl Default for Options {
             math_markup: MathMarkup::default(),
             text_commands: Vec::new(),
             time_limit: Some(DEFAULT_TIME_LIMIT),
+            graphics_markup: GraphicsMarkup::default(),
         }
     }
 }
@@ -82,6 +86,20 @@ pub enum CitationMarkup {
     /// Citations are not marked. An added one is kept as it is and a deleted
     /// one is commented out.
     Off,
+}
+
+/// How images are marked. The names follow latexdiff's `--graphics-markup`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GraphicsMarkup {
+    /// A new image, or one whose file changed, gets a blue frame. An image
+    /// whose file was only renamed gets none.
+    #[default]
+    NewOnly,
+    /// Like `NewOnly`, and the old image is shown next to the new one. This
+    /// is not written yet and behaves like `NewOnly`.
+    Both,
+    /// Images are not marked, as before figure markup existed.
+    None,
 }
 
 /// A macro of the document whose argument holds text.
@@ -141,6 +159,10 @@ pub struct Diff {
     pub is_fragment: bool,
     /// The pieces of `text` that were copied from the new version, in order.
     pub anchors: Vec<Anchor>,
+    /// True if `text` uses the commands that frame an image. A fragment
+    /// then needs them in the preamble of the document that includes it
+    /// (see [`preamble_extension`]).
+    pub uses_graphics: bool,
 }
 
 impl Diff {
@@ -177,38 +199,68 @@ impl Diff {
 
 /// Returns the definitions of the markup commands for the style and math
 /// markup in `options`, as they are added to the preamble of a full document.
-pub fn preamble_extension(options: &Options) -> String {
+/// With `graphics`, they include the commands that frame an image (see
+/// [`Diff::uses_graphics`]).
+pub fn preamble_extension(options: &Options, graphics: bool) -> String {
     markup::preamble_extension(
         options.style,
         options.math_markup,
         options.citation_markup == CitationMarkup::Keys,
-        false,
+        graphics,
     )
 }
 
 /// Compares `old` with `new` and returns `new` with the changes marked up.
+/// Images are compared as text only, see [`diff_with_graphics`].
 pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
-    diff_with_budget(old, new, options, align::Budget::new(options.time_limit))
+    diff_with_budget(
+        old,
+        new,
+        options,
+        None,
+        align::Budget::new(options.time_limit),
+    )
+}
+
+/// Like [`diff`], and also marks images whose file changed, with
+/// [`Options::graphics_markup`]. `graphics` says which file each image of
+/// `old` and `new` loads (see [`graphics::resolve`]).
+pub fn diff_with_graphics(
+    old: &str,
+    new: &str,
+    options: &Options,
+    graphics: &graphics::Graphics,
+) -> Diff {
+    let budget = align::Budget::new(options.time_limit);
+    diff_with_budget(old, new, options, Some(graphics), budget)
 }
 
 pub(crate) fn diff_with_budget(
     old: &str,
     new: &str,
     options: &Options,
+    graphics: Option<&graphics::Graphics>,
     budget: align::Budget,
 ) -> Diff {
     let old_nodes = parse::parse(old);
     let new_nodes = parse::parse(new);
     let mut differ = diff::Differ::new(old, new, options, budget);
+    if let Some(graphics) = graphics
+        && options.graphics_markup != GraphicsMarkup::None
+    {
+        differ.set_marks(graphics::pairing::Marks::new(old, new, graphics, budget));
+    }
     let cx = Context::default();
 
     let Some((new_doc_index, new_doc, new_env)) = parse::find_document(&new_nodes) else {
         differ.diff_blocks(&old_nodes, &new_nodes, cx);
+        let uses_graphics = differ.uses_graphics;
         let (text, anchors) = differ.out.finish();
         return Diff {
             text,
             is_fragment: true,
             anchors,
+            uses_graphics,
         };
     };
     let new_preamble = &new[..new_doc.span.start];
@@ -233,7 +285,11 @@ pub(crate) fn diff_with_budget(
         &mut differ.out,
         budget.for_preamble(),
     );
-    differ.out.raw(&preamble_extension(options));
+    differ.out.raw(&preamble_extension(options, false));
+    // Whether the output frames an image is known only once the body is
+    // written. The commands for it then go in before the extension's last
+    // line.
+    let graphics_at = differ.out.written() - markup::EXTENSION_END.len();
     differ
         .out
         .copy(&new[new_env.begin.clone()], new_env.begin.start);
@@ -254,11 +310,21 @@ pub(crate) fn diff_with_budget(
     let body_end = new_env.end.as_ref().map_or(new.len(), |end| end.start);
     differ.out.copy(&new[body_end..], body_end);
 
-    let (text, anchors) = differ.out.finish();
+    let uses_graphics = differ.uses_graphics;
+    let (mut text, mut anchors) = differ.out.finish();
+    if uses_graphics {
+        text.insert_str(graphics_at, markup::GRAPHICS);
+        for anchor in &mut anchors {
+            if anchor.output >= graphics_at {
+                anchor.output += markup::GRAPHICS.len();
+            }
+        }
+    }
     Diff {
         text,
         is_fragment: false,
         anchors,
+        uses_graphics,
     }
 }
 
@@ -440,7 +506,13 @@ mod tests {
         let new = document(&format!(
             "\\documentclass{{article}}\n\\title{{c {middle} d}}\n"
         ));
-        let open = diff_with_budget(&old, &new, &Options::default(), align::Budget::new(None));
+        let open = diff_with_budget(
+            &old,
+            &new,
+            &Options::default(),
+            None,
+            align::Budget::new(None),
+        );
         let open_repeat = open
             .text
             .lines()
@@ -453,7 +525,13 @@ mod tests {
         // \title, so the old \title is commented out with %DIFDELCMD and
         // front_matter_repeats omits the repeat instead of emitting a broken
         // multi-line %DIFAUXCMD block.
-        let expired = diff_with_budget(&old, &new, &Options::default(), align::Budget::expired());
+        let expired = diff_with_budget(
+            &old,
+            &new,
+            &Options::default(),
+            None,
+            align::Budget::expired(),
+        );
         assert!(
             !expired.text.contains("%DIFAUXCMD"),
             "front_matter_repeats ignored the document budget: {}",

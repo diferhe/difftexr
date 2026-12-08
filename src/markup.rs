@@ -77,6 +77,11 @@ pub struct Writer {
     checked: usize,
     /// Whether the last line of `buf`, up to `checked`, contains a comment.
     comment_on_line: bool,
+    /// Whether an added region is open, between `\DIFaddbegin` and
+    /// `\DIFaddend`.
+    added: bool,
+    /// How many `\DIFadd{` and `\DIFdel{` are open.
+    wrappers: usize,
 }
 
 impl Writer {
@@ -129,10 +134,22 @@ impl Writer {
 
     pub fn begin_added(&mut self, cx: Context) {
         self.marker("DIFaddbegin", cx);
+        self.added = true;
     }
 
     pub fn end_added(&mut self, cx: Context) {
         self.marker("DIFaddend", cx);
+        self.added = false;
+    }
+
+    /// Returns true if an added region is open.
+    pub fn in_added(&self) -> bool {
+        self.added
+    }
+
+    /// Returns how many bytes have been written so far.
+    pub fn written(&self) -> usize {
+        self.buf.len()
     }
 
     pub fn begin_deleted(&mut self, cx: Context) {
@@ -157,6 +174,12 @@ impl Writer {
 
     pub fn close(&mut self) {
         self.buf.push('}');
+        self.wrappers = self.wrappers.saturating_sub(1);
+    }
+
+    /// Returns true if a `\DIFadd{` or `\DIFdel{` is open.
+    pub fn in_wrapper(&self) -> bool {
+        self.wrappers > 0
     }
 
     /// Writes `command` on a line of its own that ends in `%DIFAUXCMD`.
@@ -208,6 +231,7 @@ impl Writer {
 
     fn open(&mut self, name: &str, cx: Context) {
         self.write_command(name, '{', cx);
+        self.wrappers += 1;
     }
 
     fn write_command(&mut self, name: &str, suffix: char, cx: Context) {
@@ -261,12 +285,12 @@ fn has_comment(line: &str) -> bool {
 /// The first and last lines of the preamble extension. `latexrevise` looks
 /// for exactly these lines to remove the extension.
 const EXTENSION_BEGIN: &str = "%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
-const EXTENSION_END: &str = "%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
+pub(crate) const EXTENSION_END: &str = "%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
 
 /// The commands that frame a changed image. They are in a TeX file of their
 /// own, so that `scripts/check-graphics-protocol.sh` can test them before
 /// difftexr writes any markup that uses them.
-const GRAPHICS: &str = include_str!("graphics.tex");
+pub(crate) const GRAPHICS: &str = include_str!("graphics.tex");
 
 /// Returns the definitions of the markup commands for `style` and `math`.
 /// With `graphics`, they include the commands that frame changed images

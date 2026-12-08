@@ -34,14 +34,56 @@ input_file: tests/fixtures/graphics-tree/new/main.tex
   \let\DIFaddbeginFL\@empty\let\DIFaddendFL\@empty
   \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
 \makeatother
+%DIF GRAPHICS PREAMBLE (difftexr)
+% A new or changed image gets a blue frame. The frame is drawn on top of the
+% image, inside its edges, and takes no space, so the layout stays as it
+% would be without markup. The image and the frame make one box, so that,
+% for example, a superscript after the image still belongs to the image.
+% Images with a width or a total height of 2pt or less get no frame.
+\makeatletter
+\newsavebox\DIF@graphicsbox
+\DeclareRobustCommand\DIFgraphicsnew[1]{%
+  \begingroup
+  \leavevmode
+  \sbox\DIF@graphicsbox{#1}%
+  \hbox{%
+    \usebox\DIF@graphicsbox
+    \ifdim\wd\DIF@graphicsbox>2pt
+      \ifdim\dimexpr\ht\DIF@graphicsbox+\dp\DIF@graphicsbox\relax>2pt
+        \llap{\smash{%
+          \begingroup
+          \color{blue}\fboxrule=1pt\fboxsep=-1pt
+          \fbox{\phantom{\usebox\DIF@graphicsbox}}%
+          \endgroup}}%
+      \fi
+    \fi}%
+  \endgroup}
+% \DIFgraphicsnext marks the image in the next \DIFaddFL. It stands on a
+% line of its own that ends in %DIFAUXCMD, which latexrevise removes, so the
+% image and the space after it stay on one line of the real source. Between
+% it and that \DIFaddFL come at most a begin marker (\DIFaddbegin or
+% \DIFaddbeginFL) and spaces. It is expandable on purpose: in a caption or a
+% section title, it takes its \DIFaddFL while the title is expanded, before
+% a \DIFaddFL that a document defines without protection expands away.
+\newcommand\DIFgraphicsnext{\DIF@graphicsnext}
+\long\def\DIF@graphicsnext#1\DIFaddFL#2{#1\DIFaddFL{\DIFgraphicsnew{#2}}}
+% In PDF bookmarks, an image stays what it is without difftexr.
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFgraphicsnext\@empty\let\DIFgraphicsnew\@firstofone}}{}}
+\makeatother
 %DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
 \begin{document}
 A figure whose image file changes while its line stays the same.
 
 \begin{figure}[h]
   \centering
-  \includegraphics[width=2cm]{fig}
-  \caption{The \DIFdelbeginFL \DIFdelFL{first }\DIFdelendFL \DIFaddbeginFL \DIFaddFL{repeated }\DIFaddendFL measurement.}
+  \DIFdelbeginFL %DIFDELCMD < \includegraphics[width=2cm]{fig}
+%%%
+%DIFDELCMD <   %%%
+\DIFdelendFL %
+\DIFgraphicsnext%DIFAUXCMD
+\DIFaddbeginFL \DIFaddFL{\includegraphics[width=2cm]{fig}}\DIFaddFL{
+  }\DIFaddendFL \caption{The \DIFdelbeginFL \DIFdelFL{first }\DIFdelendFL \DIFaddbeginFL \DIFaddFL{repeated }\DIFaddendFL measurement.}
 \end{figure}
 
 A figure that does not change at all.

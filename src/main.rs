@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, ValueEnum};
 use difftexr::project::{self, Disk, Files, Flattened, GitRevision, directory_of};
-use difftexr::proxy;
 use difftexr::synctex::{self, LineMap};
+use difftexr::{graphics, proxy};
 use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
@@ -102,6 +102,10 @@ struct MarkupArgs {
         default_value_t = MathArg::Whole
     )]
     math_markup: MathArg,
+    /// How images are marked, from the contents of their files. The default is
+    /// new-only, and none for texpresso, which does not watch image files yet.
+    #[arg(long, value_enum, env = "DIFFTEXR_GRAPHICS_MARKUP")]
+    graphics_markup: Option<GraphicsArg>,
     /// A macro of the document whose argument is text, such as `red` for
     /// `\red{...}`, so that changes inside it are marked. Repeat it, or
     /// separate names with commas. Simple macros such as
@@ -116,7 +120,13 @@ struct MarkupArgs {
 }
 
 impl MarkupArgs {
-    fn to_options(&self, no_citation_markup: bool, time_limit: Duration) -> difftexr::Options {
+    /// Returns the options. `graphics` is the image markup when none is given.
+    fn to_options(
+        &self,
+        no_citation_markup: bool,
+        time_limit: Duration,
+        graphics: difftexr::GraphicsMarkup,
+    ) -> difftexr::Options {
         difftexr::Options {
             style: self.style.into(),
             citation_markup: if no_citation_markup {
@@ -131,6 +141,7 @@ impl MarkupArgs {
                 .map(|n| difftexr::TextCommand::new(n))
                 .collect(),
             time_limit: (!time_limit.is_zero()).then_some(time_limit),
+            graphics_markup: self.graphics_markup.map_or(graphics, Into::into),
         }
     }
 }
@@ -237,6 +248,16 @@ cli_enum!(CitationArg => difftexr::CitationMarkup {
     /// Do not mark citations: keep added ones as they are and comment out
     /// deleted ones.
     Off,
+});
+
+cli_enum!(GraphicsArg => difftexr::GraphicsMarkup {
+    /// Frame a new image, or one whose file changed, in blue. An image whose
+    /// file was only renamed gets no frame.
+    NewOnly,
+    /// Also show the old image next to the new one. Not written yet.
+    Both,
+    /// Do not look at image files. Images are compared as text.
+    None,
 });
 
 cli_enum!(MathArg => difftexr::MathMarkup {
@@ -499,9 +520,19 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 }
                 None => Box::new(git_files?),
             };
+            if markup
+                .graphics_markup
+                .is_some_and(|g| !matches!(g, GraphicsArg::None))
+            {
+                eprintln!(
+                    "difftexr: note: texpresso compares images as text, because it does not \
+                     watch image files yet"
+                );
+            }
             let options = markup.to_options(
                 false,
                 resolve_time_limit(*time_limit, TEXPRESSO_TIME_LIMIT)?,
+                difftexr::GraphicsMarkup::None,
             );
             let code = proxy::run(texpresso, args, old, options)?;
             return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
@@ -514,7 +545,11 @@ fn run(cli: &Cli) -> Result<ExitCode> {
     let options = cli.markup.to_options(
         cli.no_citation_markup,
         resolve_time_limit(cli.time_limit, CLI_TIME_LIMIT)?,
+        difftexr::GraphicsMarkup::NewOnly,
     );
+    if options.graphics_markup == difftexr::GraphicsMarkup::Both {
+        bail!("--graphics-markup both is not written yet, use new-only");
+    }
     let (old, new) = match (&cli.git, cli.files.as_slice()) {
         (None, [old, new]) => (Version::on_disk(old), Version::on_disk(new)),
         (Some(revision), [main]) => {
@@ -565,7 +600,23 @@ fn compare(
 ) -> Result<Comparison> {
     let old_document = old.load(cli.flatten)?;
     let new_document = new.load(cli.flatten)?;
-    let result = difftexr::diff(&old_document.text, &new_document.text, options);
+    // Images are compared by the contents of their files, which each version
+    // reads from its own place, the disk or git. Every path looked at is a
+    // source for --watch, also one where no file was found.
+    let mut image_sources = Vec::new();
+    let result = if options.graphics_markup == difftexr::GraphicsMarkup::None {
+        difftexr::diff(&old_document.text, &new_document.text, options)
+    } else {
+        let old_files = graphics::resolve_text(&old_document.text, old.files.as_ref(), None);
+        let new_files = graphics::resolve_text(&new_document.text, new.files.as_ref(), None);
+        image_sources.extend(old.disk_paths(&old_files.dependencies));
+        image_sources.extend(new.disk_paths(&new_files.dependencies));
+        let graphics = graphics::Graphics {
+            old: old_files.resolutions,
+            new: new_files.resolutions,
+        };
+        difftexr::diff_with_graphics(&old_document.text, &new_document.text, options, &graphics)
+    };
     if result.is_fragment {
         eprintln!(
             "difftexr: warning: {} has no \\begin{{document}}; the document that \
@@ -575,6 +626,7 @@ fn compare(
     }
     let mut sources = old.disk_paths(&old_document.files);
     sources.extend(new.disk_paths(&new_document.files));
+    sources.extend(image_sources);
     let new_files = new.disk_paths(&new_document.files);
     let line_map = match (&cli.output, new_files.is_empty()) {
         (Some(output), false) => Some(LineMap::new(
@@ -912,7 +964,13 @@ mod tests {
         let unlimited =
             Cli::try_parse_from(["difftexr", "--time-limit", "0", "old.tex", "new.tex"]).unwrap();
         let limit = resolve_time_limit(unlimited.time_limit, CLI_TIME_LIMIT).unwrap();
-        assert_eq!(unlimited.markup.to_options(false, limit).time_limit, None);
+        assert_eq!(
+            unlimited
+                .markup
+                .to_options(false, limit, difftexr::GraphicsMarkup::NewOnly)
+                .time_limit,
+            None
+        );
         assert_eq!(CLI_TIME_LIMIT, Duration::from_secs(10));
         assert_eq!(TEXPRESSO_TIME_LIMIT, Duration::from_secs(2));
     }

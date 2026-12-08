@@ -9,6 +9,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use difftexr::graphics::Graphics;
+use difftexr::project::Disk;
 use difftexr::{CitationMarkup, MathMarkup, Options, Style};
 
 /// The glob for the new version of every fixture. A fixture is either
@@ -40,6 +42,23 @@ fn new_path_in(dir: &Path) -> PathBuf {
     } else {
         dir.join("new.tex")
     }
+}
+
+/// Compares a fixture. A fixture with `old/` and `new/` directories is
+/// compared with its images too, each version from its own directory.
+fn run(new_path: &Path, old: &str, new: &str, options: &Options) -> difftexr::Diff {
+    if !is_tree(new_path) {
+        return difftexr::diff(old, new, options);
+    }
+    let dir = fixture_dir(new_path);
+    let files = |text: &str, side: &str| {
+        difftexr::graphics::resolve_text(text, &Disk::new(dir.join(side)), None).resolutions
+    };
+    let graphics = Graphics {
+        old: files(old, "old"),
+        new: files(new, "new"),
+    };
+    difftexr::diff_with_graphics(old, new, options, &graphics)
 }
 
 fn read_pair(new_path: &Path) -> (String, String) {
@@ -83,7 +102,12 @@ fn fixture_options(new_path: &Path, math_markup: MathMarkup) -> Options {
 fn fixtures() {
     insta::glob!(FIXTURES, |new_path| {
         let (old, new) = read_pair(new_path);
-        let result = difftexr::diff(&old, &new, &fixture_options(new_path, MathMarkup::Whole));
+        let result = run(
+            new_path,
+            &old,
+            &new,
+            &fixture_options(new_path, MathMarkup::Whole),
+        );
         insta::assert_snapshot!(result.text);
     });
 }
@@ -92,7 +116,12 @@ fn fixtures() {
 fn fixtures_fine() {
     insta::glob!(FIXTURES, |new_path| {
         let (old, new) = read_pair(new_path);
-        let result = difftexr::diff(&old, &new, &fixture_options(new_path, MathMarkup::Fine));
+        let result = run(
+            new_path,
+            &old,
+            &new,
+            &fixture_options(new_path, MathMarkup::Fine),
+        );
         insta::assert_snapshot!(result.text);
     });
 }
@@ -105,7 +134,12 @@ fn anchors_point_at_identical_text() {
         insta::glob!(FIXTURES, |new_path| {
             let dir = fixture_dir(new_path);
             let (old, new) = read_pair(new_path);
-            let result = difftexr::diff(&old, &new, &fixture_options(new_path, math_markup));
+            let result = run(
+                new_path,
+                &old,
+                &new,
+                &fixture_options(new_path, math_markup),
+            );
             let mut previous_end = 0;
             for anchor in &result.anchors {
                 assert!(anchor.output >= previous_end, "anchors overlap in {dir:?}");

@@ -37,7 +37,9 @@ impl Differ<'_> {
     pub(super) fn added_body(&mut self, atoms: &[Atom], cx: Context) {
         let mut run_start = 0;
         for (i, atom) in atoms.iter().enumerate() {
-            if self.wrappable(atom.node) {
+            // An image with a frame needs its prefix outside `\DIFadd`.
+            let framed = self.marks.any_within(atom.node.span.clone());
+            if self.wrappable(atom.node) && !framed {
                 continue;
             }
             self.wrapped_run(&atoms[run_start..i], Side::New, cx);

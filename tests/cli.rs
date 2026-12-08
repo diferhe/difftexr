@@ -851,3 +851,51 @@ fn watch_stops_at_once_on_an_invalid_time_limit() {
     let message = String::from_utf8_lossy(&output.stderr);
     assert!(message.contains("invalid DIFFTEXR_TIME_LIMIT"), "{message}");
 }
+
+#[test]
+fn frames_images_whose_files_changed_since_a_git_revision() {
+    let dir = TempDir::new();
+    let body = |names: [&str; 3]| {
+        format!(
+            "\\documentclass{{article}}\n\\usepackage{{graphicx}}\n\\begin{{document}}\n\
+             A \\includegraphics{{{}}}\n\nB \\includegraphics{{{}}}\n\nC \\includegraphics{{{}}}\n\
+             \\end{{document}}\n",
+            names[0], names[1], names[2]
+        )
+    };
+    dir.write("main.tex", &body(["edited", "renamed", "both"]));
+    dir.write("edited.png", "one");
+    dir.write("renamed.png", "two");
+    dir.write("both.png", "three");
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "init"]);
+    dir.write("edited.png", "one, edited");
+    dir.git(&["mv", "renamed.png", "new-name.png"]);
+    dir.git(&["mv", "both.png", "both-new.png"]);
+    dir.write("both-new.png", "three, edited");
+    dir.write("main.tex", &body(["edited", "new-name", "both-new"]));
+
+    let text = stdout(&difftexr(&dir.0, &["--git", "HEAD", "main.tex"]));
+    let framed = |name: &str| {
+        text.contains(&format!(
+            "\\DIFgraphicsnext%DIFAUXCMD\n\\DIFaddbegin \\DIFaddFL{{\\includegraphics{{{name}}}}}"
+        )) || text.contains(&format!(
+            "\\DIFgraphicsnext%DIFAUXCMD\n\\DIFaddFL{{\\includegraphics{{{name}}}}}"
+        ))
+    };
+    assert!(framed("edited"), "{text}");
+    assert!(!framed("new-name"), "{text}");
+    assert!(framed("both-new"), "{text}");
+
+    let text = stdout(&difftexr(
+        &dir.0,
+        &["--git", "HEAD", "--graphics-markup", "none", "main.tex"],
+    ));
+    assert!(!text.contains("DIFgraphics"), "{text}");
+    let both = difftexr(
+        &dir.0,
+        &["--git", "HEAD", "--graphics-markup", "both", "main.tex"],
+    );
+    assert!(!both.status.success());
+}
