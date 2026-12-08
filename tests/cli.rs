@@ -654,12 +654,14 @@ fn reads_and_validates_markup_colours() {
     );
 
     let text = stdout(&difftexr(&dir.0, &["old.tex", "new.tex"]));
+    assert!(text.contains("\\colorlet{DIFaddcolor}{blue}\n"), "{text}");
+    assert!(text.contains("\\colorlet{DIFdelcolor}{red}\n"), "{text}");
     assert!(
-        text.contains("{{\\DIFlinkcolor{blue}\\color{blue}\\uwave{#1}}}"),
+        text.contains("{{\\DIFlinkcolor{DIFaddcolor}\\color{DIFaddcolor}\\uwave{#1}}}"),
         "{text}"
     );
     assert!(
-        text.contains("{{\\DIFlinkcolor{red}\\color{red}\\sout{#1}}}"),
+        text.contains("{{\\DIFlinkcolor{DIFdelcolor}\\color{DIFdelcolor}\\sout{#1}}}"),
         "{text}"
     );
 
@@ -676,14 +678,14 @@ fn reads_and_validates_markup_colours() {
     );
     let text = stdout(&from_flags);
     assert!(
-        text.contains("{{\\DIFlinkcolor{[HTML]{1f77b4}}\\color[HTML]{1f77b4}\\uwave{#1}}}"),
+        text.contains("\\definecolor{DIFaddcolor}{HTML}{1f77b4}\n"),
         "{text}"
     );
     assert!(
-        text.contains("{{\\DIFlinkcolor{red!70!black}\\color{red!70!black}\\sout{#1}}}"),
+        text.contains("\\colorlet{DIFdelcolor}{red!70!black}\n"),
         "{text}"
     );
-    assert!(!text.contains("\\color{blue}"), "{text}");
+    assert!(!text.contains("{DIFaddcolor}{blue}"), "{text}");
 
     // The environment is read when no flag is given, and a flag overrides it.
     let from_env = Command::new(env!("CARGO_BIN_EXE_difftexr"))
@@ -694,8 +696,14 @@ fn reads_and_validates_markup_colours() {
         .output()
         .unwrap();
     let text = stdout(&from_env);
-    assert!(text.contains("\\color{green!50!black}\\uwave"), "{text}");
-    assert!(text.contains("\\color{magenta}\\sout"), "{text}");
+    assert!(
+        text.contains("\\colorlet{DIFaddcolor}{green!50!black}\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\\colorlet{DIFdelcolor}{magenta}\n"),
+        "{text}"
+    );
 
     for bad in [
         "",

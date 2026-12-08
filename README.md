@@ -48,11 +48,13 @@ Options:
   colour is a name such as `teal`, possibly mixed with other colours by
   percentages from 0 to 100, as in `blue!30` or `red!70!black`. A name is
   made of ASCII letters and digits, `.` and `-`, and does not start with
-  `-`. An HTML colour is written as `HTML:1f77b4`, which becomes
-  `\color[HTML]{1f77b4}`. Other values are rejected, so that a colour cannot
-  add TeX code to the document. A named colour must be known to xcolor when
-  the document is compiled, for example from a `\definecolor` in the
-  document's preamble.
+  `-`. An HTML colour is written as `HTML:1f77b4`. Other values are
+  rejected, so that a colour cannot add TeX code to the document. The output
+  defines each colour once in its preamble, as `DIFaddcolor` and
+  `DIFdelcolor`. A named colour must therefore be known to xcolor at the end
+  of the document's preamble, for example from a `\definecolor` there. The
+  name `.`, xcolor's current colour, stands for the colour that is current
+  at that point, usually black, so `blue!50!.` is a dark blue.
 - `--citation-markup whole|keys|off`: how changed citations look. With
   `whole` (the default), a changed citation such as `\cite{a,b}` →
   `\cite{a,c}` is shown twice: the old one deleted and the new one added.

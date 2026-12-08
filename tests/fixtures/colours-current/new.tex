@@ -1,0 +1,13 @@
+\documentclass{article}
+\usepackage{xcolor}
+\usepackage[colorlinks]{hyperref}
+% blue!75!black is what a link in an added text with --add-color blue!50!.
+% would get if xcolor mixed in the current colour a second time, inside the
+% markup. Every reference here is changed, so the colour must not be found
+% in the output.
+\hypersetup{linkcolor=blue!75!black}
+\begin{document}
+\section{Start}\label{sec:start}
+\section{End}\label{sec:end}
+The results are summarised in Section~\ref{sec:end} of this note.
+\end{document}

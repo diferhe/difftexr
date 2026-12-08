@@ -11,10 +11,12 @@ input_file: tests/fixtures/math/new.tex
 \@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
 \makeatother
 \RequirePackage{xcolor}
+\colorlet{DIFaddcolor}{blue}
+\colorlet{DIFdelcolor}{red}
 \RequirePackage{cancel}
 \providecommand\DIFlinkcolor[1]{\ifdefined\hypersetup\hypersetup{allcolors=#1}\ifcsname color_if_exist:nT\endcsname\csname color_if_exist:nT\endcsname{hyp/color/cite}{\hypersetup{citecolor=#1}}\fi\fi}
-\ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{blue}\color{blue}\uwave{#1}}}
-\ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{red}\color{red}\sout{#1}}}
+\ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{DIFaddcolor}\color{DIFaddcolor}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{DIFdelcolor}\color{DIFdelcolor}\sout{#1}}}
 \providecommand\DIFaddbegin{}
 \providecommand\DIFaddend{}
 \providecommand\DIFdelbegin{}
@@ -25,8 +27,8 @@ input_file: tests/fixtures/math/new.tex
 \providecommand\DIFaddendFL{}
 \providecommand\DIFdelbeginFL{}
 \providecommand\DIFdelendFL{}
-\ProvideDocumentCommand\DIFaddFL{+m}{\ifmmode\begingroup\DIFlinkcolor{blue}\color{blue}#1\endgroup\else{\DIFlinkcolor{blue}\color{blue}#1}\fi}
-\ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{red}\color{red}\ifmmode\cancel{#1}\else #1\fi}}
+\ProvideDocumentCommand\DIFaddFL{+m}{\ifmmode\begingroup\DIFlinkcolor{DIFaddcolor}\color{DIFaddcolor}#1\endgroup\else{\DIFlinkcolor{DIFaddcolor}\color{DIFaddcolor}#1}\fi}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIFdelcolor}\color{DIFdelcolor}\ifmmode\cancel{#1}\else #1\fi}}
 \makeatletter
 \AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
   \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone

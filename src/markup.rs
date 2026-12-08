@@ -264,18 +264,19 @@ fn has_comment(line: &str) -> bool {
 const EXTENSION_BEGIN: &str = "%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
 const EXTENSION_END: &str = "%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
 
-/// A colour of the markup, in a form that xcolor and hyperref both accept.
+/// A colour of the markup.
 ///
 /// A colour is either an xcolor colour expression, such as `blue` or
 /// `red!70!black`, or an HTML colour, given as `HTML:1f77b4`. Only values
 /// that cannot change the meaning of the TeX code around them are accepted.
+/// The preamble extension defines each colour once, under a name, and the
+/// markup uses only that name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Colour(ColourValue);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ColourValue {
-    /// A colour expression that both xcolor and hyperref's generic driver
-    /// understand.
+    /// A colour expression that xcolor understands.
     Expression(String),
     /// Six hexadecimal digits.
     Html(String),
@@ -322,41 +323,29 @@ impl Colour {
         }
     }
 
-    /// The colour as the argument of `\hypersetup{allcolors=...}`, such as
-    /// `blue` or `[HTML]{1f77b4}`.
-    fn hyperref_value(&self) -> String {
+    /// Returns the line that defines the colour `name` as this colour, such
+    /// as `\colorlet{DIFaddcolor}{blue}` or
+    /// `\definecolor{DIFaddcolor}{HTML}{1f77b4}`.
+    ///
+    /// xcolor reads the expression once, in the preamble. A `.` in it
+    /// therefore stands for the colour that is current there, usually black,
+    /// and not for the colour of the text around each change.
+    fn definition(&self, name: &str) -> String {
         match &self.0 {
-            ColourValue::Expression(expression) => expression.clone(),
-            ColourValue::Html(hex) => format!("[HTML]{{{hex}}}"),
+            ColourValue::Expression(expression) => {
+                format!("\\colorlet{{{name}}}{{{expression}}}\n")
+            }
+            ColourValue::Html(hex) => format!("\\definecolor{{{name}}}{{HTML}}{{{hex}}}\n"),
         }
-    }
-
-    /// The `\color` command that selects the colour, such as `\color{blue}`
-    /// or `\color[HTML]{1f77b4}`.
-    fn color_command(&self) -> String {
-        match &self.0 {
-            ColourValue::Expression(expression) => format!("\\color{{{expression}}}"),
-            ColourValue::Html(hex) => format!("\\color[HTML]{{{hex}}}"),
-        }
-    }
-
-    /// The commands that select the colour for text and for links.
-    fn select(&self) -> String {
-        format!(
-            "\\DIFlinkcolor{{{}}}{}",
-            self.hyperref_value(),
-            self.color_command()
-        )
     }
 }
 
 /// Returns true if `text` is a colour name, possibly mixed with other colours
 /// by percentages, as in `red`, `blue!30` or `red!70!black`.
 ///
-/// This is the part of xcolor's syntax that the generic driver of hyperref
-/// also understands. A name is made of ASCII letters and digits, `.` and
-/// `-`, and does not start with `-`, which xcolor would read as the
-/// complement. A percentage is made of ASCII digits, possibly with a decimal
+/// This is a part of xcolor's syntax. A name is made of ASCII letters and
+/// digits, `.` and `-`, and does not start with `-`, which xcolor would read
+/// as the complement. A percentage is made of ASCII digits, possibly with a decimal
 /// point that has digits on both sides, and is at most 100.
 fn is_colour_expression(text: &str) -> bool {
     let is_name = |part: &str| {
@@ -413,7 +402,11 @@ pub fn preamble_extension(
     add: &Colour,
     del: &Colour,
 ) -> String {
-    let (add, del) = (add.select(), del.select());
+    let colours = add.definition("DIFaddcolor") + &del.definition("DIFdelcolor");
+    let (add, del) = (
+        "\\DIFlinkcolor{DIFaddcolor}\\color{DIFaddcolor}",
+        "\\DIFlinkcolor{DIFdelcolor}\\color{DIFdelcolor}",
+    );
     let packages = match style {
         // Loading ulem again with different options would be an error, so
         // it is only loaded if the document has not done so.
@@ -439,6 +432,7 @@ pub fn preamble_extension(
         Style::Cfont => "%DIF CFONT PREAMBLE (difftexr)\n",
     });
     text.push_str(packages);
+    text.push_str(&colours);
     if math == MathMarkup::Fine {
         text.push_str("\\RequirePackage{cancel}\n");
     }
@@ -664,11 +658,13 @@ mod tests {
                     "{text}"
                 );
                 assert!(
-                    text.contains("\\DIFlinkcolor{[HTML]{1f77b4}}\\color[HTML]{1f77b4}"),
+                    text.contains("\\definecolor{DIFaddcolor}{HTML}{1f77b4}\n")
+                        && text.contains("\\colorlet{DIFdelcolor}{red!70!black}\n"),
                     "{text}"
                 );
                 assert!(
-                    text.contains("\\DIFlinkcolor{red!70!black}\\color{red!70!black}"),
+                    text.contains("\\DIFlinkcolor{DIFaddcolor}\\color{DIFaddcolor}")
+                        && text.contains("\\DIFlinkcolor{DIFdelcolor}\\color{DIFdelcolor}"),
                     "{text}"
                 );
             }
