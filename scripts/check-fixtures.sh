@@ -104,12 +104,18 @@ check() {
       "$difftexr" --style "$style" --math-markup "$math" "${options[@]}" old.tex new.tex -o "$out.tex" 2> /dev/null
       if $full_document; then
         compile "$dir/$out.tex" || fail "$name: output in $style style, $math math, does not compile"
-        if [[ $math == fine ]] && $xelatex; then
-          compile "$dir/$out.tex" xelatex \
-            || fail "$name: output in $style style, $math math, does not compile with xelatex"
-        fi
         check_visible "$dir" "$name ($style style, $math math)" "$out.pdf"
         check_colours "$dir" "$name ($style style, $math math)" "$out.pdf"
+        # xelatex writes the same PDF and log, so the checks run again on
+        # its output.
+        if [[ $math == fine ]] && $xelatex; then
+          if compile "$dir/$out.tex" xelatex; then
+            check_visible "$dir" "$name ($style style, $math math, xelatex)" "$out.pdf"
+            check_colours "$dir" "$name ($style style, $math math, xelatex)" "$out.pdf"
+          else
+            fail "$name: output in $style style, $math math, does not compile with xelatex"
+          fi
+        fi
       fi
       check_revisions "$dir" "$name ($style style, $math math)" "$out.tex" "$full_document" "$math"
     done
