@@ -531,6 +531,10 @@ pub struct Flattened {
     origins: Vec<Origin>,
     /// The start of each line of each file in `files`.
     line_starts: Vec<Vec<usize>>,
+    /// These parts of `text` come from a `\subfile` in another directory than
+    /// the main file's. The subfiles package looks up the names inside them,
+    /// such as image files, from that directory.
+    pub relocated: Vec<std::ops::Range<usize>>,
 }
 
 /// A piece of the flattened text that is a copy of part of one file.
@@ -565,6 +569,8 @@ impl Flattened {
 struct Piece {
     text: String,
     origins: Vec<Origin>,
+    /// See [`Flattened::relocated`].
+    relocated: Vec<std::ops::Range<usize>>,
 }
 
 impl Piece {
@@ -593,6 +599,12 @@ impl Piece {
                 output: o.output + shift,
                 ..o
             }));
+        self.relocated.extend(
+            other
+                .relocated
+                .into_iter()
+                .map(|r| r.start + shift..r.end + shift),
+        );
         self.text.push_str(&other.text);
     }
 }
@@ -633,6 +645,7 @@ pub fn read(files: &dyn Files, main: &Path, inline: bool) -> io::Result<Flattene
     };
     flattener.result.text = piece.text;
     flattener.result.origins = piece.origins;
+    flattener.result.relocated = piece.relocated;
     Ok(flattener.result)
 }
 
@@ -781,6 +794,12 @@ impl Flattener<'_> {
         contents.origins.retain(|o| o.output < end);
         for origin in &mut contents.origins {
             origin.len = origin.len.min(end - origin.output);
+        }
+        for range in &mut contents.relocated {
+            range.end = range.end.min(end);
+        }
+        if kind == Inclusion::Subfile && !base.as_os_str().is_empty() {
+            contents.relocated.push(0..end);
         }
         Some(match kind {
             Inclusion::Include => {
@@ -1115,6 +1134,27 @@ mod tests {
             ]),
             "[P  ]"
         );
+    }
+
+    #[test]
+    fn marks_what_comes_from_a_subfile_in_another_directory() {
+        let result = flatten(&[
+            ("main.tex", "A\\subfile{ch/a}B\\subfile{same}C"),
+            (
+                "ch/a.tex",
+                "\\begin{document}X\\input{piece}\\end{document}",
+            ),
+            ("ch/piece.tex", "P"),
+            ("same.tex", "\\begin{document}S\\end{document}"),
+        ]);
+        let relocated: Vec<&str> = result
+            .relocated
+            .iter()
+            .map(|r| &result.text[r.clone()])
+            .collect();
+        assert_eq!(relocated.len(), 1, "{:?}", result.text);
+        assert!(relocated[0].contains("XP"), "{relocated:?}");
+        assert!(!relocated[0].contains('S'), "{relocated:?}");
     }
 
     #[test]

@@ -257,6 +257,8 @@ line changed, is still framed if markup can go around it. The cases are:
 - the file is EPS or PS, which pdfTeX converts while it runs,
 - the file would be found through TeX's own search path (`TEXINPUTS`), or
   through a symbolic link or a submodule in git,
+- the image is in a `\subfile` from another directory, inlined with
+  `--flatten`,
 - the image is in mathematics, in a definition, in a loop or a conditional,
   or in an opaque environment such as `tikzpicture`.
 

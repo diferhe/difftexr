@@ -631,8 +631,20 @@ fn compare(
     let result = if options.graphics_markup == difftexr::GraphicsMarkup::None {
         difftexr::diff(&old_document.text, &new_document.text, options)
     } else {
-        let old_files = graphics::resolve_text(&old_document.text, old.files.as_ref(), None);
-        let new_files = graphics::resolve_text(&new_document.text, new.files.as_ref(), None);
+        let mut old_files = graphics::resolve_text(&old_document.text, old.files.as_ref(), None);
+        let mut new_files = graphics::resolve_text(&new_document.text, new.files.as_ref(), None);
+        // The images of a subfile in another directory are looked up from
+        // there, which the search from the main file's directory does not do.
+        for (files, document) in [
+            (&mut old_files, &old_document),
+            (&mut new_files, &new_document),
+        ] {
+            for (start, resolution) in &mut files.resolutions {
+                if document.relocated.iter().any(|range| range.contains(start)) {
+                    *resolution = graphics::Resolution::Unknown;
+                }
+            }
+        }
         image_sources.extend(old.disk_paths(&old_files.dependencies));
         image_sources.extend(new.disk_paths(&new_files.dependencies));
         let graphics = graphics::Graphics {
