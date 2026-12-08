@@ -6,8 +6,12 @@
 % markup. Every reference here is changed, so the colour must not be found
 % in the output.
 \hypersetup{linkcolor=blue!75!black}
+% A colour of the document with a name like those of the markup colours.
+% The output must not change it.
+\definecolor{DIFaddcolor}{rgb}{0,0.5,0}
 \begin{document}
 \section{Start}\label{sec:start}
 \section{End}\label{sec:end}
 The method is described in Section~\ref{sec:start} of this note.
+\textcolor{DIFaddcolor}{Kept in green.}
 \end{document}

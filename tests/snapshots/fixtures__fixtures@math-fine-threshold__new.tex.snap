@@ -11,8 +11,8 @@ input_file: tests/fixtures/math-fine-threshold/new.tex
 \@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
 \makeatother
 \RequirePackage{xcolor}
-\colorlet{DIFaddcolor}{blue}
-\colorlet{DIFdelcolor}{red}
+\colorlet{DIF@addcolor}{blue}
+\colorlet{DIF@delcolor}{red}
 \makeatletter
 \providecommand\DIFlinkcolor[1]{\DIF@linkcolor{#1}}
 \def\DIF@linkcolor#1{\hypersetup{allcolors=#1}\ifcsname color_if_exist:nT\endcsname
@@ -27,8 +27,8 @@ input_file: tests/fixtures/math-fine-threshold/new.tex
 \AtBeginDocument{\@tempswafalse\ifdefined\hypersetup\DIF@linkcolor@check\fi
   \if@tempswa\else\let\DIF@linkcolor\@gobble\fi}
 \makeatother
-\ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{DIFaddcolor}\color{DIFaddcolor}\uwave{#1}}}
-\ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{DIFdelcolor}\color{DIFdelcolor}\sout{#1}}}
+\ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\sout{#1}}}
 \providecommand\DIFaddbegin{}
 \providecommand\DIFaddend{}
 \providecommand\DIFdelbegin{}
@@ -39,8 +39,8 @@ input_file: tests/fixtures/math-fine-threshold/new.tex
 \providecommand\DIFaddendFL{}
 \providecommand\DIFdelbeginFL{}
 \providecommand\DIFdelendFL{}
-\ProvideDocumentCommand\DIFaddFL{+m}{{\DIFlinkcolor{DIFaddcolor}\color{DIFaddcolor}#1}}
-\ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIFdelcolor}\color{DIFdelcolor}#1}}
+\ProvideDocumentCommand\DIFaddFL{+m}{{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}#1}}
 \makeatletter
 \AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
   \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone

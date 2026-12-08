@@ -324,8 +324,8 @@ impl Colour {
     }
 
     /// Returns the line that defines the colour `name` as this colour, such
-    /// as `\colorlet{DIFaddcolor}{blue}` or
-    /// `\definecolor{DIFaddcolor}{HTML}{1f77b4}`.
+    /// as `\colorlet{DIF@addcolor}{blue}` or
+    /// `\definecolor{DIF@addcolor}{HTML}{1f77b4}`.
     ///
     /// xcolor reads the expression once, in the preamble. A `.` in it
     /// therefore stands for the colour that is current there, usually black,
@@ -402,10 +402,10 @@ pub fn preamble_extension(
     add: &Colour,
     del: &Colour,
 ) -> String {
-    let colours = add.definition("DIFaddcolor") + &del.definition("DIFdelcolor");
+    let colours = add.definition("DIF@addcolor") + &del.definition("DIF@delcolor");
     let (add, del) = (
-        "\\DIFlinkcolor{DIFaddcolor}\\color{DIFaddcolor}",
-        "\\DIFlinkcolor{DIFdelcolor}\\color{DIFdelcolor}",
+        "\\DIFlinkcolor{DIF@addcolor}\\color{DIF@addcolor}",
+        "\\DIFlinkcolor{DIF@delcolor}\\color{DIF@delcolor}",
     );
     let packages = match style {
         // Loading ulem again with different options would be an error, so
@@ -679,13 +679,13 @@ mod tests {
                     "{text}"
                 );
                 assert!(
-                    text.contains("\\definecolor{DIFaddcolor}{HTML}{1f77b4}\n")
-                        && text.contains("\\colorlet{DIFdelcolor}{red!70!black}\n"),
+                    text.contains("\\definecolor{DIF@addcolor}{HTML}{1f77b4}\n")
+                        && text.contains("\\colorlet{DIF@delcolor}{red!70!black}\n"),
                     "{text}"
                 );
                 assert!(
-                    text.contains("\\DIFlinkcolor{DIFaddcolor}\\color{DIFaddcolor}")
-                        && text.contains("\\DIFlinkcolor{DIFdelcolor}\\color{DIFdelcolor}"),
+                    text.contains("\\DIFlinkcolor{DIF@addcolor}\\color{DIF@addcolor}")
+                        && text.contains("\\DIFlinkcolor{DIF@delcolor}\\color{DIF@delcolor}"),
                     "{text}"
                 );
             }

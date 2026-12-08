@@ -10,8 +10,8 @@ input_file: tests/fixtures/frontmatter-revtex/new.tex
 \@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
 \makeatother
 \RequirePackage{xcolor}
-\colorlet{DIFaddcolor}{blue}
-\colorlet{DIFdelcolor}{red}
+\colorlet{DIF@addcolor}{blue}
+\colorlet{DIF@delcolor}{red}
 \RequirePackage{cancel}
 \makeatletter
 \providecommand\DIFlinkcolor[1]{\DIF@linkcolor{#1}}
@@ -27,8 +27,8 @@ input_file: tests/fixtures/frontmatter-revtex/new.tex
 \AtBeginDocument{\@tempswafalse\ifdefined\hypersetup\DIF@linkcolor@check\fi
   \if@tempswa\else\let\DIF@linkcolor\@gobble\fi}
 \makeatother
-\ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{DIFaddcolor}\color{DIFaddcolor}\uwave{#1}}}
-\ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{DIFdelcolor}\color{DIFdelcolor}\sout{#1}}}
+\ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\sout{#1}}}
 \providecommand\DIFaddbegin{}
 \providecommand\DIFaddend{}
 \providecommand\DIFdelbegin{}
@@ -39,8 +39,8 @@ input_file: tests/fixtures/frontmatter-revtex/new.tex
 \providecommand\DIFaddendFL{}
 \providecommand\DIFdelbeginFL{}
 \providecommand\DIFdelendFL{}
-\ProvideDocumentCommand\DIFaddFL{+m}{\ifmmode\begingroup\DIFlinkcolor{DIFaddcolor}\color{DIFaddcolor}#1\endgroup\else{\DIFlinkcolor{DIFaddcolor}\color{DIFaddcolor}#1}\fi}
-\ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIFdelcolor}\color{DIFdelcolor}\ifmmode\cancel{#1}\else #1\fi}}
+\ProvideDocumentCommand\DIFaddFL{+m}{\ifmmode\begingroup\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}#1\endgroup\else{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}#1}\fi}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\ifmmode\cancel{#1}\else #1\fi}}
 \makeatletter
 \AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
   \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone

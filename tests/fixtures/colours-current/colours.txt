@@ -1,2 +1,3 @@
 absent 0000bf blue!75!black, the link colour, which changed references must not keep or get by mixing twice
 present 000080 blue!50!black, the colour of added text and of the references in it
+present 008000 DIFaddcolor of the document, which the output must not redefine

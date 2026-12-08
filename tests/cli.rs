@@ -654,14 +654,14 @@ fn reads_and_validates_markup_colours() {
     );
 
     let text = stdout(&difftexr(&dir.0, &["old.tex", "new.tex"]));
-    assert!(text.contains("\\colorlet{DIFaddcolor}{blue}\n"), "{text}");
-    assert!(text.contains("\\colorlet{DIFdelcolor}{red}\n"), "{text}");
+    assert!(text.contains("\\colorlet{DIF@addcolor}{blue}\n"), "{text}");
+    assert!(text.contains("\\colorlet{DIF@delcolor}{red}\n"), "{text}");
     assert!(
-        text.contains("{{\\DIFlinkcolor{DIFaddcolor}\\color{DIFaddcolor}\\uwave{#1}}}"),
+        text.contains("{{\\DIFlinkcolor{DIF@addcolor}\\color{DIF@addcolor}\\uwave{#1}}}"),
         "{text}"
     );
     assert!(
-        text.contains("{{\\DIFlinkcolor{DIFdelcolor}\\color{DIFdelcolor}\\sout{#1}}}"),
+        text.contains("{{\\DIFlinkcolor{DIF@delcolor}\\color{DIF@delcolor}\\sout{#1}}}"),
         "{text}"
     );
 
@@ -678,14 +678,14 @@ fn reads_and_validates_markup_colours() {
     );
     let text = stdout(&from_flags);
     assert!(
-        text.contains("\\definecolor{DIFaddcolor}{HTML}{1f77b4}\n"),
+        text.contains("\\definecolor{DIF@addcolor}{HTML}{1f77b4}\n"),
         "{text}"
     );
     assert!(
-        text.contains("\\colorlet{DIFdelcolor}{red!70!black}\n"),
+        text.contains("\\colorlet{DIF@delcolor}{red!70!black}\n"),
         "{text}"
     );
-    assert!(!text.contains("{DIFaddcolor}{blue}"), "{text}");
+    assert!(!text.contains("{DIF@addcolor}{blue}"), "{text}");
 
     // The environment is read when no flag is given, and a flag overrides it.
     let from_env = Command::new(env!("CARGO_BIN_EXE_difftexr"))
@@ -697,11 +697,11 @@ fn reads_and_validates_markup_colours() {
         .unwrap();
     let text = stdout(&from_env);
     assert!(
-        text.contains("\\colorlet{DIFaddcolor}{green!50!black}\n"),
+        text.contains("\\colorlet{DIF@addcolor}{green!50!black}\n"),
         "{text}"
     );
     assert!(
-        text.contains("\\colorlet{DIFdelcolor}{magenta}\n"),
+        text.contains("\\colorlet{DIF@delcolor}{magenta}\n"),
         "{text}"
     );
 
