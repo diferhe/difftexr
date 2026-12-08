@@ -20,7 +20,9 @@ compile() {
 # Prints a file the way TeX reads it, roughly: comments are removed together
 # with the line break after them (a blank line after a comment still ends the
 # paragraph), a blank line becomes a paragraph mark, and other runs of
-# whitespace become one space.
+# whitespace become one space. The file is read through a redirection, so
+# that a file that cannot be read makes this fail. Perl itself would only
+# warn and print nothing.
 normalise() {
   perl -0777 -pe '
     s/(?<!\\)((?:\\\\)*)%[^\n]*\n[ \t]*\n/$1\n\n/g;
@@ -29,7 +31,7 @@ normalise() {
     s/\s+/ /g;
     s/ ?\x{b6} ?/\x{b6}/g;
     s/^ | $//g;
-  ' "$1"
+  ' < "$1"
 }
 
 # Prints file $1 the way check_revisions compares it. With fine math markup

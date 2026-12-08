@@ -1,58 +1,33 @@
-//! Lists the `\includegraphics` commands that TeX runs once, where they
-//! stand in the source.
+//! Lists the `\includegraphics` commands that are written out in a source,
+//! where they stand.
 //!
-//! Only commands that are written out count. A command inside a comment,
-//! `\verb`, a verbatim or opaque environment (such as `tikzpicture`), the
-//! argument of `\detokenize`, the body of a macro definition, or the false
-//! branch of `\iffalse` is left out. TeX does not run those, or runs them
-//! where the macro is used, which the source does not show. Conditionals
-//! other than `\iffalse`, and macros that drop their arguments, cannot be
-//! known without running TeX.
+//! A command counts if TeX runs it once where it stands. A caption or a
+//! section title may run again in a list of figures or a table of contents,
+//! which still counts. An image is left out if TeX does not run it where it
+//! stands, see [`super::regions`]. Commands inside a comment, `\verb`, or a
+//! verbatim or opaque environment (such as `tikzpicture`) are left out too.
+//! An image that TeX may run any number of times, in a loop or a
+//! conditional, is listed but not supported.
 
 use crate::commands::{self, EnvClass};
 use crate::parse::{self, ArgKind, Command, Node, NodeKind};
 
+use super::regions::{self, Regions};
 use super::{Occurrence, Occurrences, Settings, Signature};
 
-/// Commands that define a macro or an environment, and keep its body in
-/// their arguments, or in the arguments of the name after them when the name
-/// is not in braces (`\newcommand\x[1]{...}`).
-const DEFINERS: &[&str] = &[
-    "newcommand",
-    "renewcommand",
-    "providecommand",
-    "DeclareRobustCommand",
-    "newrobustcmd",
-    "renewrobustcmd",
-    "NewDocumentCommand",
-    "RenewDocumentCommand",
-    "ProvideDocumentCommand",
-    "DeclareDocumentCommand",
-    "NewExpandableDocumentCommand",
-    "newenvironment",
-    "renewenvironment",
-    "NewDocumentEnvironment",
-    "RenewDocumentEnvironment",
-    "ProvideDocumentEnvironment",
-    "DeclareDocumentEnvironment",
-];
-
-/// TeX's own definitions: `\def\x#1#2{...}`. The parameter text comes
-/// between the name and the body.
-const PRIMITIVE_DEFINERS: &[&str] = &["def", "gdef", "edef", "xdef"];
-
-/// Characters that make a file name depend on macros or on how TeX reads
+/// These characters make a file name depend on macros or on how TeX reads
 /// it, so that the name as written is not the name of the file.
 const NOT_LITERAL: &[char] = &['\\', '#', '%', '{', '}', '~', '$'];
 
-/// Lists the `\includegraphics` commands of `src` that TeX runs once, with
-/// the graphics settings of its preamble. Without `\begin{document}`, `src`
-/// is a fragment such as an included file: all of it counts as body, and
-/// the settings are those of the document that includes it.
+/// Lists the `\includegraphics` commands of `src`, with the graphics
+/// settings of its preamble. Without `\begin{document}`, `src` is a fragment
+/// such as an included file: all of it counts as body, and the settings are
+/// those of the document that includes it.
 pub fn occurrences(src: &str) -> Occurrences {
     let nodes = parse::parse(src);
     let mut scanner = Scanner {
         src,
+        regions: regions::regions(src),
         settings: Settings {
             supported: true,
             ..Settings::default()
@@ -60,7 +35,7 @@ pub fn occurrences(src: &str) -> Occurrences {
         list: Vec::new(),
         in_preamble: false,
         changed_in_body: false,
-        depth: 0,
+        nesting: 0,
     };
     match parse::find_document(&nodes) {
         Some((index, _, document)) => {
@@ -79,40 +54,36 @@ pub fn occurrences(src: &str) -> Occurrences {
 
 struct Scanner<'a> {
     src: &'a str,
+    regions: Regions,
     settings: Settings,
     list: Vec<Occurrence>,
-    /// True while walking the preamble, where settings are read and images
-    /// are not listed.
+    /// This is true while the walk is in the preamble, where settings are
+    /// read and images are not listed.
     in_preamble: bool,
-    /// True once the body has changed a graphics setting. Images after that
-    /// point cannot be found from the preamble's settings.
+    /// This becomes true once the body changes a graphics setting. Images
+    /// after that point cannot be found from the preamble's settings.
     changed_in_body: bool,
-    /// How many groups the walk is inside. A setting in a group only holds
-    /// until the group ends.
-    depth: usize,
+    /// This counts the groups, arguments and environments around the walk.
+    /// A setting inside one of them may hold only until it ends, or may run
+    /// later, as in `\AtBeginDocument{...}`.
+    nesting: usize,
 }
 
 impl Scanner<'_> {
     fn walk(&mut self, nodes: &[Node]) {
-        let mut i = 0;
-        while i < nodes.len() {
-            let node = &nodes[i];
-            i += 1;
+        for (i, node) in nodes.iter().enumerate() {
             match &node.kind {
-                NodeKind::Command(command) => i = self.command(nodes, i, command),
-                NodeKind::Group(group) => {
-                    self.depth += 1;
-                    self.walk(&group.body);
-                    self.depth -= 1;
-                }
-                NodeKind::InlineMath(math) | NodeKind::DisplayMath(math) => self.walk(&math.body),
+                NodeKind::Command(command) => self.command(nodes, i, command),
+                NodeKind::Group(group)
+                | NodeKind::InlineMath(group)
+                | NodeKind::DisplayMath(group) => self.nested(&group.body),
                 NodeKind::Env(env) => match commands::environment(&env.name) {
                     EnvClass::Verbatim | EnvClass::Opaque => {}
                     _ => {
                         for arg in &env.args {
-                            self.walk(&arg.body);
+                            self.nested(&arg.body);
                         }
-                        self.walk(&env.body);
+                        self.nested(&env.body);
                     }
                 },
                 _ => {}
@@ -120,50 +91,31 @@ impl Scanner<'_> {
         }
     }
 
-    /// Handles the command that ends just before `nodes[next]`, and returns
-    /// the index of the first sibling that the walk has not passed yet.
-    fn command(&mut self, nodes: &[Node], next: usize, command: &Command) -> usize {
-        let name = command.name.as_str();
-        if DEFINERS.contains(&name) {
-            let braced = command
-                .args
-                .first()
-                .is_some_and(|arg| arg.kind == ArgKind::Required);
-            return if braced {
-                next
-            } else {
-                // The name and the arguments it took, which hold the body.
-                significant(nodes, next).map_or(nodes.len(), |name| name + 1)
-            };
+    fn nested(&mut self, nodes: &[Node]) {
+        self.nesting += 1;
+        self.walk(nodes);
+        self.nesting -= 1;
+    }
+
+    /// Handles the command at `nodes[index]`. Its arguments are walked too:
+    /// the regions decide what in them TeX runs.
+    fn command(&mut self, nodes: &[Node], index: usize, command: &Command) {
+        let start = nodes[index].span.start;
+        if !self.regions.is_excluded(start) {
+            match command.name.as_str() {
+                "graphicspath" | "DeclareGraphicsExtensions" => self.setting(start, command),
+                "includegraphics" if !self.in_preamble => self.record(nodes, index, command),
+                _ => {}
+            }
         }
-        if PRIMITIVE_DEFINERS.contains(&name) {
-            return skip_primitive_definition(nodes, next);
-        }
-        match name {
-            "detokenize" => next,
-            "iffalse" => skip_false_branch(nodes, next),
-            "graphicspath" | "DeclareGraphicsExtensions" => {
-                self.setting(command);
-                next
-            }
-            "includegraphics" => {
-                if !self.in_preamble {
-                    self.record(nodes, next - 1, command);
-                }
-                next
-            }
-            _ => {
-                for arg in &command.args {
-                    self.walk(&arg.body);
-                }
-                next
-            }
+        for arg in &command.args {
+            self.nested(&arg.body);
         }
     }
 
-    /// Reads `\graphicspath` or `\DeclareGraphicsExtensions`. In the body,
-    /// it only marks the settings as changed.
-    fn setting(&mut self, command: &Command) {
+    /// Reads `\graphicspath` or `\DeclareGraphicsExtensions`, which starts at
+    /// byte `start`. In the body, it only marks the settings as changed.
+    fn setting(&mut self, start: usize, command: &Command) {
         if !self.in_preamble {
             self.changed_in_body = true;
             return;
@@ -172,7 +124,8 @@ impl Scanner<'_> {
             .args
             .iter()
             .find(|arg| arg.kind == ArgKind::Required && arg.is_closed());
-        let Some(arg) = arg.filter(|_| self.depth == 0) else {
+        let certain = self.nesting == 0 && !self.regions.is_uncertain(start);
+        let Some(arg) = arg.filter(|_| certain) else {
             self.settings.supported = false;
             return;
         };
@@ -217,11 +170,12 @@ impl Scanner<'_> {
         let complete = required.is_some()
             && command.args.iter().all(|arg| arg.is_closed())
             && options.len() <= 1;
+        let command_span = nodes[index].span.clone();
         let supported = complete
             && !name.contains(NOT_LITERAL)
             && !self.changed_in_body
-            && self.settings.supported;
-        let command_span = nodes[index].span.clone();
+            && self.settings.supported
+            && !self.regions.is_uncertain(command_span.start);
         let mut end = command_span.end;
         for node in &nodes[index + 1..] {
             if node.kind != NodeKind::Space {
@@ -241,51 +195,6 @@ impl Scanner<'_> {
             supported,
         });
     }
-}
-
-/// Returns the index of the first node at or after `from` that is neither a
-/// space nor a comment.
-fn significant(nodes: &[Node], from: usize) -> Option<usize> {
-    (from..nodes.len()).find(|&i| !matches!(nodes[i].kind, NodeKind::Space | NodeKind::Comment))
-}
-
-/// Skips `\x#1#2{body}` after `\def`, starting at `nodes[next]`, and returns
-/// the index after the body. The name may have taken the parameter text and
-/// the body as its arguments, as for `\def\x[#1]{body}`.
-fn skip_primitive_definition(nodes: &[Node], next: usize) -> usize {
-    let Some(name) = significant(nodes, next) else {
-        return nodes.len();
-    };
-    let body_taken = nodes[name]
-        .as_command()
-        .and_then(|command| command.args.last())
-        .is_some_and(|arg| arg.kind == ArgKind::Required);
-    if body_taken {
-        return name + 1;
-    }
-    (name + 1..nodes.len())
-        .find(|&i| matches!(nodes[i].kind, NodeKind::Group(_)))
-        .map_or(nodes.len(), |body| body + 1)
-}
-
-/// Skips the false branch after `\iffalse`, starting at `nodes[next]`, and
-/// returns the index after its `\fi`, or after its `\else`, whose branch TeX
-/// runs. Conditionals inside the branch are counted, as TeX does.
-fn skip_false_branch(nodes: &[Node], next: usize) -> usize {
-    let mut depth = 0usize;
-    for (i, node) in nodes.iter().enumerate().skip(next) {
-        let Some(command) = node.as_command() else {
-            continue;
-        };
-        match command.name.as_str() {
-            "fi" if depth == 0 => return i + 1,
-            "fi" => depth -= 1,
-            "else" if depth == 0 => return i + 1,
-            name if name.starts_with("if") => depth += 1,
-            _ => {}
-        }
-    }
-    nodes.len()
 }
 
 /// Returns the directories of `\graphicspath{{a/}{b/}}`, from the nodes
@@ -475,6 +384,93 @@ mod tests {
         }
         for o in &found.list {
             assert!(src.is_char_boundary(o.span.start) && src.is_char_boundary(o.span.end));
+        }
+    }
+
+    /// Returns each image of a body with whether it is supported.
+    fn listed(body: &str) -> Vec<(String, bool)> {
+        let document =
+            format!("\\documentclass{{article}}\n\\begin{{document}}\n{body}\n\\end{{document}}\n");
+        occurrences(&document)
+            .list
+            .into_iter()
+            .map(|o| (o.signature.name, o.supported))
+            .collect()
+    }
+
+    #[test]
+    fn a_branch_ends_where_tex_ends_it_even_with_groups_after_else_or_fi() {
+        assert_eq!(
+            names("\\iffalse no\\else{\\includegraphics{yes}}\\fi"),
+            ["yes"]
+        );
+        assert_eq!(names("\\iffalse no\\fi{\\includegraphics{yes}}"), ["yes"]);
+        // TeX counts the \iftrue inside the group while it skips, so the first
+        // \fi does not end the skipped branch.
+        assert!(names("\\iffalse{\\iftrue}\\fi \\includegraphics{no}\\fi").is_empty());
+        assert_eq!(
+            names("\\iftrue \\includegraphics{t}\\else \\includegraphics{f}\\fi"),
+            ["t"]
+        );
+    }
+
+    #[test]
+    fn a_definition_ends_where_tex_ends_it() {
+        for body in [
+            "\\def\\x{unused}{\\includegraphics{yes}}",
+            "\\newcommand\\x{unused}{\\includegraphics{yes}}",
+            "\\newcommand*{\\x}[1][d]{unused}{\\includegraphics{yes}}",
+            "\\detokenize{unused}{\\includegraphics{yes}}",
+            "\\def\\x[#1{#1}\n\\includegraphics{yes}",
+        ] {
+            assert_eq!(names(body), ["yes"], "{body}");
+        }
+    }
+
+    #[test]
+    fn let_does_not_run_its_operands() {
+        assert!(listed("\\let\\saved\\includegraphics{text}").is_empty());
+        assert!(listed("\\let\\saved = \\includegraphics{text}").is_empty());
+    }
+
+    #[test]
+    fn images_that_may_run_any_number_of_times_are_not_supported() {
+        assert_eq!(
+            listed(
+                "\\foreach \\x in {1,2}{\\includegraphics{a}}\n\
+                 \\ifthenelse{\\boolean{x}}{\\includegraphics{b}}{\\includegraphics{c}}\n\
+                 \\ifdraft \\includegraphics{d}\\fi\n\
+                 {\\multido{}{3}{\\includegraphics{e}}} \\includegraphics{f}"
+            ),
+            [
+                ("a".to_owned(), false),
+                ("b".to_owned(), false),
+                ("c".to_owned(), false),
+                ("d".to_owned(), false),
+                ("e".to_owned(), false),
+                ("f".to_owned(), false),
+            ]
+        );
+        // A loop inside a group repeats only up to the end of the group.
+        assert_eq!(
+            listed("{\\multido{}{3}{\\includegraphics{e}}} \\includegraphics{f}"),
+            [("e".to_owned(), false), ("f".to_owned(), true)]
+        );
+    }
+
+    #[test]
+    fn settings_in_hooks_or_groups_make_every_image_unsupported() {
+        for preamble in [
+            "\\AtBeginDocument{\\graphicspath{{hook/}}}\n\\graphicspath{{ordinary/}}",
+            "\\graphicspath{{ordinary/}}\n\\makeatletter{\\graphicspath{{local/}}}\\makeatother",
+            "\\ifdraft\\graphicspath{{draft/}}\\fi",
+        ] {
+            let src = format!(
+                "{preamble}\n\\begin{{document}}\n\\includegraphics{{a}}\n\\end{{document}}"
+            );
+            let found = occurrences(&src);
+            assert!(!found.settings.supported, "{preamble}");
+            assert!(!found.list[0].supported, "{preamble}");
         }
     }
 }
