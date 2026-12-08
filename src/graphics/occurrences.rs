@@ -147,6 +147,19 @@ impl Scanner<'_> {
         if !self.regions.is_excluded(start) {
             match command.name.as_str() {
                 "graphicspath" | "DeclareGraphicsExtensions" => self.setting(start, command),
+                // These change how files are found or converted in ways that
+                // the search does not follow.
+                "DeclareGraphicsRule"
+                | "epstopdfDeclareGraphicsRule"
+                | "epstopdfsetup"
+                | "PrependGraphicsExtensions"
+                | "AppendGraphicsExtensions" => {
+                    if self.in_preamble {
+                        self.settings.supported = false;
+                    } else {
+                        self.changed_in_body = true;
+                    }
+                }
                 "includegraphics" if !self.in_preamble => self.record(nodes, index, command),
                 _ => {}
             }
@@ -219,8 +232,17 @@ impl Scanner<'_> {
             && options.len() <= 1;
         let command_span = nodes[index].span.clone();
         let once = !self.regions.is_uncertain(command_span.start);
+        // These keys of graphicx choose the type of a file or how it is read,
+        // which the search does not follow.
+        let overrides_lookup = options.iter().any(|text| {
+            super::split_top_level(text, ',').into_iter().any(|entry| {
+                let key = entry.split('=').next().unwrap_or("").trim();
+                matches!(key, "ext" | "type" | "read" | "command")
+            })
+        });
         let supported = complete
             && once
+            && !overrides_lookup
             && !file_name.contains(NOT_LITERAL)
             && !self.changed_in_body
             && self.settings.supported;
@@ -678,7 +700,7 @@ mod tests {
     }
 
     #[test]
-    fn many_uses_of_an_unknown_name_are_looked_up_once() {
+    fn many_uses_of_a_name_without_an_end_are_not_conditionals() {
         let body = format!("{}\\includegraphics{{f}}", "\\ifhelper ".repeat(20_000));
         assert_eq!(listed(&body), [("f".to_owned(), true)]);
     }
@@ -692,6 +714,51 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    #[test]
+    fn a_macro_that_acts_as_a_conditional_is_taken_for_one() {
+        let body = "\\def\\ifcustom{\\ifnum\\count0>0 }\n\
+                    \\ifcustom\\def\\unused{\\iftrue\\iftrue}\\fi\n\
+                    \\ifcustom\\includegraphics{a}\\fi";
+        assert_eq!(listed(body), [("a".to_owned(), false)]);
+    }
+
+    #[test]
+    fn many_names_and_comments_are_read_in_linear_time() {
+        let names: String = (0..5_000)
+            .map(|i| {
+                let suffix: String = format!("{i}")
+                    .chars()
+                    .map(|d| (b'A' + d as u8 - b'0') as char)
+                    .collect();
+                format!("\\def\\ifcustom{suffix}{{\\iftrue}}\n\\ifcustom{suffix}\\def\\unused{{\\iftrue}}\\fi\n")
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let _ = listed(&format!("{names}\\includegraphics{{f}}"));
+        let options = format!("\\includegraphics[alt={}]{{f}}", "a%\n".repeat(50_000));
+        let _ = listed(&options);
+        let _ = listed(&format!("{}\\includegraphics{{f}}", "\\foreach\\x in{1}{}\n".repeat(20_000)));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn options_and_rules_that_change_the_lookup_make_an_image_unsupported() {
+        for option in ["ext=.png", "type=png", "read=.bb", "command={gunzip}"] {
+            assert_eq!(
+                listed(&format!("\\includegraphics[{option}]{{a}}")),
+                [("a".to_owned(), false)],
+                "{option}"
+            );
+        }
+        let src = "\\DeclareGraphicsRule{.svg}{pdf}{.pdf}{}\n\\begin{document}\n\\includegraphics{a}\n\\end{document}";
+        assert!(!occurrences(src).settings.supported);
+        assert!(!occurrences(src).list[0].supported);
     }
 
     #[test]

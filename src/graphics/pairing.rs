@@ -84,13 +84,22 @@ impl Marks {
                 Some(Resolution::Resolved { .. } | Resolution::Missing)
             )
         };
+        // Signatures compare names as the text comparison sees them, so two
+        // images with the same signature can still load different files, as
+        // `a b` and `a  b` do. Such a signature says nothing about the file.
         let mut by_signature: HashMap<&Signature, Option<&Resolution>> = HashMap::new();
+        let mut ambiguous: HashSet<&Signature> = HashSet::new();
         for o in &old_list {
             let file = old_file(o);
             let entry = by_signature.entry(&o.signature).or_insert(file);
             if is_known(file) && !is_known(*entry) {
                 *entry = file;
+            } else if is_known(file) && is_known(*entry) && contents(*entry) != contents(file) {
+                ambiguous.insert(&o.signature);
             }
+        }
+        for signature in &ambiguous {
+            by_signature.insert(signature, None);
         }
         // These are the old images that a new image may rename: their name no
         // longer occurs, and their file is known. They are indexed by what a

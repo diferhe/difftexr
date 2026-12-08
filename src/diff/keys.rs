@@ -28,6 +28,9 @@ pub(super) fn node_key(src: &str, node: &Node) -> String {
 fn push_seq_key(src: &str, nodes: &[Node], key: &mut String) {
     let start = key.len();
     let mut after_comment = false;
+    // This is true if the key ends with a control word such as `\w`, which
+    // a following letter would otherwise seem to continue.
+    let mut after_control_word = false;
     for node in nodes {
         match node.kind {
             NodeKind::Comment => {}
@@ -46,6 +49,7 @@ fn push_seq_key(src: &str, nodes: &[Node], key: &mut String) {
                 if key.len() > start && !key.ends_with('\n') {
                     key.push(separator);
                 }
+                after_control_word = false;
             }
             _ => {
                 // After a comment, a word can follow a control word with
@@ -54,11 +58,14 @@ fn push_seq_key(src: &str, nodes: &[Node], key: &mut String) {
                 // them apart with a space, as in `\w cm`.
                 let before = key.len();
                 push_node_key(src, node, key);
-                if key[before..].starts_with(|c: char| c.is_ascii_alphabetic())
-                    && ends_with_control_word(&key[..before])
+                if after_control_word
+                    && key[before..].starts_with(|c: char| c.is_ascii_alphabetic())
                 {
                     key.insert(before, ' ');
                 }
+                after_control_word = matches!(&node.kind, NodeKind::Command(command)
+                    if command.args.is_empty()
+                        && src[command.head.clone()].ends_with(|c: char| c.is_ascii_alphabetic()));
             }
         }
         after_comment = node.kind == NodeKind::Comment;
@@ -66,14 +73,6 @@ fn push_seq_key(src: &str, nodes: &[Node], key: &mut String) {
     while key.len() > start && key.ends_with([' ', '\n']) {
         key.pop();
     }
-}
-
-/// Returns true if `text` ends with a control word, such as `\w`, whose
-/// backslash is not itself escaped.
-fn ends_with_control_word(text: &str) -> bool {
-    let rest = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    let backslashes = rest.len() - rest.trim_end_matches('\\').len();
-    rest.len() < text.len() && backslashes % 2 == 1
 }
 
 fn push_node_key(src: &str, node: &Node, key: &mut String) {

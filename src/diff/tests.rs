@@ -657,6 +657,18 @@ mod images {
     }
 
     #[test]
+    fn images_whose_names_differ_only_in_spaces_are_not_framed_when_unchanged() {
+        let body = "\\includegraphics{a b} and \\includegraphics{a  b}";
+        let files = [("a b.png", "A"), ("a  b.png", "B")];
+        let (_, _, result) = compare(body, body, &files, &files, GraphicsMarkup::NewOnly);
+        assert!(
+            !result.text.contains("\\DIFgraphicsnext%"),
+            "{}",
+            result.text
+        );
+    }
+
+    #[test]
     fn an_unchanged_image_in_rewritten_text_is_not_framed() {
         let files = [("fig.png", "same"), ("other.png", "same too")];
         for (old, new) in [

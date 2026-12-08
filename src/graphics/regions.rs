@@ -6,7 +6,7 @@
 //! tree puts both groups under `\x`, while TeX's definition ends after `{a}`
 //! and runs `{b}`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::lex::{self, Token, TokenKind};
@@ -28,14 +28,36 @@ impl Regions {
     /// Returns true if TeX does not run the source at byte `at` where it
     /// stands.
     pub(super) fn is_excluded(&self, at: usize) -> bool {
-        self.excluded.iter().any(|r| r.contains(&at))
+        covers(&self.excluded, at)
     }
 
     /// Returns true if TeX may run the source at byte `at` any number of
     /// times.
     pub(super) fn is_uncertain(&self, at: usize) -> bool {
-        self.uncertain.iter().any(|r| r.contains(&at))
+        covers(&self.uncertain, at)
     }
+}
+
+/// Sorts `ranges` and joins those that overlap or touch, so that
+/// [`covers`] can search them.
+fn merged(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    ranges.retain(|r| !r.is_empty());
+    ranges.sort_by_key(|r| r.start);
+    let mut result: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        match result.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => result.push(range),
+        }
+    }
+    result
+}
+
+/// Returns true if one of `ranges`, which are sorted and do not overlap,
+/// contains byte `at`.
+fn covers(ranges: &[Range<usize>], at: usize) -> bool {
+    let index = ranges.partition_point(|r| r.start <= at);
+    index > 0 && ranges[index - 1].contains(&at)
 }
 
 /// These definition commands keep their body in groups after the name. The
@@ -192,14 +214,19 @@ pub(super) fn regions(src: &str) -> Regions {
         src,
         tokens: &tokens,
         declared: declared_conditionals(src, &tokens),
-        classified: HashMap::new(),
+        last_end: last_end(src, &tokens),
         regions: Regions::default(),
         letter_at: false,
         groups: Vec::new(),
         depth: 0,
     };
     scan.run(0, false);
-    scan.regions
+    // There can be as many regions as commands, so they are sorted once for
+    // a search that does not look at each of them.
+    Regions {
+        excluded: merged(scan.regions.excluded),
+        uncertain: merged(scan.regions.uncertain),
+    }
 }
 
 /// This says where TeX stopped skipping a branch.
@@ -217,12 +244,6 @@ struct Skipped {
     /// This is true if a name inside may or may not be a conditional, or if
     /// the branch does not end.
     uncertain: bool,
-    /// This is true if a name inside was taken for a conditional without
-    /// knowing that it is one.
-    guessed: bool,
-    /// This is true if a `\else` or `\fi` ended the branch, and false if the
-    /// source ended first.
-    ended: bool,
 }
 
 struct Scan<'a> {
@@ -231,10 +252,9 @@ struct Scan<'a> {
     /// These are the names, such as `ifdraft`, that `\newif` or `\let`
     /// declares as conditionals in the source.
     declared: HashSet<&'a str>,
-    /// This says for each name that starts with `if`, and that is neither
-    /// one of TeX's conditionals nor declared, whether it was taken for a
-    /// conditional.
-    classified: HashMap<&'a str, bool>,
+    /// This is the byte where the last `\else`, `\or` or `\fi` of the source
+    /// starts, if there is one.
+    last_end: Option<usize>,
     regions: Regions,
     /// This is true after `\makeatletter`, when `@` is a letter in names.
     letter_at: bool,
@@ -406,30 +426,24 @@ impl<'a> Scan<'a> {
     }
 
     /// Returns true if `name`, whose token ends before token `after`, is
-    /// taken for a conditional. A name that starts with `if` and is neither
-    /// one of TeX's conditionals nor declared with `\newif` in the source
-    /// counts only if a `\else` or `\fi` follows that could end it. Otherwise,
-    /// like the `\iff` of amsmath, it would leave the rest of the source
-    /// uncertain.
-    fn is_conditional(&mut self, name: &'a str, after: usize) -> bool {
+    /// taken for a conditional. Another name that starts with `if` than TeX's
+    /// conditionals and those declared in the source may be one, from
+    /// `\newif` in a package or from a macro. It counts as one, unless no
+    /// `\else`, `\or` or `\fi` follows that could end it. Known macros such as
+    /// the `\iff` of amsmath are not conditionals.
+    fn is_conditional(&self, name: &str, after: usize) -> bool {
         if CONDITIONALS.contains(&name) || self.declared.contains(name) {
             return true;
         }
-        if !name.starts_with("if") || NOT_CONDITIONALS.contains(&name) {
-            return false;
-        }
-        // A name means the same everywhere, so it is looked up once. The
-        // lookahead assumes that the name is not a conditional, and finds
-        // out whether a `\else` or `\fi` still follows that could end it.
-        // A lookahead that had to guess whether another name inside is a
-        // conditional proves nothing, so the name counts as one then.
-        if let Some(&known) = self.classified.get(name) {
-            return known;
-        }
-        let skipped = self.skip_assuming(after, Some(name));
-        let conditional = skipped.ended || skipped.guessed;
-        self.classified.insert(name, conditional);
-        conditional
+        name.starts_with("if")
+            && !NOT_CONDITIONALS.contains(&name)
+            && self.ends_after(self.byte_at(after))
+    }
+
+    /// Returns true if a `\else`, `\or` or `\fi` starts at byte `at` or
+    /// later.
+    fn ends_after(&self, at: usize) -> bool {
+        self.last_end.is_some_and(|end| end >= at)
     }
 
     /// Returns the token after the body of the loop `name`, whose name ends
@@ -441,12 +455,11 @@ impl<'a> Scan<'a> {
             // `\foreach \x [options] in {list} body`, where the body is a
             // group, another loop or a statement that ends with `;`.
             "foreach" | "pgfplotsforeachungrouped" => {
-                let limit = self.enclosing_group_end(after);
-                let keyword = self.find_outside_groups(after, limit, true, |i| {
+                let keyword = self.find_outside_groups(after, true, |i| {
                     self.is(i, TokenKind::Word) && self.text(i) == "in"
                 })?;
                 let list = self.operand_end(keyword + 1)?;
-                self.statement_end(list, limit)
+                self.statement_end(list)
             }
             "multido" => operands(3, after),
             "whiledo" | "pgfplotsinvokeforeach" | "forcsvlist" => operands(2, after),
@@ -460,35 +473,34 @@ impl<'a> Scan<'a> {
             }
             // `\loop ... \repeat`
             "loop" => self
-                .find_outside_groups(after, self.tokens.len(), false, |i| {
-                    self.name(i) == Some("repeat")
-                })
+                .find_outside_groups(after, false, |i| self.name(i) == Some("repeat"))
                 .map(|i| i + 1),
             // `\@for \x := list \do {body}`
             "@for" | "@tfor" => {
-                let limit = self.enclosing_group_end(after);
                 let keyword =
-                    self.find_outside_groups(after, limit, false, |i| self.name(i) == Some("do"))?;
+                    self.find_outside_groups(after, false, |i| self.name(i) == Some("do"))?;
                 self.operand_end(keyword + 1)
             }
             _ => None,
         }
     }
 
-    /// Returns the first token from `from` up to `limit` for which `wanted`
-    /// is true, outside groups and, if `skip_options` is true, outside
-    /// optional arguments in brackets. TeX finds the delimiter of a macro
-    /// argument the same way, at the outer level of braces.
+    /// Returns the first token from `from` for which `wanted` is true,
+    /// outside groups and, if `skip_options` is true, outside optional
+    /// arguments in brackets. TeX finds the delimiter of a macro argument the
+    /// same way, at the outer level of braces. The search stops at the end of
+    /// the group around `from`.
     fn find_outside_groups(
         &self,
         from: usize,
-        limit: usize,
         skip_options: bool,
         wanted: impl Fn(usize) -> bool,
     ) -> Option<usize> {
         let mut i = from;
-        while i < limit {
-            if self.is(i, TokenKind::BeginGroup) {
+        while i < self.tokens.len() {
+            if self.is(i, TokenKind::EndGroup) {
+                return None;
+            } else if self.is(i, TokenKind::BeginGroup) {
                 i = self.group_end(i)?;
             } else if skip_options && self.is_other(i, "[") {
                 i = self.optional_end(i)?;
@@ -502,8 +514,8 @@ impl<'a> Scan<'a> {
     }
 
     /// Returns the token after the body of a `\foreach` that starts at token
-    /// `from`. The body ends before token `limit` at the latest.
-    fn statement_end(&self, from: usize, limit: usize) -> Option<usize> {
+    /// `from`. The body ends at the end of the group around it at the latest.
+    fn statement_end(&self, from: usize) -> Option<usize> {
         let next = self.skip_spaces(from);
         if self.is(next, TokenKind::BeginGroup) {
             return self.group_end(next);
@@ -513,16 +525,8 @@ impl<'a> Scan<'a> {
         if let Some(("foreach", after)) = self.control_sequence(next) {
             return self.loop_end("foreach", after);
         }
-        let mut depth = 0usize;
-        for i in next..limit {
-            match self.tokens[i].kind {
-                TokenKind::BeginGroup => depth += 1,
-                TokenKind::EndGroup => depth = depth.saturating_sub(1),
-                TokenKind::Other if depth == 0 && self.text(i) == ";" => return Some(i + 1),
-                _ => {}
-            }
-        }
-        None
+        self.find_outside_groups(next, false, |i| self.is_other(i, ";"))
+            .map(|i| i + 1)
     }
 
     /// Marks the source that is uncertain after a skipped branch. `start` is
@@ -584,13 +588,6 @@ impl<'a> Scan<'a> {
     /// TeX also does not treat `\verb` specially while it skips, so the
     /// names inside verbatim tokens count too.
     fn skip(&self, from: usize) -> Skipped {
-        self.skip_assuming(from, None)
-    }
-
-    /// Skips like [`Scan::skip`], but takes `ordinary`, if given, for a name
-    /// that is not a conditional. This tests whether a name could be a
-    /// conditional: if it is not one, its other uses do not count either.
-    fn skip_assuming(&self, from: usize, ordinary: Option<&str>) -> Skipped {
         let mut depth = 0usize;
         let mut uncertain = false;
         for i in from..self.tokens.len() {
@@ -616,21 +613,16 @@ impl<'a> Scan<'a> {
                             // read commands or groups in it.
                             cut: self.src[end..token.span.end].contains(['\\', '{', '}', '%']),
                             uncertain,
-                            guessed: uncertain,
-                            ended: true,
                         };
                     }
                     "fi" => depth -= 1,
-                    _ if Some(name) == ordinary => {}
                     _ if CONDITIONALS.contains(&name) || self.declared.contains(name) => {
                         depth += 1;
                     }
-                    _ if self.classified.contains_key(name) => {
-                        depth += usize::from(self.classified[name]);
-                    }
                     _ if name.starts_with("if")
                         && !NOT_CONDITIONALS.contains(&name)
-                        && !CHOOSING_MACROS.iter().any(|(m, _)| *m == name) =>
+                        && !CHOOSING_MACROS.iter().any(|(m, _)| *m == name)
+                        && self.ends_after(end) =>
                     {
                         // This is probably a conditional from \newif, but a
                         // macro with such a name would change the count.
@@ -647,8 +639,6 @@ impl<'a> Scan<'a> {
             at_else: false,
             cut: false,
             uncertain: true,
-            guessed: uncertain,
-            ended: false,
         }
     }
 
@@ -896,6 +886,23 @@ fn declared_conditionals<'a>(src: &'a str, tokens: &[Token]) -> HashSet<&'a str>
         }
     }
     names
+}
+
+/// Returns the byte where the last `\else`, `\or` or `\fi` of `src` starts,
+/// also inside verbatim tokens, which TeX reads while it skips.
+fn last_end(src: &str, tokens: &[Token]) -> Option<usize> {
+    let is_end = |name: &str| matches!(name, "else" | "or" | "fi");
+    tokens.iter().rev().find_map(|token| match token.kind {
+        TokenKind::ControlWord => {
+            is_end(&src[token.span.start + 1..token.span.end]).then_some(token.span.start)
+        }
+        TokenKind::Verbatim => control_words(src, token.span.clone())
+            .into_iter()
+            .rev()
+            .find(|(name, _)| is_end(name))
+            .map(|(name, end)| end - name.len() - 1),
+        _ => None,
+    })
 }
 
 /// Returns the control words in `src[span]`, each with the byte where it
