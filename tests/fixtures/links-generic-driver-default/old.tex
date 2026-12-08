@@ -1,0 +1,41 @@
+\DocumentMetadata{}
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{lmodern}
+\usepackage[colorlinks]{hyperref}
+\hypersetup{linkcolor=green}
+\begin{document}
+\section{Method}\label{sec:method}
+The first method follows \cite{knuth} and Section~\ref{sec:method}.
+
+\section{Results of the old run}\label{sec:results}
+The results are in \href{https://example.org/old}{the old archive} and
+at \url{https://old.example.org}.
+The figure below agrees with Table~\ref{tab:data} and the data.
+\begin{figure}[h]
+  \centering
+  \fbox{A plot}
+  \caption{The old plot, as in \cite{knuth}.}\label{fig:plot}
+\end{figure}
+\begin{table}[h]
+  \centering
+  \begin{tabular}{l}
+    One, as in Section~\ref{sec:method}
+  \end{tabular}
+  \caption{Data}\label{tab:data}
+\end{table}
+\begin{equation}\label{eq:energy}
+  E = m c^2 + p v + q_{\ref{sec:method}} + r s t
+\end{equation}
+The equation holds for every \(x\).
+
+% From here on, links are cyan, so that the unchanged citation below can be
+% told apart from the changed links above, which must not be green.
+\hypersetup{linkcolor=cyan}This paragraph stays the same and cites \cite{lamport}.
+
+\begin{thebibliography}{9}
+\bibitem{knuth} D. E. Knuth. \emph{The TeXbook}. Addison-Wesley, 1984.
+\bibitem{lamport} L. Lamport. \emph{LaTeX}. Addison-Wesley, 1994.
+\bibitem{mittelbach} F. Mittelbach. \emph{The LaTeX Companion}. Addison-Wesley, 2004.
+\end{thebibliography}
+\end{document}

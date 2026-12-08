@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use difftexr::graphics::Graphics;
 use difftexr::project::Disk;
-use difftexr::{CitationMarkup, GraphicsMarkup, MathMarkup, Options, Style};
+use difftexr::{CitationMarkup, Colour, GraphicsMarkup, MathMarkup, Options, Style};
 
 /// This is the glob for the new version of every fixture. A fixture is either
 /// `old.tex` and `new.tex`, or an `old/` and a `new/` directory, each with a
@@ -95,6 +95,8 @@ fn fixture_options(new_path: &Path, math_markup: MathMarkup) -> Options {
             ["--citation-markup", "whole"] => options.citation_markup = CitationMarkup::Whole,
             ["--graphics-markup", "both"] => options.graphics_markup = GraphicsMarkup::Both,
             ["--graphics-markup", "none"] => options.graphics_markup = GraphicsMarkup::None,
+            ["--add-color", colour] => options.add_colour = Colour::parse(colour).unwrap(),
+            ["--del-color", colour] => options.del_colour = Colour::parse(colour).unwrap(),
             _ => panic!("unknown fixture option {pair:?} in {new_path:?}"),
         }
     }

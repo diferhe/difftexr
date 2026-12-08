@@ -21,7 +21,7 @@ pub mod project;
 pub mod proxy;
 pub mod synctex;
 
-pub use markup::{Anchor, MathMarkup, Style};
+pub use markup::{Anchor, Colour, ColourError, MathMarkup, Style};
 
 use std::time::Duration;
 
@@ -56,6 +56,10 @@ pub struct Options {
     /// How images whose file changed are marked. Only
     /// [`diff_with_graphics`] marks them, because it needs to know the files.
     pub graphics_markup: GraphicsMarkup,
+    /// The colour of added text, blue by default.
+    pub add_colour: Colour,
+    /// The colour of deleted text, red by default.
+    pub del_colour: Colour,
 }
 
 impl Default for Options {
@@ -67,6 +71,8 @@ impl Default for Options {
             text_commands: Vec::new(),
             time_limit: Some(DEFAULT_TIME_LIMIT),
             graphics_markup: GraphicsMarkup::default(),
+            add_colour: Colour::blue(),
+            del_colour: Colour::red(),
         }
     }
 }
@@ -201,15 +207,17 @@ impl Diff {
     }
 }
 
-/// Returns the definitions of the markup commands for the style and math
-/// markup in `options`, as they are added to the preamble of a full document.
-/// With `graphics`, they include the commands that frame an image (see
-/// [`Diff::uses_graphics`]).
+/// Returns the definitions of the markup commands for the style, math
+/// markup and colours in `options`, as they are added to the preamble of a
+/// full document. With `graphics`, they include the commands that frame an
+/// image (see [`Diff::uses_graphics`]).
 pub fn preamble_extension(options: &Options, graphics: bool) -> String {
     markup::preamble_extension(
         options.style,
         options.math_markup,
         options.citation_markup == CitationMarkup::Keys,
+        &options.add_colour,
+        &options.del_colour,
         graphics,
     )
 }
@@ -403,6 +411,8 @@ fn front_matter_repeats(
         let new_nodes = parse::parse(new_src);
         let mut differ = diff::Differ::new(old_src, new_src, options, budget);
         differ.set_preamble(old, new);
+        // The repeat is one line that latexrevise removes as a whole.
+        differ.out.links_inline();
         differ.diff_blocks(&old_nodes, &new_nodes, Context::default());
         let (marked, _) = differ.out.finish();
         if marked.contains('%') || marked.contains("\n\n") {

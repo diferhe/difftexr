@@ -1,0 +1,94 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/links-macro/new.tex
+---
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage[colorlinks]{hyperref}
+% \at makes a reference that difftexr does not see, and changed terms in
+% equations that use it are put inside markup. difftexr must treat them as
+% text that may have links. Only changed text has references, so green must
+% not be found in the output.
+\hypersetup{linkcolor=green}
+\newcommand\at[1]{_{\ref{#1}}}
+% \Re is a name that difftexr knows, and \? a control symbol. Both make
+% references here.
+\renewcommand\Re{\ref{sec:start}}
+\newcommand\?{_{\ref{sec:end}}}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftexr)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\colorlet{DIF@addcolor}{blue}
+\colorlet{DIF@delcolor}{red}
+\RequirePackage{cancel}
+\makeatletter
+\@ifundefined{ifDIF@linksnext}{\newif\ifDIF@linksnext}{}
+\ProvideDocumentCommand\DIFlinksnext{}{\global\DIF@linksnexttrue}
+\providecommand\DIFlinkcolor[1]{\ifDIF@linksnext\global\DIF@linksnextfalse\DIF@linkcolor{#1}\fi}
+\let\DIF@linkcolor\@gobble
+\def\DIF@linkcolor@set#1{\hypersetup{allcolors=#1}\ifcsname color_if_exist:nT\endcsname
+  \csname color_if_exist:nT\endcsname{hyp/color/cite}{\hypersetup{citecolor=#1}}\fi}
+\def\DIF@linkcolor@flag#1{\@ifundefined{#1}{}{\csname #1\endcsname\@tempswatrue\fi}}
+\def\DIF@linkcolor@bool#1{\@ifundefined{#1}{}{\ifnum\csname #1\endcsname=1 \@tempswatrue\fi}}
+\def\DIF@linkcolor@generic#1{\@tempswafalse
+  \@for\DIF@type:=url,link,file,menu,run\do{%
+    \DIF@linkcolor@bool{l_hyp_annot_color\DIF@type _bool}%
+    \DIF@linkcolor@bool{l_hyp_annot_ocgcolor\DIF@type _bool}}%
+  \if@tempswa\DIF@linkcolor@set{#1}\fi}
+\AtBeginDocument{\ifdefined\hypersetup
+  \@ifundefined{l_hyp_annot_colorlink_bool}{\@tempswafalse
+    \DIF@linkcolor@flag{ifHy@colorlinks}\DIF@linkcolor@flag{ifHy@ocgcolorlinks}%
+    \if@tempswa\let\DIF@linkcolor\DIF@linkcolor@set\fi}{%
+    \let\DIF@linkcolor\DIF@linkcolor@generic}\fi}
+\makeatother
+\ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{\ifmmode\begingroup\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}#1\endgroup\else{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}#1}\fi}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\ifmmode\cancel{#1}\else #1\fi}}
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFlinksnext\@empty
+  \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
+  \let\DIFdel\@gobble\let\DIFdelFL\@gobble
+  \let\DIFaddbegin\@empty\let\DIFaddend\@empty
+  \let\DIFdelbegin\@empty\let\DIFdelend\@empty
+  \let\DIFaddbeginFL\@empty\let\DIFaddendFL\@empty
+  \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
+\makeatother
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+\section{Start}\label{sec:start}
+\section{End}\label{sec:end}
+The energy is
+\begin{equation}
+  E = m c^2 + q\DIFdelbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\at{sec:start}}\DIFdelendFL \DIFaddbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\at{sec:end}}\DIFaddendFL  + r s t
+\end{equation}
+and the bound is \DIFdelbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\(x \leq y\at{sec:start}\)}\DIFdelend \DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\(x \leq z\at{sec:end}\)}\DIFaddend .
+The sum is \(a + b \DIFaddbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{+ \Re}\DIFaddendFL \) and the product \(c d\DIFaddbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\?}\DIFaddendFL \).
+\end{document}

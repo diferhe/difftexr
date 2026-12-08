@@ -11,9 +11,31 @@ input_file: tests/fixtures/math-fine-terms/new.tex
 \@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
 \makeatother
 \RequirePackage{xcolor}
+\colorlet{DIF@addcolor}{blue}
+\colorlet{DIF@delcolor}{red}
 \RequirePackage{cancel}
-\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
-\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\makeatletter
+\@ifundefined{ifDIF@linksnext}{\newif\ifDIF@linksnext}{}
+\ProvideDocumentCommand\DIFlinksnext{}{\global\DIF@linksnexttrue}
+\providecommand\DIFlinkcolor[1]{\ifDIF@linksnext\global\DIF@linksnextfalse\DIF@linkcolor{#1}\fi}
+\let\DIF@linkcolor\@gobble
+\def\DIF@linkcolor@set#1{\hypersetup{allcolors=#1}\ifcsname color_if_exist:nT\endcsname
+  \csname color_if_exist:nT\endcsname{hyp/color/cite}{\hypersetup{citecolor=#1}}\fi}
+\def\DIF@linkcolor@flag#1{\@ifundefined{#1}{}{\csname #1\endcsname\@tempswatrue\fi}}
+\def\DIF@linkcolor@bool#1{\@ifundefined{#1}{}{\ifnum\csname #1\endcsname=1 \@tempswatrue\fi}}
+\def\DIF@linkcolor@generic#1{\@tempswafalse
+  \@for\DIF@type:=url,link,file,menu,run\do{%
+    \DIF@linkcolor@bool{l_hyp_annot_color\DIF@type _bool}%
+    \DIF@linkcolor@bool{l_hyp_annot_ocgcolor\DIF@type _bool}}%
+  \if@tempswa\DIF@linkcolor@set{#1}\fi}
+\AtBeginDocument{\ifdefined\hypersetup
+  \@ifundefined{l_hyp_annot_colorlink_bool}{\@tempswafalse
+    \DIF@linkcolor@flag{ifHy@colorlinks}\DIF@linkcolor@flag{ifHy@ocgcolorlinks}%
+    \if@tempswa\let\DIF@linkcolor\DIF@linkcolor@set\fi}{%
+    \let\DIF@linkcolor\DIF@linkcolor@generic}\fi}
+\makeatother
+\ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\sout{#1}}}
 \providecommand\DIFaddbegin{}
 \providecommand\DIFaddend{}
 \providecommand\DIFdelbegin{}
@@ -24,10 +46,11 @@ input_file: tests/fixtures/math-fine-terms/new.tex
 \providecommand\DIFaddendFL{}
 \providecommand\DIFdelbeginFL{}
 \providecommand\DIFdelendFL{}
-\ProvideDocumentCommand\DIFaddFL{+m}{\ifmmode\begingroup\color{blue}#1\endgroup\else{\color{blue}#1}\fi}
-\ProvideDocumentCommand\DIFdelFL{+m}{{\color{red}\ifmmode\cancel{#1}\else #1\fi}}
+\ProvideDocumentCommand\DIFaddFL{+m}{\ifmmode\begingroup\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}#1\endgroup\else{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}#1}\fi}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\ifmmode\cancel{#1}\else #1\fi}}
 \makeatletter
 \AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFlinksnext\@empty
   \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
   \let\DIFdel\@gobble\let\DIFdelFL\@gobble
   \let\DIFaddbegin\@empty\let\DIFaddend\@empty
@@ -42,7 +65,15 @@ Energy $E = m\DIFdelbeginFL \DIFdelFL{c^2}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{
   f(x) = \frac{a + \DIFdelbeginFL \DIFdelFL{b}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{d}\DIFaddendFL }{c} + \sqrt[\DIFdelbeginFL \DIFdelFL{3}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{4}\DIFaddendFL ]{x} + \mathbf{\DIFdelbeginFL \DIFdelFL{v}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{w}\DIFaddendFL } \cdot \hat{n}
 \end{equation}
 \begin{equation*}
-  \DIFdelbeginFL \DIFdelFL{g'}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{g''}\DIFaddendFL (x) = \left( x^{2\DIFdelbeginFL \DIFdelFL{n}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{m}\DIFaddendFL } + y_{i,\DIFdelbeginFL \DIFdelFL{j}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{k}\DIFaddendFL } \right) \sum\limits_{k=\DIFdelbeginFL \DIFdelFL{1}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{0}\DIFaddendFL }^{N} \DIFdelbeginFL \DIFdelFL{\bigl(}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{\bigl[}\DIFaddendFL  k \DIFdelbeginFL \DIFdelFL{\bigr)}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{\bigr]}\DIFaddendFL 
+  \DIFdelbeginFL \DIFdelFL{g'}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{g''}\DIFaddendFL (x) = \left( x^{2\DIFdelbeginFL \DIFdelFL{n}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{m}\DIFaddendFL } + y_{i,\DIFdelbeginFL \DIFdelFL{j}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{k}\DIFaddendFL } \right) \sum\limits_{k=\DIFdelbeginFL \DIFdelFL{1}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{0}\DIFaddendFL }^{N} \DIFdelbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\bigl(}\DIFdelendFL \DIFaddbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\bigl[}\DIFaddendFL  k \DIFdelbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\bigr)}\DIFdelendFL \DIFaddbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\bigr]}\DIFaddendFL 
 \end{equation*}
 \[
   h(x) = \begin{cases}

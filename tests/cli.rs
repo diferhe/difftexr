@@ -642,6 +642,107 @@ fn main_command_reads_and_validates_difftexr_style_from_env() {
 }
 
 #[test]
+fn reads_and_validates_markup_colours() {
+    let dir = TempDir::new();
+    dir.write(
+        "old.tex",
+        "\\documentclass{article}\n\\begin{document}\nOld.\n\\end{document}\n",
+    );
+    dir.write(
+        "new.tex",
+        "\\documentclass{article}\n\\begin{document}\nNew.\n\\end{document}\n",
+    );
+
+    let text = stdout(&difftexr(&dir.0, &["old.tex", "new.tex"]));
+    assert!(text.contains("\\colorlet{DIF@addcolor}{blue}\n"), "{text}");
+    assert!(text.contains("\\colorlet{DIF@delcolor}{red}\n"), "{text}");
+    assert!(
+        text.contains("{{\\DIFlinkcolor{DIF@addcolor}\\color{DIF@addcolor}\\uwave{#1}}}"),
+        "{text}"
+    );
+    assert!(
+        text.contains("{{\\DIFlinkcolor{DIF@delcolor}\\color{DIF@delcolor}\\sout{#1}}}"),
+        "{text}"
+    );
+
+    let from_flags = difftexr(
+        &dir.0,
+        &[
+            "--add-color",
+            "HTML:1f77b4",
+            "--del-color",
+            "red!70!black",
+            "old.tex",
+            "new.tex",
+        ],
+    );
+    let text = stdout(&from_flags);
+    assert!(
+        text.contains("\\definecolor{DIF@addcolor}{HTML}{1f77b4}\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\\colorlet{DIF@delcolor}{red!70!black}\n"),
+        "{text}"
+    );
+    assert!(!text.contains("{DIF@addcolor}{blue}"), "{text}");
+
+    // The environment is read when no flag is given, and a flag overrides it.
+    let from_env = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .env("DIFFTEXR_ADD_COLOR", "green!50!black")
+        .env("DIFFTEXR_DEL_COLOR", "orange")
+        .args(["--del-color", "magenta", "old.tex", "new.tex"])
+        .output()
+        .unwrap();
+    let text = stdout(&from_env);
+    assert!(
+        text.contains("\\colorlet{DIF@addcolor}{green!50!black}\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\\colorlet{DIF@delcolor}{magenta}\n"),
+        "{text}"
+    );
+
+    for bad in [
+        "",
+        "red}",
+        "red,blue",
+        "a b",
+        "\\red",
+        "HTML:12345",
+        "HTML:12345g",
+    ] {
+        let failed = difftexr(&dir.0, &["--add-color", bad, "old.tex", "new.tex"]);
+        assert!(
+            !failed.status.success(),
+            "--add-color {bad:?} unexpectedly succeeded"
+        );
+        let failed = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+            .current_dir(&dir.0)
+            .env("DIFFTEXR_DEL_COLOR", bad)
+            .args(["old.tex", "new.tex"])
+            .output()
+            .unwrap();
+        assert!(
+            !failed.status.success(),
+            "DIFFTEXR_DEL_COLOR={bad:?} unexpectedly succeeded"
+        );
+    }
+
+    let texpresso_help = stdout(&difftexr(&dir.0, &["texpresso", "--help"]));
+    assert!(
+        texpresso_help.contains("--add-color <COLOR>"),
+        "{texpresso_help}"
+    );
+    assert!(
+        texpresso_help.contains("--del-color <COLOR>"),
+        "{texpresso_help}"
+    );
+}
+
+#[test]
 fn accepts_and_validates_time_limit_across_cli_env_and_texpresso() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 

@@ -1,0 +1,35 @@
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage[colorlinks]{hyperref}
+\hypersetup{linkcolor=blue, citecolor=red, urlcolor=magenta}
+\begin{document}
+\section{Method}\label{sec:method}
+The second method follows \cite{mittelbach} and Figure~\ref{fig:plot}.
+
+\section{Results of the new run, see \ref{sec:method}}\label{sec:results}
+The results are in \href{https://example.org/new}{the new archive} and
+at \url{https://new.example.org}.
+The figure below agrees with the data.
+\begin{figure}[h]
+  \centering
+  \fbox{A plot}
+  \caption{The new plot, as in \cite{mittelbach} and Table~\ref{tab:data}.}\label{fig:plot}
+\end{figure}
+\begin{table}[h]
+  \centering
+  \begin{tabular}{l}
+    One, as in Figure~\ref{fig:plot}
+  \end{tabular}
+  \caption{Data}\label{tab:data}
+\end{table}
+\begin{equation}\label{eq:energy}
+  E = m c^2 + p v + q_{\ref{sec:results}} + r s t
+\end{equation}
+The equation holds for every \(x \neq \ref{eq:energy}\).
+
+\begin{thebibliography}{9}
+\bibitem{knuth} D. E. Knuth. \emph{The TeXbook}. Addison-Wesley, 1984.
+\bibitem{lamport} L. Lamport. \emph{LaTeX}. Addison-Wesley, 1994.
+\bibitem{mittelbach} F. Mittelbach. \emph{The LaTeX Companion}. Addison-Wesley, 2004.
+\end{thebibliography}
+\end{document}

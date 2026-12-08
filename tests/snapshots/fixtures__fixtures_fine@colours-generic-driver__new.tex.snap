@@ -1,0 +1,129 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/colours-generic-driver/new.tex
+---
+\DocumentMetadata{}
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{lmodern}
+\usepackage[colorlinks]{hyperref}
+% Blue and red are the default colours of the markup. As the link colours
+% here, they show that changed links take the colours chosen with
+% --add-color and --del-color, and neither their own nor the default ones.
+\hypersetup{linkcolor=blue, citecolor=red}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftexr)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\definecolor{DIF@addcolor}{HTML}{1f77b4}
+\colorlet{DIF@delcolor}{red!70!black}
+\RequirePackage{cancel}
+\makeatletter
+\@ifundefined{ifDIF@linksnext}{\newif\ifDIF@linksnext}{}
+\ProvideDocumentCommand\DIFlinksnext{}{\global\DIF@linksnexttrue}
+\providecommand\DIFlinkcolor[1]{\ifDIF@linksnext\global\DIF@linksnextfalse\DIF@linkcolor{#1}\fi}
+\let\DIF@linkcolor\@gobble
+\def\DIF@linkcolor@set#1{\hypersetup{allcolors=#1}\ifcsname color_if_exist:nT\endcsname
+  \csname color_if_exist:nT\endcsname{hyp/color/cite}{\hypersetup{citecolor=#1}}\fi}
+\def\DIF@linkcolor@flag#1{\@ifundefined{#1}{}{\csname #1\endcsname\@tempswatrue\fi}}
+\def\DIF@linkcolor@bool#1{\@ifundefined{#1}{}{\ifnum\csname #1\endcsname=1 \@tempswatrue\fi}}
+\def\DIF@linkcolor@generic#1{\@tempswafalse
+  \@for\DIF@type:=url,link,file,menu,run\do{%
+    \DIF@linkcolor@bool{l_hyp_annot_color\DIF@type _bool}%
+    \DIF@linkcolor@bool{l_hyp_annot_ocgcolor\DIF@type _bool}}%
+  \if@tempswa\DIF@linkcolor@set{#1}\fi}
+\AtBeginDocument{\ifdefined\hypersetup
+  \@ifundefined{l_hyp_annot_colorlink_bool}{\@tempswafalse
+    \DIF@linkcolor@flag{ifHy@colorlinks}\DIF@linkcolor@flag{ifHy@ocgcolorlinks}%
+    \if@tempswa\let\DIF@linkcolor\DIF@linkcolor@set\fi}{%
+    \let\DIF@linkcolor\DIF@linkcolor@generic}\fi}
+\makeatother
+\ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{\ifmmode\begingroup\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}#1\endgroup\else{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}#1}\fi}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\ifmmode\cancel{#1}\else #1\fi}}
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFlinksnext\@empty
+  \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
+  \let\DIFdel\@gobble\let\DIFdelFL\@gobble
+  \let\DIFaddbegin\@empty\let\DIFaddend\@empty
+  \let\DIFdelbegin\@empty\let\DIFdelend\@empty
+  \let\DIFaddbeginFL\@empty\let\DIFaddendFL\@empty
+  \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
+\makeatother
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+\section{Method}\label{sec:method}
+The \DIFdelbegin \DIFdel{first }\DIFdelend \DIFaddbegin \DIFadd{second }\DIFaddend method follows \DIFdelbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\cite{knuth} }\DIFdelend \DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\cite{mittelbach} }\DIFaddend and \DIFdelbegin \DIFdel{Section}\DIFdelend \DIFaddbegin \DIFadd{Figure}\DIFaddend ~\DIFdelbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFdel{\ref{sec:method}}\DIFdelend \DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFadd{\ref{fig:plot}}\DIFaddend .
+
+\section{Results of the \DIFdelbegin \DIFdel{old }\DIFdelend \DIFaddbegin \DIFadd{new }\DIFaddend run\DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFadd{, see \ref{sec:method}}\DIFaddend }\label{sec:results}
+The results are in \DIFdelbegin %DIFDELCMD < \href{https://example.org/old}{%%%
+\DIFdel{the old archive}%DIFDELCMD < } %%%
+\DIFdelend \DIFaddbegin \href{https://example.org/new}{\DIFadd{the new archive}} \DIFaddend and
+at \DIFdelbegin %DIFDELCMD < \url{https://old.example.org}%%%
+\DIFdelend \DIFaddbegin \url{https://new.example.org}\DIFaddend .
+The figure below agrees with \DIFdelbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFdel{Table~\ref{tab:data} and }\DIFdelend the data.
+\begin{figure}[h]
+  \centering
+  \fbox{A plot}
+  \caption{The \DIFdelbeginFL \DIFdelFL{old }\DIFdelendFL \DIFaddbeginFL \DIFaddFL{new }\DIFaddendFL plot, as in \DIFdelbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\cite{knuth}}\DIFdelendFL \DIFaddbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\cite{mittelbach} and Table~\ref{tab:data}}\DIFaddendFL .}\label{fig:plot}
+\end{figure}
+\begin{table}[h]
+  \centering
+  \begin{tabular}{l}
+    One, as in \DIFdelbeginFL \DIFdelFL{Section}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{Figure}\DIFaddendFL ~\DIFdelbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\ref{sec:method}
+  }\DIFdelendFL \DIFaddbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\ref{fig:plot}
+  }\DIFaddendFL \end{tabular}
+  \caption{Data}\label{tab:data}
+\end{table}
+\begin{equation}\label{eq:energy}
+  E = m c^2 + p v + q_{\DIFdelbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\ref{sec:method}}\DIFdelendFL \DIFaddbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\ref{sec:results}}\DIFaddendFL } + r s t
+\end{equation}
+The equation holds for every \DIFdelbegin \DIFdelFL{\(x\)}\DIFdelend \DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\(x \neq \ref{eq:energy}\)}\DIFaddend .
+
+\begin{thebibliography}{9}
+\bibitem{knuth} D. E. Knuth. \emph{The TeXbook}. Addison-Wesley, 1984.
+\bibitem{lamport} L. Lamport. \emph{LaTeX}. Addison-Wesley, 1994.
+\bibitem{mittelbach} F. Mittelbach. \emph{The LaTeX Companion}. Addison-Wesley, 2004.
+\end{thebibliography}
+\end{document}

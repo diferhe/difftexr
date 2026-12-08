@@ -1,0 +1,79 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/colours-current/new.tex
+---
+\documentclass{article}
+\usepackage{xcolor}
+\usepackage[colorlinks]{hyperref}
+% blue!75!black is what a link in an added text with --add-color blue!50!.
+% would get if xcolor mixed in the current colour a second time, inside the
+% markup. Every reference here is changed, so the colour must not be found
+% in the output.
+\hypersetup{linkcolor=blue!75!black}
+% A colour of the document with a name like those of the markup colours.
+% The output must not change it.
+\definecolor{DIFaddcolor}{rgb}{0,0.5,0}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftexr)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\colorlet{DIF@addcolor}{blue!50!.}
+\colorlet{DIF@delcolor}{red}
+\makeatletter
+\@ifundefined{ifDIF@linksnext}{\newif\ifDIF@linksnext}{}
+\ProvideDocumentCommand\DIFlinksnext{}{\global\DIF@linksnexttrue}
+\providecommand\DIFlinkcolor[1]{\ifDIF@linksnext\global\DIF@linksnextfalse\DIF@linkcolor{#1}\fi}
+\let\DIF@linkcolor\@gobble
+\def\DIF@linkcolor@set#1{\hypersetup{allcolors=#1}\ifcsname color_if_exist:nT\endcsname
+  \csname color_if_exist:nT\endcsname{hyp/color/cite}{\hypersetup{citecolor=#1}}\fi}
+\def\DIF@linkcolor@flag#1{\@ifundefined{#1}{}{\csname #1\endcsname\@tempswatrue\fi}}
+\def\DIF@linkcolor@bool#1{\@ifundefined{#1}{}{\ifnum\csname #1\endcsname=1 \@tempswatrue\fi}}
+\def\DIF@linkcolor@generic#1{\@tempswafalse
+  \@for\DIF@type:=url,link,file,menu,run\do{%
+    \DIF@linkcolor@bool{l_hyp_annot_color\DIF@type _bool}%
+    \DIF@linkcolor@bool{l_hyp_annot_ocgcolor\DIF@type _bool}}%
+  \if@tempswa\DIF@linkcolor@set{#1}\fi}
+\AtBeginDocument{\ifdefined\hypersetup
+  \@ifundefined{l_hyp_annot_colorlink_bool}{\@tempswafalse
+    \DIF@linkcolor@flag{ifHy@colorlinks}\DIF@linkcolor@flag{ifHy@ocgcolorlinks}%
+    \if@tempswa\let\DIF@linkcolor\DIF@linkcolor@set\fi}{%
+    \let\DIF@linkcolor\DIF@linkcolor@generic}\fi}
+\makeatother
+\ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}#1}}
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFlinksnext\@empty
+  \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
+  \let\DIFdel\@gobble\let\DIFdelFL\@gobble
+  \let\DIFaddbegin\@empty\let\DIFaddend\@empty
+  \let\DIFdelbegin\@empty\let\DIFdelend\@empty
+  \let\DIFaddbeginFL\@empty\let\DIFaddendFL\@empty
+  \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
+\makeatother
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+\section{Start}\label{sec:start}
+\section{End}\label{sec:end}
+The \DIFdelbegin \DIFdel{method is described }\DIFdelend \DIFaddbegin \DIFadd{results are summarised }\DIFaddend in Section~\DIFdelbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFdel{\ref{sec:start} }\DIFdelend \DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFadd{\ref{sec:end} }\DIFaddend of this note.
+\textcolor{DIFaddcolor}{Kept in green.}
+\end{document}

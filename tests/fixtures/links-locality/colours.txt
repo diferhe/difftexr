@@ -1,0 +1,2 @@
+absent 00ff00 linkcolor (green), which changed references must not keep
+present 00adef citecolor (cyan, a CMYK colour that renders as 00adef), which the unchanged citation at the end keeps after markup

@@ -1,0 +1,2 @@
+absent 00ff00 linkcolor (green), which the changed reference must not keep
+present 0000ff blue, the colour of added text and of the reference in it

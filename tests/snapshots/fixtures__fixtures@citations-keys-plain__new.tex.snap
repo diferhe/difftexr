@@ -11,8 +11,30 @@ input_file: tests/fixtures/citations-keys-plain/new.tex
 \@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
 \makeatother
 \RequirePackage{xcolor}
-\ProvideDocumentCommand\DIFadd{+m}{{\color{blue}\uwave{#1}}}
-\ProvideDocumentCommand\DIFdel{+m}{{\color{red}\sout{#1}}}
+\colorlet{DIF@addcolor}{blue}
+\colorlet{DIF@delcolor}{red}
+\makeatletter
+\@ifundefined{ifDIF@linksnext}{\newif\ifDIF@linksnext}{}
+\ProvideDocumentCommand\DIFlinksnext{}{\global\DIF@linksnexttrue}
+\providecommand\DIFlinkcolor[1]{\ifDIF@linksnext\global\DIF@linksnextfalse\DIF@linkcolor{#1}\fi}
+\let\DIF@linkcolor\@gobble
+\def\DIF@linkcolor@set#1{\hypersetup{allcolors=#1}\ifcsname color_if_exist:nT\endcsname
+  \csname color_if_exist:nT\endcsname{hyp/color/cite}{\hypersetup{citecolor=#1}}\fi}
+\def\DIF@linkcolor@flag#1{\@ifundefined{#1}{}{\csname #1\endcsname\@tempswatrue\fi}}
+\def\DIF@linkcolor@bool#1{\@ifundefined{#1}{}{\ifnum\csname #1\endcsname=1 \@tempswatrue\fi}}
+\def\DIF@linkcolor@generic#1{\@tempswafalse
+  \@for\DIF@type:=url,link,file,menu,run\do{%
+    \DIF@linkcolor@bool{l_hyp_annot_color\DIF@type _bool}%
+    \DIF@linkcolor@bool{l_hyp_annot_ocgcolor\DIF@type _bool}}%
+  \if@tempswa\DIF@linkcolor@set{#1}\fi}
+\AtBeginDocument{\ifdefined\hypersetup
+  \@ifundefined{l_hyp_annot_colorlink_bool}{\@tempswafalse
+    \DIF@linkcolor@flag{ifHy@colorlinks}\DIF@linkcolor@flag{ifHy@ocgcolorlinks}%
+    \if@tempswa\let\DIF@linkcolor\DIF@linkcolor@set\fi}{%
+    \let\DIF@linkcolor\DIF@linkcolor@generic}\fi}
+\makeatother
+\ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\sout{#1}}}
 \providecommand\DIFaddbegin{}
 \providecommand\DIFaddend{}
 \providecommand\DIFdelbegin{}
@@ -23,12 +45,13 @@ input_file: tests/fixtures/citations-keys-plain/new.tex
 \providecommand\DIFaddendFL{}
 \providecommand\DIFdelbeginFL{}
 \providecommand\DIFdelendFL{}
-\ProvideDocumentCommand\DIFaddFL{+m}{{\color{blue}#1}}
-\ProvideDocumentCommand\DIFdelFL{+m}{{\color{red}#1}}
+\ProvideDocumentCommand\DIFaddFL{+m}{{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}#1}}
 \ProvideDocumentCommand\DIFcitekeys{+m+m}{#1}
 \makeatletter
 \AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
   \let\DIFcitekeys\@secondoftwo
+  \let\DIFlinksnext\@empty
   \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
   \let\DIFdel\@gobble\let\DIFdelFL\@gobble
   \let\DIFaddbegin\@empty\let\DIFaddend\@empty
@@ -42,19 +65,19 @@ input_file: tests/fixtures/citations-keys-plain/new.tex
 \listoffigures
 \section{Sensors \DIFdelbegin %DIFDELCMD < \cite{alpha}%%%
 \DIFdelend %
-\DIFcitekeys{\DIFdelFL{\cite{alpha}}\DIFaddFL{\cite{delta}}}{%DIFAUXCMD
+\DIFcitekeys{\DIFlinksnext\DIFdelFL{\cite{alpha}}\DIFlinksnext\DIFaddFL{\cite{delta}}}{%DIFAUXCMD
 \DIFaddbegin \DIFaddFL{\cite{delta}}\DIFaddend %
 }%DIFAUXCMD
 }
 Rydberg sensors were reviewed in \DIFdelbegin %DIFDELCMD < \cite{alpha,beta} %%%
 \DIFdelend %
-\DIFcitekeys{\cite{alpha}\DIFdelFL{\cite{beta}}\DIFaddFL{\cite{gamma}} }{%DIFAUXCMD
+\DIFcitekeys{\cite{alpha}\DIFlinksnext\DIFdelFL{\cite{beta}}\DIFlinksnext\DIFaddFL{\cite{gamma}} }{%DIFAUXCMD
 \DIFaddbegin \DIFaddFL{\cite{alpha,gamma} }\DIFaddend %
 }%DIFAUXCMD
 and elsewhere.
 Plain text\footnote{See \DIFdelbegin %DIFDELCMD < \cite{beta}%%%
 \DIFdelend %
-\DIFcitekeys{\cite{beta}\DIFaddFL{\cite{delta}}}{%DIFAUXCMD
+\DIFcitekeys{\cite{beta}\DIFlinksnext\DIFaddFL{\cite{delta}}}{%DIFAUXCMD
 \DIFaddbegin \DIFaddFL{\cite{beta,delta}}\DIFaddend %
 }%DIFAUXCMD
 .} continues.
@@ -63,7 +86,7 @@ Plain text\footnote{See \DIFdelbegin %DIFDELCMD < \cite{beta}%%%
   \rule{1cm}{1cm}
   \caption{Data from \DIFdelbeginFL %DIFDELCMD < \cite{gamma}%%%
 \DIFdelendFL %
-\DIFcitekeys{\DIFdelFL{\cite{gamma}}\DIFaddFL{\cite{delta}}}{%DIFAUXCMD
+\DIFcitekeys{\DIFlinksnext\DIFdelFL{\cite{gamma}}\DIFlinksnext\DIFaddFL{\cite{delta}}}{%DIFAUXCMD
 \DIFaddbeginFL \DIFaddFL{\cite{delta}}\DIFaddendFL %
 }%DIFAUXCMD
 }
@@ -72,7 +95,7 @@ Plain text\footnote{See \DIFdelbegin %DIFDELCMD < \cite{beta}%%%
   Method & Source \\
   A & \DIFdelbegin %DIFDELCMD < \cite{alpha} %%%
 \DIFdelend %
-\DIFcitekeys{\cite{alpha}\DIFaddFL{\cite{beta}} }{%DIFAUXCMD
+\DIFcitekeys{\cite{alpha}\DIFlinksnext\DIFaddFL{\cite{beta}} }{%DIFAUXCMD
 \DIFaddbegin \DIFaddFL{\cite{alpha,beta} }\DIFaddend %
 }%DIFAUXCMD
 \\
