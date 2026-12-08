@@ -46,12 +46,13 @@ Options:
   text, `blue` and `red` by default. Links in changed text take these colours
   too. A colour is either an xcolor colour or an HTML colour. An xcolor
   colour is a name such as `teal`, possibly mixed with other colours by
-  percentages, as in `blue!30` or `red!70!black`. A name is made of letters,
-  digits, `.` and `-`, and does not start with `-`. An HTML colour is written
-  as `HTML:1f77b4`, which becomes `\color[HTML]{1f77b4}`. Other values are
-  rejected, so that a colour cannot add TeX code to the document. A named
-  colour must be known to xcolor when the document is compiled, for example
-  from a `\definecolor` in the document's preamble.
+  percentages from 0 to 100, as in `blue!30` or `red!70!black`. A name is
+  made of ASCII letters and digits, `.` and `-`, and does not start with
+  `-`. An HTML colour is written as `HTML:1f77b4`, which becomes
+  `\color[HTML]{1f77b4}`. Other values are rejected, so that a colour cannot
+  add TeX code to the document. A named colour must be known to xcolor when
+  the document is compiled, for example from a `\definecolor` in the
+  document's preamble.
 - `--citation-markup whole|keys|off`: how changed citations look. With
   `whole` (the default), a changed citation such as `\cite{a,b}` →
   `\cite{a,c}` is shown twice: the old one deleted and the new one added.
@@ -69,9 +70,9 @@ Options:
 - `--math-markup whole|fine`: how changed equations look. With `whole` (the
   default, like latexdiff's `--math-markup=whole`), a changed equation is
   shown twice: the old one deleted and the new one added. With `fine`, only
-  the changed terms are marked: deleted terms in the colour of deleted text
-  and crossed out with `\cancel` (from the `cancel` package), added terms in
-  the colour of added text. See
+  the changed terms are marked. Deleted terms take the colour of deleted text
+  and are crossed out with `\cancel` (from the `cancel` package). Added terms
+  take the colour of added text. See
   [Fine markup in equations](#fine-markup-in-equations).
 - `--text-command NAME`: a macro of your document whose argument is text,
   such as `red` for `\red{...}`, so that changes inside it are marked like

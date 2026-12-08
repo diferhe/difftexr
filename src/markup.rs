@@ -274,7 +274,8 @@ pub struct Colour(ColourValue);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ColourValue {
-    /// An xcolor colour expression that `is_colour_expression` accepts.
+    /// A colour expression that both xcolor and hyperref's generic driver
+    /// understand.
     Expression(String),
     /// Six hexadecimal digits.
     Html(String),
@@ -353,9 +354,10 @@ impl Colour {
 /// by percentages, as in `red`, `blue!30` or `red!70!black`.
 ///
 /// This is the part of xcolor's syntax that the generic driver of hyperref
-/// also understands. A name is made of letters, digits, `.` and `-`, and
-/// does not start with `-`, which xcolor would read as the complement. A
-/// percentage is a number from 0 to 100.
+/// also understands. A name is made of ASCII letters and digits, `.` and
+/// `-`, and does not start with `-`, which xcolor would read as the
+/// complement. A percentage is made of ASCII digits, possibly with a decimal
+/// point that has digits on both sides, and is at most 100.
 fn is_colour_expression(text: &str) -> bool {
     let is_name = |part: &str| {
         part.bytes()
@@ -373,7 +375,10 @@ fn is_colour_expression(text: &str) -> bool {
                 .bytes()
                 .chain(fraction.bytes())
                 .all(|b| b.is_ascii_digit())
-            && part.parse::<f64>().is_ok_and(|value| value <= 100.0)
+            && match whole.trim_start_matches('0') {
+                "100" => fraction.bytes().all(|b| b == b'0'),
+                whole => whole.len() < 3,
+            }
     };
     // The parts alternate between names and percentages, and start with a
     // name. A percentage at the end mixes the colour with white.
@@ -607,6 +612,7 @@ mod tests {
             "red!70!black",
             "blue!30",
             "my-blue!12.5!.",
+            "red!100.0!black!007",
             "HTML:1f77b4",
             "HTML:ABCDEF",
         ] {
@@ -636,6 +642,10 @@ mod tests {
             "red!101",
             "red!70!",
             "red!7.!black",
+            "red!100.000000000000001",
+            "red!.5",
+            "red!+5",
+            "red!1e2",
             "red!!black",
         ] {
             assert_eq!(Colour::parse(bad), Err(ColourError), "{bad}");
