@@ -170,6 +170,9 @@ const LOOPS: &[&str] = &[
     "pgfplotsinvokeforeach",
 ];
 
+/// This is how many conditionals, one inside the other, are followed.
+const MAX_DEPTH: usize = 200;
+
 /// Finds the regions of `src`.
 pub(super) fn regions(src: &str) -> Regions {
     let tokens = lex::tokenize(src);
@@ -177,6 +180,8 @@ pub(super) fn regions(src: &str) -> Regions {
         src,
         tokens: &tokens,
         regions: Regions::default(),
+        letter_at: false,
+        depth: 0,
     };
     scan.run(0, false);
     scan.regions
@@ -191,6 +196,9 @@ struct Skipped {
     /// This is true if the skipped branch ended at an `\else`, so that the
     /// other branch runs.
     at_else: bool,
+    /// This is true if the branch ended inside a verbatim token, whose rest
+    /// TeX then reads as ordinary source.
+    cut: bool,
     /// This is true if a name inside may or may not be a conditional, or if
     /// the branch does not end.
     uncertain: bool,
@@ -200,6 +208,10 @@ struct Scan<'a> {
     src: &'a str,
     tokens: &'a [Token],
     regions: Regions,
+    /// This is true after `\makeatletter`, when `@` is a letter in names.
+    letter_at: bool,
+    /// This counts the conditionals that are being run, one inside the other.
+    depth: usize,
 }
 
 impl<'a> Scan<'a> {
@@ -207,6 +219,19 @@ impl<'a> Scan<'a> {
     /// a conditional (`in_branch`), it stops at the `\else` or `\fi` that
     /// ends the branch and returns that token. Otherwise it goes to the end.
     fn run(&mut self, from: usize, in_branch: bool) -> usize {
+        if in_branch && self.depth >= MAX_DEPTH {
+            // Conditionals this deep are not followed. Everything after them
+            // may run any number of times.
+            self.mark_uncertain(self.byte_at(from), self.src.len());
+            return self.tokens.len();
+        }
+        self.depth += usize::from(in_branch);
+        let end = self.run_tokens(from, in_branch);
+        self.depth -= usize::from(in_branch);
+        end
+    }
+
+    fn run_tokens(&mut self, from: usize, in_branch: bool) -> usize {
         let mut i = from;
         while i < self.tokens.len() {
             let Some((name, after)) = self.control_sequence(i) else {
@@ -266,6 +291,14 @@ impl<'a> Scan<'a> {
                 let end = self.single_operand_end(next);
                 self.exclude(i, end)
             }
+            "makeatletter" => {
+                self.letter_at = true;
+                after
+            }
+            "makeatother" => {
+                self.letter_at = false;
+                after
+            }
             "newif" => {
                 // `\newif\ifdraft` declares a name. It does not test it.
                 let end = self.operand_end(after);
@@ -274,9 +307,7 @@ impl<'a> Scan<'a> {
             "iffalse" => {
                 let skipped = self.skip(after);
                 self.regions.excluded.push(start..skipped.end);
-                if skipped.uncertain {
-                    self.mark_uncertain(start, skipped.end);
-                }
+                self.after_skip(start, &skipped);
                 if skipped.at_else {
                     let end = self.run(skipped.resume, true);
                     end + 1
@@ -292,15 +323,15 @@ impl<'a> Scan<'a> {
                 let else_start = self.tokens[end].span.start;
                 let skipped = self.skip(end + 1);
                 self.regions.excluded.push(else_start..skipped.end);
-                if skipped.uncertain {
-                    self.mark_uncertain(else_start, skipped.end);
-                }
+                self.after_skip(else_start, &skipped);
                 skipped.resume
             }
             _ if CONDITIONALS.contains(&name) || name.starts_with("if") => {
                 // This conditional cannot be decided here, so each branch may
-                // or may not run. Both are looked at as if they ran.
-                let mut end = self.run(after, true);
+                // or may not run. Both are looked at as if they ran, after the
+                // tokens that the conditional compares.
+                let branches = self.condition_end(name, after);
+                let mut end = self.run(branches, true);
                 while matches!(self.name(end), Some("else" | "or")) {
                     end = self.run(end + 1, true);
                 }
@@ -317,6 +348,46 @@ impl<'a> Scan<'a> {
             }
             _ => after,
         }
+    }
+
+    /// Marks what a skipped branch leaves unclear. `start` is where the
+    /// skipped source starts.
+    fn after_skip(&mut self, start: usize, skipped: &Skipped) {
+        if skipped.uncertain {
+            self.mark_uncertain(start, skipped.end);
+        }
+        if skipped.cut {
+            // The rest of the verbatim token is source that TeX reads, which
+            // the lexer did not split into commands.
+            let end = self.enclosing_group_end(skipped.resume);
+            self.mark_uncertain(skipped.end, self.byte_at(end));
+        }
+    }
+
+    /// Returns the token after what the conditional `name` compares, where
+    /// token `after` is the first one after it. `\ifx`, `\if` and `\ifcat`
+    /// compare two tokens, `\ifdefined` looks at one, and `\ifcsname` reads up
+    /// to `\endcsname`. Numbers and dimensions do not hold `\else` or `\fi`.
+    fn condition_end(&self, name: &str, after: usize) -> usize {
+        let operands = match name {
+            "ifx" | "if" | "ifcat" => 2,
+            "ifdefined" => 1,
+            "ifcsname" => {
+                return (after..self.tokens.len())
+                    .find(|&i| self.name(i) == Some("endcsname"))
+                    .map_or(self.tokens.len(), |i| i + 1);
+            }
+            _ => 0,
+        };
+        let mut next = after;
+        for _ in 0..operands {
+            let at = self.skip_spaces(next);
+            match self.single_operand_end(at) {
+                Some(end) => next = end,
+                None => return self.tokens.len(),
+            }
+        }
+        next
     }
 
     /// Skips a branch that does not run, from token `from`, as TeX does: it
@@ -345,6 +416,9 @@ impl<'a> Scan<'a> {
                             resume: i + 1,
                             end,
                             at_else: name == "else",
+                            // The rest of the token matters only if TeX would
+                            // read commands or groups in it.
+                            cut: self.src[end..token.span.end].contains(['\\', '{', '}']),
                             uncertain,
                         };
                     }
@@ -366,6 +440,7 @@ impl<'a> Scan<'a> {
             resume: self.tokens.len(),
             end: self.src.len(),
             at_else: false,
+            cut: false,
             uncertain: true,
         }
     }
@@ -394,11 +469,11 @@ impl<'a> Scan<'a> {
             next = self.skip_spaces(next);
             if self.is_other(next, "[") {
                 next = self.optional_end(next)?;
-            } else if self.is(next, TokenKind::BeginGroup) {
-                next = self.group_end(next)?;
-                remaining -= 1;
             } else {
-                return None;
+                // An argument is a group or, as in `\newcommand\x@`, one
+                // token.
+                next = self.operand_end(next)?;
+                remaining -= 1;
             }
         }
         Some(next)
@@ -431,14 +506,15 @@ impl<'a> Scan<'a> {
     }
 
     /// Returns the name of the control sequence at token `i`, without the
-    /// backslash, and the token after it. A name can go on with `@` and
-    /// letters, as in `\saved@x` or `\@for`, which the lexer splits.
+    /// backslash, and the token after it. After `\makeatletter`, a name can go
+    /// on with `@` and letters, as in `\saved@x` or `\@for`, which the lexer
+    /// splits.
     fn control_sequence(&self, i: usize) -> Option<(&'a str, usize)> {
         let token = self.tokens.get(i)?;
         let text = &self.src[token.span.clone()];
         let mut seen_at = match token.kind {
             TokenKind::ControlWord => false,
-            TokenKind::ControlSymbol if text == "\\@" => true,
+            TokenKind::ControlSymbol if text == "\\@" && self.letter_at => true,
             TokenKind::ControlSymbol => return None,
             _ => return None,
         };
@@ -446,7 +522,8 @@ impl<'a> Scan<'a> {
         let mut end_byte = token.span.end;
         while let Some(next) = self.tokens.get(end) {
             let piece = &self.src[next.span.clone()];
-            let joins = next.span.start == end_byte
+            let joins = self.letter_at
+                && next.span.start == end_byte
                 && ((next.kind == TokenKind::Other && piece == "@")
                     || (seen_at
                         && next.kind == TokenKind::Word
@@ -575,12 +652,19 @@ impl<'a> Scan<'a> {
 }
 
 /// Returns the control words in `src[span]`, each with the byte where it
-/// ends.
+/// ends, as TeX reads them while it skips: a `%` starts a comment up to the
+/// end of the line.
 fn control_words(src: &str, span: std::ops::Range<usize>) -> Vec<(&str, usize)> {
     let bytes = src.as_bytes();
     let mut words = Vec::new();
     let mut i = span.start;
     while i < span.end {
+        if bytes[i] == b'%' {
+            while i < span.end && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
         if bytes[i] == b'\\' {
             let start = i + 1;
             let mut end = start;

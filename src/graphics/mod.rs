@@ -50,6 +50,11 @@ pub struct Occurrence {
     /// This covers the command and its arguments only.
     pub command_span: Range<usize>,
     pub signature: Signature,
+    /// This is true if the image stands in a figure or table float, where
+    /// markup uses the `FL` commands.
+    pub in_float: bool,
+    /// This is true if the image stands in mathematics.
+    pub in_math: bool,
     /// This is false if the file cannot be found from the source alone, or
     /// if TeX may run the command any number of times. The name may use a
     /// macro, the command may be incomplete, a graphics setting may change in

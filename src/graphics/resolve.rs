@@ -198,7 +198,12 @@ fn search_directories(settings: &Settings) -> Option<Vec<String>> {
         if path.starts_with('/') || path.trim() != path || path.contains('"') {
             return None;
         }
-        directories.push(path.clone());
+        // LaTeX adds the slash that a directory lacks.
+        if path.is_empty() || path.ends_with('/') {
+            directories.push(path.clone());
+        } else {
+            directories.push(format!("{path}/"));
+        }
     }
     Some(directories)
 }
@@ -527,6 +532,16 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn a_directory_without_a_slash_gets_one() {
+        let files = [
+            ("imgfig.pdf", "joined"),
+            ("img/fig.pdf", "in the directory"),
+        ];
+        let found = resolve_in(&files, "\\graphicspath{{img}}", "\\includegraphics{fig}");
+        assert_eq!(path_of(&found[0]), Some("img/fig.pdf"));
     }
 
     #[test]

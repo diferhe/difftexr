@@ -36,11 +36,18 @@ pub fn occurrences(src: &str) -> Occurrences {
         in_preamble: false,
         changed_in_body: false,
         nesting: 0,
+        floats: 0,
+        maths: 0,
     };
     match parse::find_document(&nodes) {
-        Some((index, _, document)) => {
+        Some((index, node, document)) => {
             scanner.in_preamble = true;
             scanner.walk(&nodes[..index]);
+            // graphicx starts its search path from LaTeX's `\input@path`, which
+            // difftexr does not follow.
+            if src[..node.span.start].contains("input@path") {
+                scanner.settings.supported = false;
+            }
             scanner.in_preamble = false;
             scanner.walk(&document.body);
         }
@@ -67,6 +74,10 @@ struct Scanner<'a> {
     /// A setting inside one of them may hold only until it ends, or may run
     /// later, as in `\AtBeginDocument{...}`.
     nesting: usize,
+    /// This counts the floats around the walk.
+    floats: usize,
+    /// This counts the mathematics around the walk.
+    maths: usize,
 }
 
 impl Scanner<'_> {
@@ -74,18 +85,28 @@ impl Scanner<'_> {
         for (i, node) in nodes.iter().enumerate() {
             match &node.kind {
                 NodeKind::Command(command) => self.command(nodes, i, command),
-                NodeKind::Group(group)
-                | NodeKind::InlineMath(group)
-                | NodeKind::DisplayMath(group) => self.nested(&group.body),
-                NodeKind::Env(env) => match commands::environment(&env.name) {
-                    EnvClass::Verbatim | EnvClass::Opaque => {}
-                    _ => {
-                        for arg in &env.args {
-                            self.nested(&arg.body);
-                        }
-                        self.nested(&env.body);
+                NodeKind::Group(group) => self.nested(&group.body),
+                NodeKind::InlineMath(math) | NodeKind::DisplayMath(math) => {
+                    self.maths += 1;
+                    self.nested(&math.body);
+                    self.maths -= 1;
+                }
+                NodeKind::Env(env) => {
+                    let class = commands::environment(&env.name);
+                    if matches!(class, EnvClass::Verbatim | EnvClass::Opaque) {
+                        continue;
                     }
-                },
+                    let float = usize::from(class == EnvClass::Float);
+                    let math = usize::from(class == EnvClass::Math);
+                    self.floats += float;
+                    self.maths += math;
+                    for arg in &env.args {
+                        self.nested(&arg.body);
+                    }
+                    self.nested(&env.body);
+                    self.floats -= float;
+                    self.maths -= math;
+                }
                 _ => {}
             }
         }
@@ -135,13 +156,13 @@ impl Scanner<'_> {
                 None => self.settings.supported = false,
             }
         } else {
-            let text = &self.src[arg.inner.clone()];
+            // graphicx removes every space from the list, also inside an entry.
+            let text: String = self.src[arg.inner.clone()].split_whitespace().collect();
             if text.contains(NOT_LITERAL) {
                 self.settings.supported = false;
             } else {
                 self.settings.extensions = Some(
                     text.split(',')
-                        .map(str::trim)
                         .filter(|e| !e.is_empty())
                         .map(str::to_owned)
                         .collect(),
@@ -186,6 +207,8 @@ impl Scanner<'_> {
         self.list.push(Occurrence {
             span: command_span.start..end,
             command_span,
+            in_float: self.floats > 0,
+            in_math: self.maths > 0,
             signature: Signature {
                 command: command.name.clone(),
                 starred: command.is_starred(src),
@@ -512,9 +535,17 @@ mod tests {
             listed("\\expandafter\\let\\csname saved\\endcsname\\includegraphics{text}").is_empty()
         );
         assert_eq!(
+            names("\\makeatletter\\newcommand\\foo@bar{unused}\\includegraphics{yes}"),
+            ["yes"]
+        );
+        // Without \makeatletter, `@` is the one-token body of `\foo`.
+        assert_eq!(
             names("\\newcommand\\foo@bar{unused}\\includegraphics{yes}"),
             ["yes"]
         );
+        // Without \makeatletter, `@` is what `\saved` becomes, and the
+        // conditional after it runs.
+        assert!(names("\\let\\saved@x\\iffalse\\includegraphics{no}\\fi").is_empty());
         assert_eq!(
             listed("\\makeatletter\\@for\\x:=a,b\\do{\\includegraphics{a}}"),
             [("a".to_owned(), false)]
@@ -525,5 +556,40 @@ mod tests {
     fn newif_declares_a_name_without_testing_it() {
         assert_eq!(names("\\newif\\ifdraft\n\\includegraphics{yes}"), ["yes"]);
         assert_eq!(names("\\newif\\ifx\n\\includegraphics{yes}"), ["yes"]);
+    }
+
+    #[test]
+    fn conditionals_compare_their_operands_before_their_branches() {
+        // \ifx compares \else with \fi, so neither ends a branch.
+        assert_eq!(
+            listed("\\ifx\\else\\fi\\includegraphics{no}\\else\\includegraphics{yes}\\fi"),
+            [("no".to_owned(), false), ("yes".to_owned(), false)]
+        );
+    }
+
+    #[test]
+    fn skipping_reads_comments_and_the_rest_of_a_cut_verbatim_token() {
+        assert!(names("\\iffalse\\verb|% \\fi|\n\\includegraphics{no}\\fi").is_empty());
+        assert_eq!(
+            listed("\\iftrue\\else\\verb|\\fi\\iffalse|\\includegraphics{no}\\fi"),
+            [("no".to_owned(), false)]
+        );
+    }
+
+    #[test]
+    fn deep_conditionals_do_not_overflow_the_stack() {
+        let body = format!("{}\\includegraphics{{deep}}", "\\iftrue ".repeat(100_000));
+        assert_eq!(listed(&body), [("deep".to_owned(), false)]);
+    }
+
+    #[test]
+    fn settings_follow_latex_for_paths_and_extensions() {
+        let src = "\\DeclareGraphicsExtensions{.p df, .png}\n\\begin{document}\n\\includegraphics{a}\n\\end{document}";
+        assert_eq!(
+            occurrences(src).settings.extensions,
+            Some(vec![".pdf".into(), ".png".into()])
+        );
+        let src = "\\makeatletter\\def\\input@path{{fig/}}\\makeatother\n\\begin{document}\n\\includegraphics{a}\n\\end{document}";
+        assert!(!occurrences(src).settings.supported);
     }
 }
