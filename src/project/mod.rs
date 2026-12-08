@@ -31,8 +31,8 @@ pub trait Files {
     fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError>;
 
     /// Says for each path whether a file is there, as for [`Files::read`].
-    /// This opens each file in turn, which a source that can answer for many
-    /// paths at once does better.
+    /// This opens each file in turn. A source that can answer for many paths
+    /// at once should do so instead.
     fn probe(&self, paths: &[&Path]) -> Vec<Probe> {
         paths
             .iter()
@@ -41,8 +41,8 @@ pub trait Files {
     }
 
     /// Hashes each file with BLAKE3, as [`hash_reader`] does. This opens each
-    /// file in turn, which a source that can read many files at once does
-    /// better.
+    /// file in turn. A source that can read many files at once should do so
+    /// instead.
     fn digests(&self, paths: &[&Path]) -> Vec<Result<[u8; 32], String>> {
         paths
             .iter()
@@ -80,7 +80,7 @@ impl Files for Disk {
     fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError> {
         let full = self.root.join(path);
         // The type is checked before opening, because opening a named pipe
-        // can wait forever, and a device may never end.
+        // can wait forever, and reading a device may never reach an end.
         match std::fs::metadata(&full) {
             Ok(metadata) if metadata.is_file() => {}
             Ok(_) => {

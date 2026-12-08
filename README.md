@@ -73,10 +73,10 @@ Options:
   markup in the remaining changes. `0` removes all time limits, which can be
   slow on large rewrites.
 
-The markup options also read `DIFFTEXR_STYLE`,
-`DIFFTEXR_CITATION_MARKUP`, `DIFFTEXR_MATH_MARKUP`,
-`DIFFTEXR_GRAPHICS_MARKUP` and `DIFFTEXR_TEXT_COMMANDS` from the environment when they are not given on the
-command line. `--time-limit` reads `DIFFTEXR_TIME_LIMIT` in the same way.
+The markup options also read `DIFFTEXR_STYLE`, `DIFFTEXR_CITATION_MARKUP`,
+`DIFFTEXR_MATH_MARKUP`, `DIFFTEXR_GRAPHICS_MARKUP` and `DIFFTEXR_TEXT_COMMANDS`
+from the environment when they are not given on the command line.
+`--time-limit` reads `DIFFTEXR_TIME_LIMIT` in the same way.
 
 If `new.tex` has no `\begin{document}`, difftexr treats it as a fragment and
 prints a warning. The document that includes the output must then define
@@ -233,9 +233,11 @@ files that `\includegraphics` loads in each version, by their contents. With
 difftexr looks for a file the way graphicx does: for each extension in turn,
 in the main file's directory and then in each `\graphicspath` directory. It
 follows the lists of both pdfTeX and XeTeX and only uses a file that both
-would load. The file of an image is not compared in the cases below. An added
-image, or one whose line changed, is still framed if markup can go around it,
-but a file that changed under an unchanged line is not noticed:
+would load.
+
+In the cases below, the file of an image is not compared, so a file that
+changed under an unchanged line is not noticed. An added image, or one whose
+line changed, is still framed if markup can go around it. The cases are:
 
 - its name or the graphics settings use macros, or the settings change in
   the body, in a group or in a hook such as `\AtBeginDocument`,
@@ -245,8 +247,8 @@ but a file that changed under an unchanged line is not noticed:
 - the image is in mathematics, in a definition, in a loop or a conditional,
   or in an opaque environment such as `tikzpicture`.
 
-Only the file decides. A figure that looks different because a macro or
-`\setkeys{Gin}{...}` changed is not noticed. The texpresso live preview
+Only the contents of the file count. A figure that looks different because a
+macro or `\setkeys{Gin}{...}` changed is not noticed. The texpresso live preview
 compares images as text until it watches image files.
 
 ## How it works

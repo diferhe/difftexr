@@ -255,7 +255,7 @@ cli_enum!(GraphicsArg => difftexr::GraphicsMarkup {
     /// Frame a new image, or one whose file changed, in blue. An image whose
     /// file was only renamed gets no frame.
     NewOnly,
-    /// Also show the old image next to the new one. Not written yet.
+    /// Also show the old image next to the new one. This is not written yet.
     Both,
     /// Do not look at image files. Images are compared as text.
     None,
@@ -616,9 +616,10 @@ fn compare(
 ) -> Result<Comparison> {
     let old_document = old.load(cli.flatten)?;
     let new_document = new.load(cli.flatten)?;
-    // Images are compared by the contents of their files, which each version
-    // reads from its own place, the disk or git. Every path looked at is a
-    // source for --watch, also one where no file was found.
+    // Images are compared by the contents of their files. The files of each
+    // version come from where that version comes from, the disk or git.
+    // Every path that was looked at is a source for --watch, also one where
+    // no file was found.
     let mut image_sources = Vec::new();
     let result = if options.graphics_markup == difftexr::GraphicsMarkup::None {
         difftexr::diff(&old_document.text, &new_document.text, options)
@@ -911,8 +912,8 @@ fn watch(
             }
             // Reading a file is not a change. The comparison reads every
             // source itself, so counting reads would start it again and again.
-            // Closing a file after writing it is a change, which a writer that
-            // maps the file into memory may report alone.
+            // Closing a file after writing it is a change. It may be the only
+            // event for a file that a program changes through a memory map.
             let relevant = events
                 .iter()
                 .filter(|event| match event.kind {

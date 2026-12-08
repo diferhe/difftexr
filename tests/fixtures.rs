@@ -13,7 +13,7 @@ use difftexr::graphics::Graphics;
 use difftexr::project::Disk;
 use difftexr::{CitationMarkup, MathMarkup, Options, Style};
 
-/// The glob for the new version of every fixture. A fixture is either
+/// This is the glob for the new version of every fixture. A fixture is either
 /// `old.tex` and `new.tex`, or an `old/` and a `new/` directory, each with a
 /// `main.tex` and the files it uses, such as images.
 const FIXTURES: &str = "fixtures/*/{new.tex,new/main.tex}";

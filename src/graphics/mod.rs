@@ -94,9 +94,9 @@ pub struct Signature {
     pub name: String,
 }
 
-/// This holds the files of the images of one text, as
-/// [`Graphics::old`] or [`Graphics::new`] needs them, and every path that
-/// was looked at.
+/// This holds the files of the images of one text, in the form that
+/// [`Graphics::old`] and [`Graphics::new`] take, and every path that was
+/// looked at.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextFiles {
     pub resolutions: BTreeMap<usize, Resolution>,

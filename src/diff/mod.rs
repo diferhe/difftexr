@@ -371,7 +371,8 @@ impl<'a> Differ<'a> {
     /// ```
     ///
     /// The space after the image goes with each version but outside the
-    /// frame, which cannot break or stretch a space.
+    /// frame, because a space inside the frame's box could neither break a
+    /// line nor stretch.
     fn changed_image(&mut self, mark: &Mark, space: Range<usize>) {
         self.uses_graphics = true;
         let cx = Context {

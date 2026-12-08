@@ -211,7 +211,7 @@ pub fn preamble_extension(options: &Options, graphics: bool) -> String {
 }
 
 /// Compares `old` with `new` and returns `new` with the changes marked up.
-/// Images are compared as text only, see [`diff_with_graphics`].
+/// Images are compared as text only (see [`diff_with_graphics`]).
 pub fn diff(old: &str, new: &str, options: &Options) -> Diff {
     diff_with_budget(
         old,

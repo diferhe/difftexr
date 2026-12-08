@@ -69,7 +69,7 @@ pub struct Resolved {
     pub dependencies: Vec<PathBuf>,
 }
 
-/// pdfTeX's list, from `pdftex.def`. `.eps` comes last because pdftex.def
+/// This is pdfTeX's list of extensions, from `pdftex.def`. `.eps` comes last because pdftex.def
 /// adds it at `\begin{document}` when it loads epstopdf.
 const PDFTEX_EXTENSIONS: &[&str] = &[
     ".pdf", ".png", ".jpg", ".mps", ".jpeg", ".jbig2", ".jb2", ".PDF", ".PNG", ".JPG", ".JPEG",
@@ -82,7 +82,7 @@ const PDFTEX_RULES: &[&str] = &[
     ".PNG",
 ];
 
-/// XeTeX's list, from `xetex.def`.
+/// This is XeTeX's list of extensions, from `xetex.def`.
 const XETEX_EXTENSIONS: &[&str] = &[
     ".pdf", ".PDF", ".ai", ".AI", ".png", ".PNG", ".jpg", ".JPG", ".jpeg", ".JPEG", ".jp2", ".JP2",
     ".jpf", ".JPF", ".bmp", ".BMP", ".ps", ".PS", ".eps", ".EPS", ".mps", ".MPS",
@@ -375,7 +375,7 @@ fn search_extensions(
     Outcome::NotFound
 }
 
-/// What looking for a name in the search directories gave.
+/// This is the result of looking for a name in the search directories.
 enum Lookup {
     Found(String),
     NotFound,
@@ -413,7 +413,7 @@ fn first_existing(name: &str, directories: &[String], probes: &HashMap<&str, Pro
     Lookup::NotFound
 }
 
-/// What one engine's search gave.
+/// This is the result of one engine's search.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Outcome {
     Found { path: String, extension: String },

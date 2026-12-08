@@ -56,8 +56,8 @@ impl Marks {
         let new_file = |o: &Occurrence| graphics.new.get(&o.command_span.start);
 
         // The file of an old image with each signature. A file that is known,
-        // or known to be missing, wins over one that is not, such as the file
-        // of a copy in a loop.
+        // or known to be missing, is preferred to one that is not, such as the
+        // file of a copy in a loop.
         let is_known = |file: Option<&Resolution>| {
             matches!(
                 file,
@@ -72,9 +72,10 @@ impl Marks {
                 *entry = file;
             }
         }
-        // Old images that a new image may rename: their name no longer
-        // occurs, and their file is known. They are kept by everything that
-        // a rename keeps, and each is used once.
+        // These are the old images that a new image may rename: their name no
+        // longer occurs, and their file is known. They are indexed by what a
+        // rename leaves unchanged (command, star, options and contents), and
+        // each can be used once.
         let new_names: HashSet<&str> = new_list.iter().map(|n| n.signature.name.as_str()).collect();
         let old_names: HashSet<&str> = old_list.iter().map(|o| o.signature.name.as_str()).collect();
         let mut renamable: HashMap<(&str, bool, &[String], Digest), usize> = HashMap::new();
@@ -97,8 +98,8 @@ impl Marks {
                 .get(&n.signature)
                 .is_some_and(|old| contents_changed(*old, file));
             // Only an image whose name the old version does not have can be a
-            // rename. The others keep their frame where they are added, and
-            // leave the old images to the images that rename them.
+            // rename. The others are framed where they are added, so that they
+            // do not use up an old image that another image renames.
             let new_name = !old_names.contains(n.signature.name.as_str());
             let renames = match file {
                 Some(Resolution::Resolved { digest, .. }) if new_name => {

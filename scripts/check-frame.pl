@@ -75,8 +75,8 @@ my @xs = sort { $a <=> $b } grep { $columns{$_} >= 20 } keys %columns;
 die "no image found in $bare_path\n" unless @xs && @ys;
 my ($left, $top, $right, $bottom) = ($xs[0], $ys[0], $xs[-1], $ys[-1]);
 
-# For each edge, the positions along it that have a blue pixel within 2
-# pixels of the edge. A frame must cover nearly all of them, so a few thick
+# For each edge, the script records the positions along it that have a blue
+# pixel within 2 pixels of the edge. A frame must cover nearly all of them, so a few thick
 # patches cannot stand in for a whole edge. Blue pixels further out, grey
 # pixels outside the image, and a framed image without its grey inside all
 # count as problems.

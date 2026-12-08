@@ -33,7 +33,7 @@ impl fmt::Display for FileError {
 
 impl std::error::Error for FileError {}
 
-/// This says what is at a path, as far as finding an image needs to know.
+/// This says whether a file is at a path, and if not, why not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Probe {
     File,

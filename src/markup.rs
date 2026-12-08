@@ -287,8 +287,8 @@ fn has_comment(line: &str) -> bool {
 const EXTENSION_BEGIN: &str = "%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
 pub(crate) const EXTENSION_END: &str = "%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
 
-/// The commands that frame a changed image. They are in a TeX file of their
-/// own, so that `scripts/check-graphics-protocol.sh` can test them before
+/// These are the commands that frame a changed image. They are in a TeX file
+/// of their own, so that `scripts/check-graphics-protocol.sh` can test them before
 /// difftexr writes any markup that uses them.
 pub(crate) const GRAPHICS: &str = include_str!("graphics.tex");
 

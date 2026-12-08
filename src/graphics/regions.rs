@@ -369,8 +369,8 @@ impl<'a> Scan<'a> {
         }
     }
 
-    /// Marks what a skipped branch leaves unclear. `start` is where the
-    /// skipped source starts.
+    /// Marks the source that is uncertain after a skipped branch. `start` is
+    /// where the skipped source starts.
     fn after_skip(&mut self, start: usize, skipped: &Skipped) {
         if skipped.uncertain {
             self.mark_uncertain(start, skipped.end);
@@ -383,12 +383,12 @@ impl<'a> Scan<'a> {
         }
     }
 
-    /// Returns the token after what the conditional `name` compares, where
-    /// token `after` is the first one after it, and whether that may expand
-    /// to something else. `\ifx`, `\if` and `\ifcat` compare two TeX tokens,
-    /// each letter of a word being one, `\ifdefined` looks at one, and
-    /// `\ifcsname` reads up to `\endcsname`. Numbers and dimensions do not
-    /// hold `\else` or `\fi`.
+    /// Returns the token after the operands of the conditional `name`, and
+    /// whether the operands may expand to something else. Token `after` is the
+    /// first one after the conditional. `\ifx`, `\if` and `\ifcat` compare two
+    /// TeX tokens, and each letter of a word is one token. `\ifdefined` looks
+    /// at one token, and `\ifcsname` reads up to `\endcsname`. Numbers and
+    /// dimensions do not contain `\else` or `\fi`.
     fn condition_end(&self, name: &str, after: usize) -> (usize, bool) {
         let operands = match name {
             "ifx" | "if" | "ifcat" => 2,
@@ -517,8 +517,9 @@ impl<'a> Scan<'a> {
         Some(next)
     }
 
-    /// Returns the token after the argument that starts at or after token
-    /// `from`, after spaces: a group, a control sequence or one token.
+    /// Returns the token that follows the argument at token `from`, after
+    /// skipping spaces. The argument is a group, a control sequence or one
+    /// token.
     fn operand_end(&self, from: usize) -> Option<usize> {
         let next = self.skip_spaces(from);
         if self.is(next, TokenKind::BeginGroup) {

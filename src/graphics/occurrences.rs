@@ -4,7 +4,7 @@
 //! A command counts if TeX runs it once where it stands. A caption or a
 //! section title may run again in a list of figures or a table of contents,
 //! which still counts. An image is left out if TeX does not run it where it
-//! stands, see [`super::regions`]. Commands inside a comment, `\verb`, or a
+//! stands (see [`super::regions`]). Commands inside a comment, `\verb`, or a
 //! verbatim or opaque environment (such as `tikzpicture`) are left out too.
 //! An image that TeX may run any number of times, in a loop or a
 //! conditional, is listed but not supported.
@@ -24,7 +24,7 @@ const NOT_LITERAL: &[char] = &['\\', '#', '%', '{', '}', '~', '$'];
 /// such as an included file: all of it counts as body, and the settings are
 /// those of the document that includes it.
 pub fn occurrences(src: &str) -> Occurrences {
-    // Most documents have no images, and those must not pay for the search.
+    // Most documents have no images, so the search returns at once for them.
     if !src.contains("includegraphics") {
         return Occurrences {
             settings: Settings {
@@ -128,8 +128,8 @@ impl Scanner<'_> {
         self.nesting -= 1;
     }
 
-    /// Handles the command at `nodes[index]`. Its arguments are walked too:
-    /// the regions decide what in them TeX runs.
+    /// Handles the command at `nodes[index]`. Its arguments are walked too,
+    /// and the regions say which parts of them TeX runs.
     fn command(&mut self, nodes: &[Node], index: usize, command: &Command) {
         let start = nodes[index].span.start;
         if !self.regions.is_excluded(start) {
@@ -640,7 +640,7 @@ mod tests {
         assert!(
             names("{\\makeatletter}\\let\\saved@x\\iffalse\\includegraphics{no}\\fi").is_empty()
         );
-        // A branch that ends inside \verb leaves the rest unclear.
+        // If a branch ends inside \verb, what follows is uncertain.
         assert_eq!(
             listed("{\\iffalse\\verb|\\fi\\iffalse|}\\includegraphics{no}\\fi}"),
             [("no".to_owned(), false)]
