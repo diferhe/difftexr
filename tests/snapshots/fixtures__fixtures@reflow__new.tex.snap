@@ -12,7 +12,20 @@ input_file: tests/fixtures/reflow/new.tex
 \RequirePackage{xcolor}
 \colorlet{DIFaddcolor}{blue}
 \colorlet{DIFdelcolor}{red}
-\providecommand\DIFlinkcolor[1]{\ifdefined\hypersetup\hypersetup{allcolors=#1}\ifcsname color_if_exist:nT\endcsname\csname color_if_exist:nT\endcsname{hyp/color/cite}{\hypersetup{citecolor=#1}}\fi\fi}
+\makeatletter
+\providecommand\DIFlinkcolor[1]{\DIF@linkcolor{#1}}
+\def\DIF@linkcolor#1{\hypersetup{allcolors=#1}\ifcsname color_if_exist:nT\endcsname
+  \csname color_if_exist:nT\endcsname{hyp/color/cite}{\hypersetup{citecolor=#1}}\fi}
+\def\DIF@linkcolor@flag#1{\@ifundefined{#1}{}{\csname #1\endcsname\@tempswatrue\fi}}
+\def\DIF@linkcolor@bool#1{\@ifundefined{#1}{}{\ifnum\csname #1\endcsname=1 \@tempswatrue\fi}}
+\def\DIF@linkcolor@check{\@ifundefined{l_hyp_annot_colorlink_bool}{%
+  \DIF@linkcolor@flag{ifHy@colorlinks}\DIF@linkcolor@flag{ifHy@ocgcolorlinks}}{%
+  \@for\DIF@type:=url,link,file,menu,run\do{%
+    \DIF@linkcolor@bool{l_hyp_annot_color\DIF@type _bool}%
+    \DIF@linkcolor@bool{l_hyp_annot_ocgcolor\DIF@type _bool}}}}
+\AtBeginDocument{\@tempswafalse\ifdefined\hypersetup\DIF@linkcolor@check\fi
+  \if@tempswa\else\let\DIF@linkcolor\@gobble\fi}
+\makeatother
 \ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{DIFaddcolor}\color{DIFaddcolor}\uwave{#1}}}
 \ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{DIFdelcolor}\color{DIFdelcolor}\sout{#1}}}
 \providecommand\DIFaddbegin{}
