@@ -144,16 +144,27 @@ impl Writer {
         self.marker("DIFdelend", cx);
     }
 
-    /// Writes `\DIFadd{`. The caller writes the text and then calls
-    /// [`Writer::close`].
-    pub fn open_added(&mut self, cx: Context) {
+    /// Writes `\DIFadd{` for the added text `text`. The caller writes the
+    /// text and then calls [`Writer::close`].
+    pub fn open_added(&mut self, cx: Context, text: &str) {
+        self.links_next(text);
         self.open("DIFadd", cx);
     }
 
-    /// Writes `\DIFdel{`. The caller writes the text and then calls
-    /// [`Writer::close`].
-    pub fn open_deleted(&mut self, cx: Context) {
+    /// Writes `\DIFdel{` for the deleted text `text`. The caller writes the
+    /// text and then calls [`Writer::close`].
+    pub fn open_deleted(&mut self, cx: Context, text: &str) {
+        self.links_next(text);
         self.open("DIFdel", cx);
+    }
+
+    /// Writes `\DIFlinksnext` on an auxiliary line if `text` may have links.
+    /// The markup command after it then gives the links the colour of the
+    /// markup. Others leave out that step, which takes time.
+    fn links_next(&mut self, text: &str) {
+        if crate::commands::may_have_links(text) {
+            self.auxiliary_line(LINKS_NEXT);
+        }
     }
 
     pub fn close(&mut self) {
@@ -263,6 +274,10 @@ fn has_comment(line: &str) -> bool {
 /// for exactly these lines to remove the extension.
 const EXTENSION_BEGIN: &str = "%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
 const EXTENSION_END: &str = "%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
+
+/// The command that comes before a markup command whose text may have links
+/// (see [`Writer::open_added`]).
+pub(crate) const LINKS_NEXT: &str = "\\DIFlinksnext";
 
 /// A colour of the markup.
 ///
@@ -464,9 +479,18 @@ pub fn preamble_extension(
     // arguments of `\@ifundefined`, because TeX would not recognise
     // `\ifHy@colorlinks` as a conditional while skipping the text of a false
     // one if hyperref were not loaded.
+    //
+    // Most changes have no links. difftexr writes `\DIFlinksnext` before a
+    // markup command whose text may have links (see `Writer::open_added`),
+    // and only then does `\DIFlinkcolor` in that command set the colours.
+    // `\DIFlinksnext` sets a flag that `\DIFlinkcolor` clears. The flag is
+    // global, because `\DIFlinksnext` stands outside the group of the
+    // markup command.
     text.push_str(concat!(
         "\\makeatletter\n",
-        "\\providecommand\\DIFlinkcolor[1]{\\DIF@linkcolor{#1}}\n",
+        "\\@ifundefined{ifDIF@linksnext}{\\newif\\ifDIF@linksnext}{}\n",
+        "\\ProvideDocumentCommand\\DIFlinksnext{}{\\global\\DIF@linksnexttrue}\n",
+        "\\providecommand\\DIFlinkcolor[1]{\\ifDIF@linksnext\\global\\DIF@linksnextfalse\\DIF@linkcolor{#1}\\fi}\n",
         "\\let\\DIF@linkcolor\\@gobble\n",
         "\\def\\DIF@linkcolor@set#1{\\hypersetup{allcolors=#1}\\ifcsname color_if_exist:nT\\endcsname\n",
         "  \\csname color_if_exist:nT\\endcsname{hyp/color/cite}{\\hypersetup{citecolor=#1}}\\fi}\n",
@@ -545,6 +569,7 @@ pub fn preamble_extension(
         text.push_str("  \\let\\DIFcitekeys\\@secondoftwo\n");
     }
     text.push_str(concat!(
+        "  \\let\\DIFlinksnext\\@empty\n",
         "  \\let\\DIFadd\\@firstofone\\let\\DIFaddFL\\@firstofone\n",
         "  \\let\\DIFdel\\@gobble\\let\\DIFdelFL\\@gobble\n",
         "  \\let\\DIFaddbegin\\@empty\\let\\DIFaddend\\@empty\n",
@@ -618,6 +643,23 @@ mod tests {
         writer.raw("a % note");
         writer.begin_added(Context::default());
         assert_eq!(writer.finish().0, "a % note\n\\DIFaddbegin ");
+    }
+
+    #[test]
+    fn marks_only_markup_that_may_have_links() {
+        let mut writer = Writer::default();
+        writer.raw("see ");
+        writer.open_added(Context::default(), "new words");
+        writer.raw("new words");
+        writer.close();
+        writer.raw(" and ");
+        writer.open_deleted(Context::default(), "\\ref{a}");
+        writer.raw("\\ref{a}");
+        writer.close();
+        assert_eq!(
+            writer.finish().0,
+            "see \\DIFadd{new words} and %\n\\DIFlinksnext%DIFAUXCMD\n\\DIFdel{\\ref{a}}"
+        );
     }
 
     #[test]

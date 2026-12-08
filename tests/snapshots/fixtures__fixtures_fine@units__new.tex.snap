@@ -16,7 +16,9 @@ input_file: tests/fixtures/units/new.tex
 \colorlet{DIF@delcolor}{red}
 \RequirePackage{cancel}
 \makeatletter
-\providecommand\DIFlinkcolor[1]{\DIF@linkcolor{#1}}
+\@ifundefined{ifDIF@linksnext}{\newif\ifDIF@linksnext}{}
+\ProvideDocumentCommand\DIFlinksnext{}{\global\DIF@linksnexttrue}
+\providecommand\DIFlinkcolor[1]{\ifDIF@linksnext\global\DIF@linksnextfalse\DIF@linkcolor{#1}\fi}
 \let\DIF@linkcolor\@gobble
 \def\DIF@linkcolor@set#1{\hypersetup{allcolors=#1}\ifcsname color_if_exist:nT\endcsname
   \csname color_if_exist:nT\endcsname{hyp/color/cite}{\hypersetup{citecolor=#1}}\fi}
@@ -49,6 +51,7 @@ input_file: tests/fixtures/units/new.tex
 \ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\ifmmode\cancel{#1}\else #1\fi}}
 \makeatletter
 \AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFlinksnext\@empty
   \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
   \let\DIFdel\@gobble\let\DIFdelFL\@gobble
   \let\DIFaddbegin\@empty\let\DIFaddend\@empty
@@ -59,5 +62,13 @@ input_file: tests/fixtures/units/new.tex
 %DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
 \begin{document}
 As \DIFdelbegin %DIFDELCMD < \citet{a} %%%
-\DIFdelend \DIFaddbegin \DIFadd{one paper }\DIFaddend showed, the length is \DIFdelbegin \DIFdelFL{\SI{1}[x]{m} }\DIFdelend \DIFaddbegin \DIFaddFL{\SI{2}[x]{m} }\DIFaddend and \DIFdelbegin \DIFdelFL{\qty{1}{\metre}}\DIFdelend \DIFaddbegin \DIFaddFL{\qty{2}{\metre}}\DIFaddend .
+\DIFdelend \DIFaddbegin \DIFadd{one paper }\DIFaddend showed, the length is \DIFdelbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\SI{1}[x]{m} }\DIFdelend \DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\SI{2}[x]{m} }\DIFaddend and \DIFdelbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\qty{1}{\metre}}\DIFdelend \DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\qty{2}{\metre}}\DIFaddend .
 \end{document}

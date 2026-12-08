@@ -16,7 +16,9 @@ input_file: tests/fixtures/citations/new.tex
 \colorlet{DIF@addcolor}{blue}
 \colorlet{DIF@delcolor}{red}
 \makeatletter
-\providecommand\DIFlinkcolor[1]{\DIF@linkcolor{#1}}
+\@ifundefined{ifDIF@linksnext}{\newif\ifDIF@linksnext}{}
+\ProvideDocumentCommand\DIFlinksnext{}{\global\DIF@linksnexttrue}
+\providecommand\DIFlinkcolor[1]{\ifDIF@linksnext\global\DIF@linksnextfalse\DIF@linkcolor{#1}\fi}
 \let\DIF@linkcolor\@gobble
 \def\DIF@linkcolor@set#1{\hypersetup{allcolors=#1}\ifcsname color_if_exist:nT\endcsname
   \csname color_if_exist:nT\endcsname{hyp/color/cite}{\hypersetup{citecolor=#1}}\fi}
@@ -49,6 +51,7 @@ input_file: tests/fixtures/citations/new.tex
 \ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}#1}}
 \makeatletter
 \AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFlinksnext\@empty
   \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
   \let\DIFdel\@gobble\let\DIFdelFL\@gobble
   \let\DIFaddbegin\@empty\let\DIFaddend\@empty
@@ -59,9 +62,29 @@ input_file: tests/fixtures/citations/new.tex
 %DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
 \begin{document}
 \section{Results about \DIFdelbegin \DIFdel{light}\DIFdelend \DIFaddbegin \DIFadd{atoms}\DIFaddend }\label{sec:r}
-As shown by \DIFdelbegin \DIFdelFL{\citet{a}}\DIFdelend \DIFaddbegin \DIFaddFL{\citet{b}}\DIFaddend , the effect is \DIFdelbegin \DIFdel{small}\DIFdelend \DIFaddbegin \DIFadd{large}\DIFaddend ~\DIFdelbegin \DIFdelFL{\citep[p.~3]{b}}\DIFdelend \DIFaddbegin \DIFaddFL{\citep[p.~4]{b}}\DIFaddend .
-See \DIFdelbegin \DIFdelFL{\cref{sec:r} }\DIFdelend \DIFaddbegin \DIFaddFL{\Cref{sec:r} }\DIFaddend and the \DIFdelbegin \DIFdel{old }\DIFdelend \DIFaddbegin \DIFadd{new }\DIFaddend remark \DIFdelbegin \DIFdelFL{\cite{c}}\DIFdelend \DIFaddbegin \DIFaddFL{\cite{d}}\DIFaddend .
-\emph{Emphasis with \DIFdelbegin \DIFdelFL{\cite{a} }\DIFdelend \DIFaddbegin \DIFaddFL{\cite{b} }\DIFaddend inside.}
+As shown by \DIFdelbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\citet{a}}\DIFdelend \DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\citet{b}}\DIFaddend , the effect is \DIFdelbegin \DIFdel{small}\DIFdelend \DIFaddbegin \DIFadd{large}\DIFaddend ~\DIFdelbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\citep[p.~3]{b}}\DIFdelend \DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\citep[p.~4]{b}}\DIFaddend .
+See \DIFdelbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\cref{sec:r} }\DIFdelend \DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\Cref{sec:r} }\DIFaddend and the \DIFdelbegin \DIFdel{old }\DIFdelend \DIFaddbegin \DIFadd{new }\DIFaddend remark \DIFdelbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\cite{c}}\DIFdelend \DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\cite{d}}\DIFaddend .
+\emph{Emphasis with \DIFdelbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\cite{a} }\DIFdelend \DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\cite{b} }\DIFaddend inside.}
 \bibliographystyle{plain}
 \bibliography{refs}
 \end{document}

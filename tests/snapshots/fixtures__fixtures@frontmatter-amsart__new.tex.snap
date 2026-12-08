@@ -13,7 +13,9 @@ input_file: tests/fixtures/frontmatter-amsart/new.tex
 \colorlet{DIF@addcolor}{blue}
 \colorlet{DIF@delcolor}{red}
 \makeatletter
-\providecommand\DIFlinkcolor[1]{\DIF@linkcolor{#1}}
+\@ifundefined{ifDIF@linksnext}{\newif\ifDIF@linksnext}{}
+\ProvideDocumentCommand\DIFlinksnext{}{\global\DIF@linksnexttrue}
+\providecommand\DIFlinkcolor[1]{\ifDIF@linksnext\global\DIF@linksnextfalse\DIF@linkcolor{#1}\fi}
 \let\DIF@linkcolor\@gobble
 \def\DIF@linkcolor@set#1{\hypersetup{allcolors=#1}\ifcsname color_if_exist:nT\endcsname
   \csname color_if_exist:nT\endcsname{hyp/color/cite}{\hypersetup{citecolor=#1}}\fi}
@@ -46,6 +48,7 @@ input_file: tests/fixtures/frontmatter-amsart/new.tex
 \ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}#1}}
 \makeatletter
 \AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFlinksnext\@empty
   \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
   \let\DIFdel\@gobble\let\DIFdelFL\@gobble
   \let\DIFaddbegin\@empty\let\DIFaddend\@empty

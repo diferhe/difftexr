@@ -5,7 +5,7 @@ use std::ops::Range;
 use similar::{Algorithm, DiffTag};
 
 use crate::align::{Pair, Region, align, diff_slices, key_similarity, regions};
-use crate::markup::Context;
+use crate::markup::{Context, LINKS_NEXT};
 use crate::math;
 use crate::parse::{Node, NodeKind};
 
@@ -88,11 +88,16 @@ impl Differ<'_> {
                 display.push_str(&cite(&new_keys[new_range]));
                 continue;
             }
+            // Citations are links, so their colour is always set (see
+            // `Writer::open_added`). The display copy is on a line that
+            // latexrevise removes, so `\DIFlinksnext` can stand in it.
             if !old_range.is_empty() {
-                display.push_str(&format!("\\DIFdelFL{{{}}}", cite(&old_keys[old_range])));
+                let keys = cite(&old_keys[old_range]);
+                display.push_str(&format!("{LINKS_NEXT}\\DIFdelFL{{{keys}}}"));
             }
             if !new_range.is_empty() {
-                display.push_str(&format!("\\DIFaddFL{{{}}}", cite(&new_keys[new_range])));
+                let keys = cite(&new_keys[new_range]);
+                display.push_str(&format!("{LINKS_NEXT}\\DIFaddFL{{{keys}}}"));
             }
         }
         // The display copy sits on one line, so a line break after the
@@ -108,7 +113,9 @@ impl Differ<'_> {
         self.out
             .auxiliary_line(&format!("\\DIFcitekeys{{{display}}}{{"));
         self.out.begin_added(cx);
-        self.out.open_added(wrapper);
+        // This copy of the citation is never typeset, so its links need no
+        // colour.
+        self.out.open_added(wrapper, "");
         self.raw_new(new.span());
         self.out.close();
         self.out.end_added(cx);
@@ -174,7 +181,7 @@ impl Differ<'_> {
                         math::Op::Delete(range) => {
                             let text = &self.old[range.clone()];
                             if self.may_show_deleted(text) {
-                                self.out.open_deleted(cx);
+                                self.out.open_deleted(cx, text);
                                 self.out.raw(text);
                                 self.out.close();
                             } else {
@@ -202,7 +209,7 @@ impl Differ<'_> {
                 for op in region {
                     match op {
                         math::Op::Add(range) => {
-                            self.out.open_added(cx);
+                            self.out.open_added(cx, &self.new[range.clone()]);
                             self.raw_new(range.clone());
                             self.out.close();
                         }

@@ -23,7 +23,9 @@ input_file: tests/fixtures/colours-current/new.tex
 \colorlet{DIF@addcolor}{blue!50!.}
 \colorlet{DIF@delcolor}{red}
 \makeatletter
-\providecommand\DIFlinkcolor[1]{\DIF@linkcolor{#1}}
+\@ifundefined{ifDIF@linksnext}{\newif\ifDIF@linksnext}{}
+\ProvideDocumentCommand\DIFlinksnext{}{\global\DIF@linksnexttrue}
+\providecommand\DIFlinkcolor[1]{\ifDIF@linksnext\global\DIF@linksnextfalse\DIF@linkcolor{#1}\fi}
 \let\DIF@linkcolor\@gobble
 \def\DIF@linkcolor@set#1{\hypersetup{allcolors=#1}\ifcsname color_if_exist:nT\endcsname
   \csname color_if_exist:nT\endcsname{hyp/color/cite}{\hypersetup{citecolor=#1}}\fi}
@@ -56,6 +58,7 @@ input_file: tests/fixtures/colours-current/new.tex
 \ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}#1}}
 \makeatletter
 \AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFlinksnext\@empty
   \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
   \let\DIFdel\@gobble\let\DIFdelFL\@gobble
   \let\DIFaddbegin\@empty\let\DIFaddend\@empty
@@ -67,6 +70,10 @@ input_file: tests/fixtures/colours-current/new.tex
 \begin{document}
 \section{Start}\label{sec:start}
 \section{End}\label{sec:end}
-The \DIFdelbegin \DIFdel{method is described }\DIFdelend \DIFaddbegin \DIFadd{results are summarised }\DIFaddend in Section~\DIFdelbegin \DIFdel{\ref{sec:start} }\DIFdelend \DIFaddbegin \DIFadd{\ref{sec:end} }\DIFaddend of this note.
+The \DIFdelbegin \DIFdel{method is described }\DIFdelend \DIFaddbegin \DIFadd{results are summarised }\DIFaddend in Section~\DIFdelbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFdel{\ref{sec:start} }\DIFdelend \DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFadd{\ref{sec:end} }\DIFaddend of this note.
 \textcolor{DIFaddcolor}{Kept in green.}
 \end{document}

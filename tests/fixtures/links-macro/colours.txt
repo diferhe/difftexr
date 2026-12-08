@@ -1,0 +1,2 @@
+absent 00ff00 linkcolor (green), which the references made by \at in changed terms must not keep
+present 0000ff blue, the colour of added text

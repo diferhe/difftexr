@@ -240,6 +240,79 @@ pub fn has_side_effects(name: &str) -> bool {
     )
 }
 
+/// Returns true if `text` may typeset a hyperlink, such as a reference, a
+/// citation, a URL or a footnote mark.
+///
+/// The answer errs towards true: only text without commands, or with
+/// commands that are known not to make links, gives false. A macro of the
+/// document, such as `\newcommand\figref[1]{Figure~\ref{#1}}`, is not known,
+/// so text that uses it may have links.
+pub fn may_have_links(text: &str) -> bool {
+    lex::tokenize(text).iter().any(|token| {
+        token.kind == TokenKind::ControlWord
+            && !makes_no_links(&text[token.span.start + 1..token.span.end])
+    })
+}
+
+/// Returns true for commands that are known not to make links: font
+/// changes, accents, letters, spacing and common symbols of text and
+/// mathematics.
+fn makes_no_links(name: &str) -> bool {
+    matches!(
+        name,
+        // Fonts and emphasis.
+        "emph" | "textbf" | "textit" | "texttt" | "textsc" | "textsf" | "textrm"
+            | "textup" | "textsl" | "textmd" | "textnormal" | "underline"
+            | "bfseries" | "itshape" | "ttfamily" | "scshape" | "sffamily"
+            | "rmfamily" | "upshape" | "slshape" | "mdseries" | "normalfont"
+            | "em" | "bf" | "it" | "tt" | "sf" | "rm" | "sc" | "sl"
+            | "tiny" | "scriptsize" | "footnotesize" | "small" | "normalsize"
+            | "large" | "Large" | "LARGE" | "huge" | "Huge"
+            | "mathrm" | "mathbf" | "mathit" | "mathsf" | "mathtt" | "mathcal"
+            | "mathbb" | "mathfrak" | "boldsymbol" | "text"
+            // Accents, letters and text symbols.
+            | "c" | "d" | "b" | "H" | "k" | "r" | "t" | "u" | "v"
+            | "ss" | "ae" | "AE" | "oe" | "OE" | "aa" | "AA" | "o" | "O"
+            | "l" | "L" | "i" | "j" | "dag" | "ddag" | "S" | "P"
+            | "copyright" | "pounds" | "euro" | "textendash" | "textemdash"
+            | "textquoteleft" | "textquoteright" | "textquotedblleft"
+            | "textquotedblright" | "textasciitilde" | "textbackslash"
+            | "textdegree" | "textbullet" | "ldots" | "dots" | "TeX" | "LaTeX"
+            | "today"
+            // Spacing and line breaks.
+            | "quad" | "qquad" | "enspace" | "thinspace" | "hspace" | "vspace"
+            | "hfill" | "vfill" | "newline" | "linebreak" | "nolinebreak"
+            | "par" | "noindent" | "indent" | "smallskip" | "medskip"
+            | "bigskip" | "nobreakspace" | "xspace" | "mbox" | "makebox"
+            | "fbox" | "framebox" | "hbox" | "phantom" | "hphantom"
+            | "vphantom"
+            // Mathematics.
+            | "alpha" | "beta" | "gamma" | "delta" | "epsilon" | "varepsilon"
+            | "zeta" | "eta" | "theta" | "vartheta" | "iota" | "kappa"
+            | "lambda" | "mu" | "nu" | "xi" | "pi" | "varpi" | "rho"
+            | "varrho" | "sigma" | "varsigma" | "tau" | "upsilon" | "phi"
+            | "varphi" | "chi" | "psi" | "omega" | "Gamma" | "Delta"
+            | "Theta" | "Lambda" | "Xi" | "Pi" | "Sigma" | "Upsilon" | "Phi"
+            | "Psi" | "Omega" | "frac" | "dfrac" | "tfrac" | "sqrt" | "sum"
+            | "prod" | "int" | "iint" | "oint" | "lim" | "sup" | "inf" | "max"
+            | "min" | "log" | "ln" | "exp" | "sin" | "cos" | "tan" | "det"
+            | "partial" | "nabla" | "infty" | "cdot" | "cdots" | "ldotp"
+            | "vdots" | "ddots" | "times" | "div" | "pm" | "mp" | "leq" | "le"
+            | "geq" | "ge" | "neq" | "ne" | "approx" | "sim" | "simeq"
+            | "equiv" | "propto" | "ll" | "gg" | "in" | "notin" | "subset"
+            | "subseteq" | "supset" | "supseteq" | "cup" | "cap" | "setminus"
+            | "emptyset" | "forall" | "exists" | "neg" | "land" | "lor"
+            | "to" | "rightarrow" | "leftarrow" | "Rightarrow" | "Leftarrow"
+            | "leftrightarrow" | "Leftrightarrow" | "mapsto" | "langle"
+            | "rangle" | "left" | "right" | "big" | "Big" | "bigg" | "Bigg"
+            | "hat" | "bar" | "vec" | "dot" | "ddot" | "tilde" | "widehat"
+            | "widetilde" | "overline" | "underbrace" | "overbrace" | "prime"
+            | "ell" | "hbar" | "Re" | "Im" | "circ" | "bullet" | "star"
+            | "ast" | "perp" | "parallel" | "mid" | "colon" | "displaystyle"
+            | "textstyle" | "scriptstyle" | "operatorname" | "mathop"
+    )
+}
+
 /// Returns true if, in the document class `class`, giving the front matter
 /// command `\name` a second time replaces its value. This holds for the
 /// standard classes, KOMA-Script and memoir, and for the title and authors in
@@ -815,6 +888,29 @@ pub fn verbatim_environment_args(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_text_that_may_have_links() {
+        for plain in [
+            "",
+            "new words",
+            "\\emph{new} \\textbf{bold} words~here\\,\\%",
+            "E = m c^2 + \\frac{\\alpha}{\\beta_{1}}",
+            "\\\"o and \\'e",
+        ] {
+            assert!(!may_have_links(plain), "{plain}");
+        }
+        for linked in [
+            "see \\ref{a}",
+            "\\emph{\\cite{k}}",
+            "\\mbox{\\eqref{e}}",
+            "\\footnote{x}",
+            "q\\at{sec:end}",
+            "\\url{https://example.org}",
+        ] {
+            assert!(may_have_links(linked), "{linked}");
+        }
+    }
 
     #[test]
     fn finds_macros_that_hand_text_to_a_text_command() {

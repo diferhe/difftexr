@@ -15,7 +15,9 @@ input_file: tests/fixtures/citations-keys-natbib/new.tex
 \colorlet{DIF@delcolor}{red}
 \RequirePackage{cancel}
 \makeatletter
-\providecommand\DIFlinkcolor[1]{\DIF@linkcolor{#1}}
+\@ifundefined{ifDIF@linksnext}{\newif\ifDIF@linksnext}{}
+\ProvideDocumentCommand\DIFlinksnext{}{\global\DIF@linksnexttrue}
+\providecommand\DIFlinkcolor[1]{\ifDIF@linksnext\global\DIF@linksnextfalse\DIF@linkcolor{#1}\fi}
 \let\DIF@linkcolor\@gobble
 \def\DIF@linkcolor@set#1{\hypersetup{allcolors=#1}\ifcsname color_if_exist:nT\endcsname
   \csname color_if_exist:nT\endcsname{hyp/color/cite}{\hypersetup{citecolor=#1}}\fi}
@@ -50,6 +52,7 @@ input_file: tests/fixtures/citations-keys-natbib/new.tex
 \makeatletter
 \AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
   \let\DIFcitekeys\@secondoftwo
+  \let\DIFlinksnext\@empty
   \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
   \let\DIFdel\@gobble\let\DIFdelFL\@gobble
   \let\DIFaddbegin\@empty\let\DIFaddend\@empty
@@ -61,11 +64,15 @@ input_file: tests/fixtures/citations-keys-natbib/new.tex
 \begin{document}
 Earlier work \DIFdelbegin %DIFDELCMD < \citep{alpha,beta,gamma} %%%
 \DIFdelend %
-\DIFcitekeys{\citep{alpha}\DIFdelFL{\citep{beta}}\citep{gamma}\DIFaddFL{\citep{delta}} }{%DIFAUXCMD
+\DIFcitekeys{\citep{alpha}\DIFlinksnext\DIFdelFL{\citep{beta}}\citep{gamma}\DIFlinksnext\DIFaddFL{\citep{delta}} }{%DIFAUXCMD
 \DIFaddbegin \DIFaddFL{\citep{alpha,gamma,delta} }\DIFaddend %
 }%DIFAUXCMD
 showed this.
-As \DIFdelbegin \DIFdelFL{\citet{beta} }\DIFdelend \DIFaddbegin \DIFaddFL{\citet{beta,delta} }\DIFaddend noted, it works.
+As \DIFdelbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\citet{beta} }\DIFdelend \DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\citet{beta,delta} }\DIFaddend noted, it works.
 \begin{thebibliography}{9}
 \bibitem[Alpha(2020)]{alpha} A. Alpha, First paper.
 \bibitem[Beta(2021)]{beta} B. Beta, Second paper.

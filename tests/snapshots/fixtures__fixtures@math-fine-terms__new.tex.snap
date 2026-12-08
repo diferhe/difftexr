@@ -14,7 +14,9 @@ input_file: tests/fixtures/math-fine-terms/new.tex
 \colorlet{DIF@addcolor}{blue}
 \colorlet{DIF@delcolor}{red}
 \makeatletter
-\providecommand\DIFlinkcolor[1]{\DIF@linkcolor{#1}}
+\@ifundefined{ifDIF@linksnext}{\newif\ifDIF@linksnext}{}
+\ProvideDocumentCommand\DIFlinksnext{}{\global\DIF@linksnexttrue}
+\providecommand\DIFlinkcolor[1]{\ifDIF@linksnext\global\DIF@linksnextfalse\DIF@linkcolor{#1}\fi}
 \let\DIF@linkcolor\@gobble
 \def\DIF@linkcolor@set#1{\hypersetup{allcolors=#1}\ifcsname color_if_exist:nT\endcsname
   \csname color_if_exist:nT\endcsname{hyp/color/cite}{\hypersetup{citecolor=#1}}\fi}
@@ -47,6 +49,7 @@ input_file: tests/fixtures/math-fine-terms/new.tex
 \ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}#1}}
 \makeatletter
 \AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFlinksnext\@empty
   \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
   \let\DIFdel\@gobble\let\DIFdelFL\@gobble
   \let\DIFaddbegin\@empty\let\DIFaddend\@empty
@@ -71,6 +74,8 @@ Energy \DIFdelbegin \DIFdelFL{$E = mc^2$ }\DIFdelend \DIFaddbegin \DIFaddFL{$E =
 %DIFDELCMD < \begin{equation*}
 %%%
 %DIFDELCMD <   %%%
+%
+\DIFlinksnext%DIFAUXCMD
 \DIFdel{g'(x) = \left( x^{2n} + y_{i,j} \right) \sum\limits_{k=1}^{N} \bigl( k \bigr)}
 \end{displaymath}%DIFAUXCMD
 %DIFDELCMD < \end{equation*}
@@ -80,6 +85,8 @@ Energy \DIFdelbegin \DIFdelFL{$E = mc^2$ }\DIFdelend \DIFaddbegin \DIFaddFL{$E =
 %DIFDELCMD < \[
 %%%
 %DIFDELCMD <   %%%
+%
+\DIFlinksnext%DIFAUXCMD
 \DIFdel{h(x) = \begin{cases}
     0 & x < 0 \\
     1 & x \geq 0
@@ -90,6 +97,8 @@ Energy \DIFdelbegin \DIFdelFL{$E = mc^2$ }\DIFdelend \DIFaddbegin \DIFaddFL{$E =
 %
 \begin{displaymath}%DIFAUXCMD
 %DIFDELCMD < \[ %%%
+%
+\DIFlinksnext%DIFAUXCMD
 \DIFdel{M = \begin{pmatrix} a & b \\ c & d \end{pmatrix}, \quad
    q = 1 \text{ if } x > 0} %
 \end{displaymath}%DIFAUXCMD
@@ -99,15 +108,19 @@ Energy \DIFdelbegin \DIFdelFL{$E = mc^2$ }\DIFdelend \DIFaddbegin \DIFaddFL{$E =
   \DIFadd{f(x) = \frac{a + d}{c} + \sqrt[4]{x} + \mathbf{w} \cdot \hat{n}}
 \end{equation}
 \begin{equation*}
-  \DIFadd{g''(x) = \left( x^{2m} + y_{i,k} \right) \sum\limits_{k=0}^{N} \bigl[ k \bigr]}
+  \DIFlinksnext%DIFAUXCMD
+\DIFadd{g''(x) = \left( x^{2m} + y_{i,k} \right) \sum\limits_{k=0}^{N} \bigl[ k \bigr]}
 \end{equation*}
 \[
-  \DIFadd{h(x) = \begin{cases}
+  \DIFlinksnext%DIFAUXCMD
+\DIFadd{h(x) = \begin{cases}
     0 & x < 0 \\
     \tfrac{1}{2} & x = 0 \\
     1 & x > 0
   \end{cases}}
 \]
-\[ \DIFadd{M = \begin{pmatrix} a & e \\ c & d \end{pmatrix}, \quad
+\[ %
+\DIFlinksnext%DIFAUXCMD
+\DIFadd{M = \begin{pmatrix} a & e \\ c & d \end{pmatrix}, \quad
    q = 1 \text{ when } x > 0} \]
 \DIFaddend \end{document}

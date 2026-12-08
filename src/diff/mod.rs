@@ -432,9 +432,10 @@ impl<'a> Differ<'a> {
                 let cx = Context {
                     float: cx.float || only,
                 };
+                let text = &src[range.clone()];
                 match side {
-                    Side::Old => self.out.open_deleted(cx),
-                    Side::New => self.out.open_added(cx),
+                    Side::Old => self.out.open_deleted(cx, text),
+                    Side::New => self.out.open_added(cx, text),
                 }
                 self.write_source(side, range);
                 self.out.close();
@@ -720,7 +721,7 @@ impl<'a> Differ<'a> {
         match (old, new) {
             (None, Some(space)) => {
                 self.out.begin_added(cx);
-                self.out.open_added(cx);
+                self.out.open_added(cx, space.text(self.new));
                 self.raw_new(space.span.clone());
                 self.out.close();
                 self.out.end_added(cx);

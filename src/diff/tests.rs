@@ -24,7 +24,7 @@ fn marks_citations_key_by_key() {
     let out = keys("See \\cite{a,b} and.\n", "See \\cite{a,c} and.\n");
     assert!(
         out.contains(
-            "\\DIFcitekeys{\\cite{a}\\DIFdelFL{\\cite{b}}\\DIFaddFL{\\cite{c}} }{%DIFAUXCMD\n"
+            "\\DIFcitekeys{\\cite{a}\\DIFlinksnext\\DIFdelFL{\\cite{b}}\\DIFlinksnext\\DIFaddFL{\\cite{c}} }{%DIFAUXCMD\n"
         ),
         "{out}"
     );
@@ -35,10 +35,13 @@ fn marks_citations_key_by_key() {
     );
     // Only added, only deleted, reordered.
     let out = keys("\\citep{a}.\n", "\\citep{a,b}.\n");
-    assert!(out.contains("{\\citep{a}\\DIFaddFL{\\citep{b}}}"), "{out}");
+    assert!(
+        out.contains("{\\citep{a}\\DIFlinksnext\\DIFaddFL{\\citep{b}}}"),
+        "{out}"
+    );
     let out = keys("\\parencite{a,b}.\n", "\\parencite{b}.\n");
     assert!(
-        out.contains("{\\DIFdelFL{\\parencite{a}}\\parencite{b}}"),
+        out.contains("{\\DIFlinksnext\\DIFdelFL{\\parencite{a}}\\parencite{b}}"),
         "{out}"
     );
     let out = keys("\\cite{a,b}.\n", "\\cite{b,a}.\n");

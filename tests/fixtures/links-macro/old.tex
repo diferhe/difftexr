@@ -1,0 +1,18 @@
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage[colorlinks]{hyperref}
+% \at makes a reference that difftexr does not see, and changed terms in
+% equations that use it are put inside markup. difftexr must treat them as
+% text that may have links. Only changed text has references, so green must
+% not be found in the output.
+\hypersetup{linkcolor=green}
+\newcommand\at[1]{_{\ref{#1}}}
+\begin{document}
+\section{Start}\label{sec:start}
+\section{End}\label{sec:end}
+The energy is
+\begin{equation}
+  E = m c^2 + q\at{sec:start} + r s t
+\end{equation}
+and the bound is \(x \leq y\at{sec:start}\).
+\end{document}

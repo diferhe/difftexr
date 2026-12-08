@@ -22,7 +22,9 @@ input_file: tests/fixtures/colours-generic-driver/new.tex
 \colorlet{DIF@delcolor}{red!70!black}
 \RequirePackage{cancel}
 \makeatletter
-\providecommand\DIFlinkcolor[1]{\DIF@linkcolor{#1}}
+\@ifundefined{ifDIF@linksnext}{\newif\ifDIF@linksnext}{}
+\ProvideDocumentCommand\DIFlinksnext{}{\global\DIF@linksnexttrue}
+\providecommand\DIFlinkcolor[1]{\ifDIF@linksnext\global\DIF@linksnextfalse\DIF@linkcolor{#1}\fi}
 \let\DIF@linkcolor\@gobble
 \def\DIF@linkcolor@set#1{\hypersetup{allcolors=#1}\ifcsname color_if_exist:nT\endcsname
   \csname color_if_exist:nT\endcsname{hyp/color/cite}{\hypersetup{citecolor=#1}}\fi}
@@ -55,6 +57,7 @@ input_file: tests/fixtures/colours-generic-driver/new.tex
 \ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\ifmmode\cancel{#1}\else #1\fi}}
 \makeatletter
 \AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFlinksnext\@empty
   \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
   \let\DIFdel\@gobble\let\DIFdelFL\@gobble
   \let\DIFaddbegin\@empty\let\DIFaddend\@empty
@@ -65,32 +68,58 @@ input_file: tests/fixtures/colours-generic-driver/new.tex
 %DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
 \begin{document}
 \section{Method}\label{sec:method}
-The \DIFdelbegin \DIFdel{first }\DIFdelend \DIFaddbegin \DIFadd{second }\DIFaddend method follows \DIFdelbegin \DIFdelFL{\cite{knuth} }\DIFdelend \DIFaddbegin \DIFaddFL{\cite{mittelbach} }\DIFaddend and \DIFdelbegin \DIFdel{Section}\DIFdelend \DIFaddbegin \DIFadd{Figure}\DIFaddend ~\DIFdelbegin \DIFdel{\ref{sec:method}}\DIFdelend \DIFaddbegin \DIFadd{\ref{fig:plot}}\DIFaddend .
+The \DIFdelbegin \DIFdel{first }\DIFdelend \DIFaddbegin \DIFadd{second }\DIFaddend method follows \DIFdelbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\cite{knuth} }\DIFdelend \DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\cite{mittelbach} }\DIFaddend and \DIFdelbegin \DIFdel{Section}\DIFdelend \DIFaddbegin \DIFadd{Figure}\DIFaddend ~\DIFdelbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFdel{\ref{sec:method}}\DIFdelend \DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFadd{\ref{fig:plot}}\DIFaddend .
 
-\section{Results of the \DIFdelbegin \DIFdel{old }\DIFdelend \DIFaddbegin \DIFadd{new }\DIFaddend run\DIFaddbegin \DIFadd{, see \ref{sec:method}}\DIFaddend }\label{sec:results}
+\section{Results of the \DIFdelbegin \DIFdel{old }\DIFdelend \DIFaddbegin \DIFadd{new }\DIFaddend run\DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFadd{, see \ref{sec:method}}\DIFaddend }\label{sec:results}
 The results are in \DIFdelbegin %DIFDELCMD < \href{https://example.org/old}{%%%
 \DIFdel{the old archive}%DIFDELCMD < } %%%
 \DIFdelend \DIFaddbegin \href{https://example.org/new}{\DIFadd{the new archive}} \DIFaddend and
 at \DIFdelbegin %DIFDELCMD < \url{https://old.example.org}%%%
 \DIFdelend \DIFaddbegin \url{https://new.example.org}\DIFaddend .
-The figure below agrees with \DIFdelbegin \DIFdel{Table~\ref{tab:data} and }\DIFdelend the data.
+The figure below agrees with \DIFdelbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFdel{Table~\ref{tab:data} and }\DIFdelend the data.
 \begin{figure}[h]
   \centering
   \fbox{A plot}
-  \caption{The \DIFdelbeginFL \DIFdelFL{old }\DIFdelendFL \DIFaddbeginFL \DIFaddFL{new }\DIFaddendFL plot, as in \DIFdelbeginFL \DIFdelFL{\cite{knuth}}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{\cite{mittelbach} and Table~\ref{tab:data}}\DIFaddendFL .}\label{fig:plot}
+  \caption{The \DIFdelbeginFL \DIFdelFL{old }\DIFdelendFL \DIFaddbeginFL \DIFaddFL{new }\DIFaddendFL plot, as in \DIFdelbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\cite{knuth}}\DIFdelendFL \DIFaddbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\cite{mittelbach} and Table~\ref{tab:data}}\DIFaddendFL .}\label{fig:plot}
 \end{figure}
 \begin{table}[h]
   \centering
   \begin{tabular}{l}
-    One, as in \DIFdelbeginFL \DIFdelFL{Section}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{Figure}\DIFaddendFL ~\DIFdelbeginFL \DIFdelFL{\ref{sec:method}
-  }\DIFdelendFL \DIFaddbeginFL \DIFaddFL{\ref{fig:plot}
+    One, as in \DIFdelbeginFL \DIFdelFL{Section}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{Figure}\DIFaddendFL ~\DIFdelbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\ref{sec:method}
+  }\DIFdelendFL \DIFaddbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\ref{fig:plot}
   }\DIFaddendFL \end{tabular}
   \caption{Data}\label{tab:data}
 \end{table}
 \begin{equation}\label{eq:energy}
-  E = m c^2 + p v + q_{\DIFdelbeginFL \DIFdelFL{\ref{sec:method}}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{\ref{sec:results}}\DIFaddendFL } + r s t
+  E = m c^2 + p v + q_{\DIFdelbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFdelFL{\ref{sec:method}}\DIFdelendFL \DIFaddbeginFL %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\ref{sec:results}}\DIFaddendFL } + r s t
 \end{equation}
-The equation holds for every \DIFdelbegin \DIFdelFL{\(x\)}\DIFdelend \DIFaddbegin \DIFaddFL{\(x \neq \ref{eq:energy}\)}\DIFaddend .
+The equation holds for every \DIFdelbegin \DIFdelFL{\(x\)}\DIFdelend \DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\(x \neq \ref{eq:energy}\)}\DIFaddend .
 
 \begin{thebibliography}{9}
 \bibitem{knuth} D. E. Knuth. \emph{The TeXbook}. Addison-Wesley, 1984.
