@@ -274,8 +274,8 @@ cli_enum!(CitationArg => difftexr::CitationMarkup {
 });
 
 cli_enum!(GraphicsArg => difftexr::GraphicsMarkup {
-    /// Frame a new image, or one whose file changed, in blue. An image whose
-    /// file was only renamed gets no frame.
+    /// Frame a new image, or one whose file changed, in the colour of added
+    /// text. An image whose file was only renamed gets no frame.
     NewOnly,
     /// Also show the old image, crossed out, next to a new one whose file
     /// changed. This needs --output, because the old images are copied next

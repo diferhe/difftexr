@@ -60,10 +60,11 @@ input_file: tests/fixtures/graphics-renames/new/main.tex
   \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
 \makeatother
 %DIF GRAPHICS PREAMBLE (difftexr)
-% A new or changed image gets a blue frame. The frame is drawn on top of the
-% image, inside its edges, and takes no space, so the layout stays as it
-% would be without markup. The image and the frame make one box, so that,
-% for example, a superscript after the image still belongs to the image.
+% A new or changed image gets a frame in the colour of added text. The frame
+% is drawn on top of the image, inside its edges, and takes no space, so the
+% layout stays as it would be without markup. The image and the frame make
+% one box, so that, for example, a superscript after the image still belongs
+% to the image.
 % Images with a width or a total height of 2pt or less get no frame.
 \makeatletter
 \newsavebox\DIF@graphicsbox
@@ -77,7 +78,7 @@ input_file: tests/fixtures/graphics-renames/new/main.tex
       \ifdim\dimexpr\ht\DIF@graphicsbox+\dp\DIF@graphicsbox\relax>2pt
         \llap{\smash{%
           \begingroup
-          \color{blue}\fboxrule=1pt\fboxsep=-1pt
+          \color{DIF@addcolor}\fboxrule=1pt\fboxsep=-1pt
           \fbox{\phantom{\usebox\DIF@graphicsbox}}%
           \endgroup}}%
       \fi
@@ -93,8 +94,9 @@ input_file: tests/fixtures/graphics-renames/new/main.tex
 \newcommand\DIFgraphicsnext{\DIF@graphicsnext}
 \long\def\DIF@graphicsnext#1\DIFaddFL#2{#1\DIFaddFL{\DIFgraphicsnew{#2}}}
 % \DIFgraphicsboth{OLD} works like \DIFgraphicsnext, and also shows the old
-% image OLD before the new one, crossed out in red. OLD is a call of
-% \DIFgraphicsold, which loads the old image at the height of the new one.
+% image OLD before the new one, crossed out in the colour of deleted text.
+% OLD is a call of \DIFgraphicsold, which loads the old image at the height
+% of the new one.
 % If the two images together are wider than the line, both are scaled down.
 \newcommand\DIFgraphicsboth[1]{\DIF@graphicsboth{#1}}
 \long\def\DIF@graphicsboth#1#2\DIFaddFL#3{#2\DIFaddFL{\DIFgraphicspair{#1}{#3}}}
@@ -127,9 +129,10 @@ input_file: tests/fixtures/graphics-renames/new/main.tex
     \usebox\DIF@pairbox
   \fi
   \endgroup}
-% Sets the old image with a red frame and a red cross over it, without
-% changing its size. The cross is drawn in a square as wide as the image and
-% then stretched to its height, so that vertical lines keep their width.
+% Sets the old image with a frame and a cross over it in the colour of
+% deleted text, without changing its size. The cross is drawn in a square as
+% wide as the image and then stretched to its height, so that vertical lines
+% keep their width.
 \newcommand\DIF@crossed{%
   \usebox\DIF@oldbox
   \ifdim\wd\DIF@oldbox>2pt
@@ -138,7 +141,7 @@ input_file: tests/fixtures/graphics-renames/new/main.tex
         \resizebox{\wd\DIF@oldbox}{\dimexpr\ht\DIF@oldbox+\dp\DIF@oldbox\relax}{%
           \begingroup
           \setlength\unitlength{\wd\DIF@oldbox}%
-          \color{red}\linethickness{1pt}%
+          \color{DIF@delcolor}\linethickness{1pt}%
           \begin{picture}(1,1)
             \put(0,0){\framebox(1,1){}}
             \put(0,0){\line(1,1){1}}

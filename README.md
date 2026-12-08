@@ -78,7 +78,7 @@ Options:
   [Fine markup in equations](#fine-markup-in-equations).
 - `--graphics-markup new-only|both|none`: how changed images look. With
   `new-only` (the default), a new image, or one whose file changed, gets a
-  blue frame, also when its `\includegraphics` line stayed the same. See
+  frame in the colour of added text, also when its `\includegraphics` line stayed the same. See
   [Figures](#figures). `both` also shows the old image, crossed out, next to
   the new one. `none` compares images as text only.
 - `--text-command NAME`: a macro of your document whose argument is text,
@@ -243,10 +243,10 @@ Like `git diff`, which says when a binary file changed, difftexr compares the
 files that `\includegraphics` loads in each version, by their contents. With
 `--git`, the old files come from that revision.
 
-- An image whose file changed gets a blue frame, and the old command is kept
-  as deleted, so that `latexrevise` gives back both versions. The frame is
-  drawn on top of the image and takes no space, so the layout does not
-  change.
+- An image whose file changed gets a frame in the colour of added text, and
+  the old command is kept as deleted, so that `latexrevise` gives back both
+  versions. The frame is drawn on top of the image and takes no space, so
+  the layout does not change.
 - A new image, or one whose options changed, gets a frame too.
 - An image whose file was only renamed (`git mv a.pdf b.pdf`, and the line
   now says `b`) gets no frame. One that was renamed and changed gets one.
