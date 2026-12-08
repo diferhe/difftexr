@@ -6,7 +6,7 @@
 //! tree puts both groups under `\x`, while TeX's definition ends after `{a}`
 //! and runs `{b}`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::lex::{self, Token, TokenKind};
@@ -192,6 +192,7 @@ pub(super) fn regions(src: &str) -> Regions {
         src,
         tokens: &tokens,
         declared: declared_conditionals(src, &tokens),
+        classified: HashMap::new(),
         regions: Regions::default(),
         letter_at: false,
         groups: Vec::new(),
@@ -216,6 +217,9 @@ struct Skipped {
     /// This is true if a name inside may or may not be a conditional, or if
     /// the branch does not end.
     uncertain: bool,
+    /// This is true if a name inside was taken for a conditional without
+    /// knowing that it is one.
+    guessed: bool,
     /// This is true if a `\else` or `\fi` ended the branch, and false if the
     /// source ended first.
     ended: bool,
@@ -224,9 +228,13 @@ struct Skipped {
 struct Scan<'a> {
     src: &'a str,
     tokens: &'a [Token],
-    /// These are the names, such as `ifdraft`, that `\newif` declares in the
-    /// source.
+    /// These are the names, such as `ifdraft`, that `\newif` or `\let`
+    /// declares as conditionals in the source.
     declared: HashSet<&'a str>,
+    /// This says for each name that starts with `if`, and that is neither
+    /// one of TeX's conditionals nor declared, whether it was taken for a
+    /// conditional.
+    classified: HashMap<&'a str, bool>,
     regions: Regions,
     /// This is true after `\makeatletter`, when `@` is a letter in names.
     letter_at: bool,
@@ -280,7 +288,7 @@ impl<'a> Scan<'a> {
 
     /// Handles the command `name` at token `i`, whose name ends before token
     /// `after`, and returns the next token to look at.
-    fn command(&mut self, i: usize, name: &str, after: usize) -> usize {
+    fn command(&mut self, i: usize, name: &'a str, after: usize) -> usize {
         let start = self.tokens[i].span.start;
         if PRIMITIVE_DEFINERS.contains(&name) {
             let end = self.primitive_definition_end(after);
@@ -403,11 +411,25 @@ impl<'a> Scan<'a> {
     /// counts only if a `\else` or `\fi` follows that could end it. Otherwise,
     /// like the `\iff` of amsmath, it would leave the rest of the source
     /// uncertain.
-    fn is_conditional(&self, name: &str, after: usize) -> bool {
+    fn is_conditional(&mut self, name: &'a str, after: usize) -> bool {
         if CONDITIONALS.contains(&name) || self.declared.contains(name) {
             return true;
         }
-        name.starts_with("if") && !NOT_CONDITIONALS.contains(&name) && self.skip(after).ended
+        if !name.starts_with("if") || NOT_CONDITIONALS.contains(&name) {
+            return false;
+        }
+        // A name means the same everywhere, so it is looked up once. The
+        // lookahead assumes that the name is not a conditional, and finds
+        // out whether a `\else` or `\fi` still follows that could end it.
+        // A lookahead that had to guess whether another name inside is a
+        // conditional proves nothing, so the name counts as one then.
+        if let Some(&known) = self.classified.get(name) {
+            return known;
+        }
+        let skipped = self.skip_assuming(after, Some(name));
+        let conditional = skipped.ended || skipped.guessed;
+        self.classified.insert(name, conditional);
+        conditional
     }
 
     /// Returns the token after the body of the loop `name`, whose name ends
@@ -420,8 +442,9 @@ impl<'a> Scan<'a> {
             // group, another loop or a statement that ends with `;`.
             "foreach" | "pgfplotsforeachungrouped" => {
                 let limit = self.enclosing_group_end(after);
-                let keyword = (after..limit)
-                    .find(|&i| self.is(i, TokenKind::Word) && self.text(i) == "in")?;
+                let keyword = self.find_outside_groups(after, limit, true, |i| {
+                    self.is(i, TokenKind::Word) && self.text(i) == "in"
+                })?;
                 let list = self.operand_end(keyword + 1)?;
                 self.statement_end(list, limit)
             }
@@ -436,17 +459,46 @@ impl<'a> Scan<'a> {
                 operands(4, next)
             }
             // `\loop ... \repeat`
-            "loop" => (after..self.tokens.len())
-                .find(|&i| self.name(i) == Some("repeat"))
+            "loop" => self
+                .find_outside_groups(after, self.tokens.len(), false, |i| {
+                    self.name(i) == Some("repeat")
+                })
                 .map(|i| i + 1),
             // `\@for \x := list \do {body}`
             "@for" | "@tfor" => {
                 let limit = self.enclosing_group_end(after);
-                let keyword = (after..limit).find(|&i| self.name(i) == Some("do"))?;
+                let keyword =
+                    self.find_outside_groups(after, limit, false, |i| self.name(i) == Some("do"))?;
                 self.operand_end(keyword + 1)
             }
             _ => None,
         }
+    }
+
+    /// Returns the first token from `from` up to `limit` for which `wanted`
+    /// is true, outside groups and, if `skip_options` is true, outside
+    /// optional arguments in brackets. TeX finds the delimiter of a macro
+    /// argument the same way, at the outer level of braces.
+    fn find_outside_groups(
+        &self,
+        from: usize,
+        limit: usize,
+        skip_options: bool,
+        wanted: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        let mut i = from;
+        while i < limit {
+            if self.is(i, TokenKind::BeginGroup) {
+                i = self.group_end(i)?;
+            } else if skip_options && self.is_other(i, "[") {
+                i = self.optional_end(i)?;
+            } else if wanted(i) {
+                return Some(i);
+            } else {
+                i += 1;
+            }
+        }
+        None
     }
 
     /// Returns the token after the body of a `\foreach` that starts at token
@@ -456,10 +508,10 @@ impl<'a> Scan<'a> {
         if self.is(next, TokenKind::BeginGroup) {
             return self.group_end(next);
         }
-        if let Some((name, after)) = self.control_sequence(next)
-            && LOOPS.contains(&name)
-        {
-            return self.loop_end(name, after);
+        // PGF treats only another `\foreach` as a body of its own. Any other
+        // body runs up to the `;`.
+        if let Some(("foreach", after)) = self.control_sequence(next) {
+            return self.loop_end("foreach", after);
         }
         let mut depth = 0usize;
         for i in next..limit {
@@ -532,6 +584,13 @@ impl<'a> Scan<'a> {
     /// TeX also does not treat `\verb` specially while it skips, so the
     /// names inside verbatim tokens count too.
     fn skip(&self, from: usize) -> Skipped {
+        self.skip_assuming(from, None)
+    }
+
+    /// Skips like [`Scan::skip`], but takes `ordinary`, if given, for a name
+    /// that is not a conditional. This tests whether a name could be a
+    /// conditional: if it is not one, its other uses do not count either.
+    fn skip_assuming(&self, from: usize, ordinary: Option<&str>) -> Skipped {
         let mut depth = 0usize;
         let mut uncertain = false;
         for i in from..self.tokens.len() {
@@ -557,12 +616,17 @@ impl<'a> Scan<'a> {
                             // read commands or groups in it.
                             cut: self.src[end..token.span.end].contains(['\\', '{', '}', '%']),
                             uncertain,
+                            guessed: uncertain,
                             ended: true,
                         };
                     }
                     "fi" => depth -= 1,
+                    _ if Some(name) == ordinary => {}
                     _ if CONDITIONALS.contains(&name) || self.declared.contains(name) => {
                         depth += 1;
+                    }
+                    _ if self.classified.contains_key(name) => {
+                        depth += usize::from(self.classified[name]);
                     }
                     _ if name.starts_with("if")
                         && !NOT_CONDITIONALS.contains(&name)
@@ -583,6 +647,7 @@ impl<'a> Scan<'a> {
             at_else: false,
             cut: false,
             uncertain: true,
+            guessed: uncertain,
             ended: false,
         }
     }
@@ -801,12 +866,14 @@ impl<'a> Scan<'a> {
 }
 
 /// Returns the names, such as `ifdraft` or `if@draft`, that `\newif` declares
-/// in `src`. A name may contain `@`, which the lexer splits off, so it is read
+/// in `src`, and the names that start with `if` and that `\let` defines, as in
+/// `\let\ifcustom\iffalse`. A name may contain `@`, which the lexer splits off, so it is read
 /// from the source up to the first byte that is neither a letter nor `@`.
 fn declared_conditionals<'a>(src: &'a str, tokens: &[Token]) -> HashSet<&'a str> {
     let mut names = HashSet::new();
     for (i, token) in tokens.iter().enumerate() {
-        if token.kind != TokenKind::ControlWord || &src[token.span.clone()] != "\\newif" {
+        let command = &src[token.span.clone()];
+        if token.kind != TokenKind::ControlWord || !matches!(command, "\\newif" | "\\let") {
             continue;
         }
         let Some(next) = tokens[i + 1..]
@@ -823,7 +890,10 @@ fn declared_conditionals<'a>(src: &'a str, tokens: &[Token]) -> HashSet<&'a str>
             .bytes()
             .take_while(|b| b.is_ascii_alphabetic() || *b == b'@')
             .count();
-        names.insert(&src[start..start + len]);
+        let name = &src[start..start + len];
+        if command == "\\newif" || name.starts_with("if") {
+            names.insert(name);
+        }
     }
     names
 }

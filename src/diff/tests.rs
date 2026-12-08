@@ -639,7 +639,11 @@ mod images {
             ),
         ] {
             let (_, _, result) = compare(old, new, &files, &files, GraphicsMarkup::NewOnly);
-            assert!(!result.text.contains("\\DIFgraphicsnext%"), "{}", result.text);
+            assert!(
+                !result.text.contains("\\DIFgraphicsnext%"),
+                "{}",
+                result.text
+            );
         }
         // A copy that the old version did not have is framed.
         let (_, _, result) = compare(
@@ -649,6 +653,11 @@ mod images {
             &files,
             GraphicsMarkup::NewOnly,
         );
-        assert_eq!(result.text.matches("\\DIFgraphicsnext%").count(), 1, "{}", result.text);
+        assert_eq!(
+            result.text.matches("\\DIFgraphicsnext%").count(),
+            1,
+            "{}",
+            result.text
+        );
     }
 }

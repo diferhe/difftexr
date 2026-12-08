@@ -647,6 +647,53 @@ mod tests {
     }
 
     #[test]
+    fn loop_syntax_is_read_as_tex_and_pgf_read_it() {
+        // The `\repeat` inside a group does not end the loop.
+        assert_eq!(
+            listed(
+                "\\loop \\def\\unused{\\repeat}\\includegraphics{a}\\ifnum\\n<2 \\repeat\n\\includegraphics{f}"
+            ),
+            [("a".to_owned(), false), ("f".to_owned(), true)]
+        );
+        // A body that starts with another loop than `\foreach` runs up to the `;`.
+        assert_eq!(
+            listed(
+                "\\foreach \\x in {1,2} \\multido{}{2}{x} \\includegraphics{a};\n\\includegraphics{f}"
+            ),
+            [("a".to_owned(), false), ("f".to_owned(), true)]
+        );
+        // An `in` inside the options is not the keyword.
+        assert_eq!(
+            listed(
+                "\\foreach \\x [remember=\\x as \\p (initially {in {a}{b}})] in {1,2} {\\includegraphics{a}}\n\\includegraphics{f}"
+            ),
+            [("a".to_owned(), false), ("f".to_owned(), true)]
+        );
+    }
+
+    #[test]
+    fn a_guess_about_a_nested_name_does_not_hide_a_conditional() {
+        // `\let` declares a conditional, whose value is not known.
+        assert_eq!(
+            listed(
+                "\\let\\ifcustom\\iffalse \\ifcustom \\includegraphics{a}\\fi\n\\includegraphics{f}"
+            ),
+            [("a".to_owned(), false), ("f".to_owned(), true)]
+        );
+        // An unknown name whose lookahead had to guess counts as a conditional.
+        assert_eq!(
+            listed("\\ifcustom \\includegraphics{a} \\ifhelper \\fi\n\\includegraphics{f}"),
+            [("a".to_owned(), false), ("f".to_owned(), false)]
+        );
+    }
+
+    #[test]
+    fn many_uses_of_an_unknown_name_are_looked_up_once() {
+        let body = format!("{}\\includegraphics{{f}}", "\\ifhelper ".repeat(20_000));
+        assert_eq!(listed(&body), [("f".to_owned(), true)]);
+    }
+
+    #[test]
     fn definitions_of_symbols_and_active_characters_end_with_their_body() {
         for body in ["\\def\\1{x}", "\\def\\,{x}", "\\def~{x}", "\\gdef\\@{x}"] {
             assert_eq!(
