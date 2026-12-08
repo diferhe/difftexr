@@ -948,6 +948,28 @@ fn frames_images_whose_files_changed_since_a_git_revision() {
         ],
     ));
     assert_eq!(fs::read_to_string(&copies[0]).unwrap(), "one");
+
+    // A directory for copies that is a symbolic link is not written into.
+    #[cfg(unix)]
+    {
+        fs::remove_dir_all(dir.0.join("out/difftexr-graphics")).unwrap();
+        fs::create_dir(dir.0.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink("../elsewhere", dir.0.join("out/difftexr-graphics")).unwrap();
+        let refused = difftexr(
+            &dir.0,
+            &[
+                "--git",
+                "HEAD",
+                "--graphics-markup",
+                "both",
+                "main.tex",
+                "-o",
+                "out/diff.tex",
+            ],
+        );
+        assert!(!refused.status.success());
+        assert_eq!(fs::read_dir(dir.0.join("elsewhere")).unwrap().count(), 0);
+    }
 }
 
 #[test]
