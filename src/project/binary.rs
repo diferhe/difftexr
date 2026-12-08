@@ -33,6 +33,29 @@ impl fmt::Display for FileError {
 
 impl std::error::Error for FileError {}
 
+/// This says what is at a path, as far as finding an image needs to know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Probe {
+    File,
+    Missing,
+    /// Something is there that cannot be read as an image file. The text
+    /// says why.
+    Unsupported(String),
+    /// Looking failed. The text says why.
+    Error(String),
+}
+
+impl<T> From<Result<T, FileError>> for Probe {
+    fn from(result: Result<T, FileError>) -> Self {
+        match result {
+            Ok(_) => Probe::File,
+            Err(FileError::NotFound) => Probe::Missing,
+            Err(FileError::Unsupported(reason)) => Probe::Unsupported(reason),
+            Err(FileError::Read(error)) => Probe::Error(error.to_string()),
+        }
+    }
+}
+
 /// What `git cat-file --batch-check` says about one object name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Entry {

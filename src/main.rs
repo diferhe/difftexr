@@ -349,6 +349,21 @@ impl Files for OldRoot {
             self.rest.open_binary(path)
         }
     }
+
+    fn probe(&self, paths: &[&Path]) -> Vec<project::Probe> {
+        let rest: Vec<&Path> = paths.iter().copied().filter(|p| *p != self.root).collect();
+        let mut found = self.rest.probe(&rest).into_iter();
+        paths
+            .iter()
+            .map(|path| {
+                if *path == self.root {
+                    project::Probe::File
+                } else {
+                    found.next().unwrap_or(project::Probe::Missing)
+                }
+            })
+            .collect()
+    }
 }
 
 /// Where one version of the document comes from.

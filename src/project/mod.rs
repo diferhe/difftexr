@@ -8,7 +8,7 @@
 
 mod binary;
 
-pub use binary::{ChildReader, FileError};
+pub use binary::{ChildReader, FileError, Probe};
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
@@ -29,6 +29,16 @@ pub trait Files {
 
     /// Opens a file as bytes, such as an image, and streams it.
     fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError>;
+
+    /// Says for each path whether a file is there, as for [`Files::read`].
+    /// This opens each file in turn, which a source that can answer for many
+    /// paths at once does better.
+    fn probe(&self, paths: &[&Path]) -> Vec<Probe> {
+        paths
+            .iter()
+            .map(|path| Probe::from(self.open_binary(path)))
+            .collect()
+    }
 }
 
 /// Files on the disk, relative to a directory.
@@ -227,54 +237,119 @@ impl Files for GitRevision {
     }
 
     fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError> {
-        let path = self
-            .repository_path(path)
-            .map_err(|error| FileError::Unsupported(error.to_string()))?;
-        let name = |path: &str| format!("{}:{path}", self.commit);
-        let entry = binary::batch_check(&self.top, &[name(&path)])?.remove(0);
-        let (mode, kind, id) = match entry {
-            binary::Entry::Object { mode, kind, id } => (mode, kind, id),
-            binary::Entry::Submodule => {
-                return Err(FileError::Unsupported(format!("{path} is a submodule")));
-            }
-            binary::Entry::Missing => {
-                // Git does not follow a symbolic link or enter a submodule on the
-                // way to a file, as the disk would. A path through one is not
-                // known to be missing.
-                let ancestors: Vec<&str> = path
-                    .match_indices('/')
-                    .map(|(slash, _)| &path[..slash])
-                    .collect();
-                if !ancestors.is_empty() {
-                    let names: Vec<String> = ancestors.iter().map(|a| name(a)).collect();
-                    let entries = binary::batch_check(&self.top, &names)?;
-                    for (ancestor, entry) in ancestors.iter().zip(entries) {
-                        let special = match entry {
-                            binary::Entry::Submodule => true,
-                            binary::Entry::Object { mode, .. } => {
-                                mode == "120000" || mode == "160000"
-                            }
-                            binary::Entry::Missing => false,
-                        };
-                        if special {
-                            return Err(FileError::Unsupported(format!(
-                                "{path} lies under {ancestor}, which is a symbolic link or a submodule in git"
-                            )));
-                        }
-                    }
+        let id = self.blobs(&[path]).remove(0)?;
+        Ok(Box::new(binary::open_blob(&self.top, &id)?))
+    }
+
+    fn probe(&self, paths: &[&Path]) -> Vec<Probe> {
+        self.blobs(paths).into_iter().map(Probe::from).collect()
+    }
+}
+
+impl GitRevision {
+    /// Finds the blob of each path in the commit, asking git about all of
+    /// them at once.
+    fn blobs(&self, paths: &[&Path]) -> Vec<Result<String, FileError>> {
+        let mut results: Vec<Result<String, FileError>> = Vec::with_capacity(paths.len());
+        let mut asked = Vec::new();
+        for path in paths {
+            match self.repository_path(path) {
+                // Names go to git one per line, so a line break cannot be sent.
+                Ok(path) if path.contains(['\n', '\r']) => {
+                    results.push(Err(FileError::Unsupported(
+                        "a path with a line break cannot be read from git".to_owned(),
+                    )))
                 }
-                return Err(FileError::NotFound);
+                Ok(path) => {
+                    asked.push((results.len(), path));
+                    results.push(Err(FileError::NotFound));
+                }
+                Err(error) => results.push(Err(FileError::Unsupported(error.to_string()))),
+            }
+        }
+        let name = |path: &str| format!("{}:{path}", self.commit);
+        let names: Vec<String> = asked.iter().map(|(_, path)| name(path)).collect();
+        let entries = match binary::batch_check(&self.top, &names) {
+            Ok(entries) => entries,
+            Err(error) => {
+                let message = error.to_string();
+                for (index, _) in &asked {
+                    results[*index] = Err(failed(&message));
+                }
+                return results;
             }
         };
-        match (mode.as_str(), kind.as_str()) {
-            ("120000", _) => Err(FileError::Unsupported(format!(
-                "{path} is a symbolic link in git"
-            ))),
-            (_, "blob") => Ok(Box::new(binary::open_blob(&self.top, &id)?)),
-            (_, "tree") => Err(FileError::Unsupported(format!("{path} is a directory"))),
-            _ => Err(FileError::Unsupported(format!("{path} is a submodule"))),
+        let mut missing = Vec::new();
+        for ((index, path), entry) in asked.iter().zip(entries) {
+            results[*index] = match entry {
+                binary::Entry::Object { mode, kind, id } => match (mode.as_str(), kind.as_str()) {
+                    ("120000", _) => Err(FileError::Unsupported(format!(
+                        "{path} is a symbolic link in git"
+                    ))),
+                    (_, "blob") => Ok(id),
+                    (_, "tree") => Err(FileError::Unsupported(format!("{path} is a directory"))),
+                    _ => Err(FileError::Unsupported(format!("{path} is a submodule"))),
+                },
+                binary::Entry::Submodule => {
+                    Err(FileError::Unsupported(format!("{path} is a submodule")))
+                }
+                binary::Entry::Missing => {
+                    missing.push((*index, path));
+                    Err(FileError::NotFound)
+                }
+            };
         }
+        // Git does not follow a symbolic link or enter a submodule on the way
+        // to a file, as the disk would. A path through one is not known to be
+        // missing.
+        let mut ancestors: Vec<&str> = missing
+            .iter()
+            .flat_map(|(_, path)| path.match_indices('/').map(|(slash, _)| &path[..slash]))
+            .collect();
+        ancestors.sort_unstable();
+        ancestors.dedup();
+        if ancestors.is_empty() {
+            return results;
+        }
+        let names: Vec<String> = ancestors.iter().map(|a| name(a)).collect();
+        let entries = match binary::batch_check(&self.top, &names) {
+            Ok(entries) => entries,
+            Err(error) => {
+                let message = error.to_string();
+                for (index, _) in &missing {
+                    results[*index] = Err(failed(&message));
+                }
+                return results;
+            }
+        };
+        let special: Vec<&str> = ancestors
+            .iter()
+            .zip(entries)
+            .filter(|(_, entry)| match entry {
+                binary::Entry::Submodule => true,
+                binary::Entry::Object { mode, .. } => mode == "120000" || mode == "160000",
+                binary::Entry::Missing => false,
+            })
+            .map(|(ancestor, _)| *ancestor)
+            .collect();
+        for (index, path) in missing {
+            if let Some(ancestor) = special
+                .iter()
+                .find(|a| path.starts_with(**a) && path[a.len()..].starts_with('/'))
+            {
+                results[index] = Err(FileError::Unsupported(format!(
+                    "{path} lies under {ancestor}, which is a symbolic link or a submodule in git"
+                )));
+            }
+        }
+        results
     }
+}
+
+/// Returns a read error with `message`, for each path of a batch that
+/// failed.
+fn failed(message: &str) -> FileError {
+    FileError::Read(io::Error::other(message.to_owned()))
 }
 
 /// Runs git in `dir` and returns its output.

@@ -3,13 +3,15 @@
 //!
 //! [`occurrences`] lists each `\includegraphics` that is written out in the
 //! source, where it stands, and says whether its file can be found from the
-//! source alone. Finding the file that each one loads, and comparing its
-//! contents, comes later.
+//! source alone. [`resolve`] finds the file that each one loads and hashes
+//! its contents.
 
 mod occurrences;
 mod regions;
+mod resolve;
 
 pub use occurrences::occurrences;
+pub use resolve::{Digest, Resolution, Resolved, resolve};
 
 use std::ops::Range;
 
