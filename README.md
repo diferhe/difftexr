@@ -233,7 +233,9 @@ files that `\includegraphics` loads in each version, by their contents. With
 difftexr looks for a file the way graphicx does: for each extension in turn,
 in the main file's directory and then in each `\graphicspath` directory. It
 follows the lists of both pdfTeX and XeTeX and only uses a file that both
-would load. An image is compared as text only, as before, when:
+would load. The file of an image is not compared in the cases below. An added
+image, or one whose line changed, is still framed if markup can go around it,
+but a file that changed under an unchanged line is not noticed:
 
 - its name or the graphics settings use macros, or the settings change in
   the body, in a group or in a hook such as `\AtBeginDocument`,

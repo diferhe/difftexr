@@ -18,7 +18,8 @@ use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use notify_debouncer_full::new_debouncer;
-use notify_debouncer_full::notify::RecursiveMode;
+use notify_debouncer_full::notify::event::ModifyKind;
+use notify_debouncer_full::notify::{EventKind, RecursiveMode};
 
 /// Compare two versions of a LaTeX document and write a document that shows
 /// the changes.
@@ -782,7 +783,6 @@ fn watch(
         .collect();
     let mut sources: HashSet<PathBuf> = main_files.iter().map(|p| canonical(p)).collect();
     let mut last_written: Option<(String, Option<LineMap>)> = None;
-    let mut first = true;
 
     loop {
         let started = Instant::now();
@@ -805,6 +805,8 @@ fn watch(
         // as the output appears cannot be missed.
         let mut has_unwatched = false;
         let mut newly_watched = false;
+        // A directory that is gone has lost its watch.
+        watched_directories.retain(|d: &PathBuf| d.is_dir());
         for file in &sources {
             // A file in a directory that does not exist yet, such as an image
             // that the search looked for, is watched through the nearest
@@ -850,9 +852,6 @@ fn watch(
         // A directory that is watched only now may have changed between the
         // comparison and its watch, for example when it was created with a
         // file in it. Comparing once more closes that gap.
-        if std::mem::take(&mut first) {
-            newly_watched = false;
-        }
         if newly_watched {
             continue;
         }
@@ -887,8 +886,22 @@ fn watch(
                     continue;
                 }
             };
+            // A watched directory that was removed or renamed loses its watch.
+            // It is registered again if it comes back.
+            for event in &events {
+                if matches!(
+                    event.kind,
+                    EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+                ) {
+                    let gone: Vec<PathBuf> = event.paths.iter().map(|p| canonical(p)).collect();
+                    watched_directories.retain(|d: &PathBuf| !gone.contains(&canonical(d)));
+                }
+            }
+            // Reading a file is not a change. The comparison reads every
+            // source itself, so counting reads would start it again and again.
             let relevant = events
                 .iter()
+                .filter(|event| !matches!(event.kind, EventKind::Access(_)))
                 .flat_map(|event| &event.paths)
                 .map(|path| canonical(path))
                 .any(|path| {

@@ -535,6 +535,47 @@ mod images {
     }
 
     #[test]
+    fn renames_and_unknown_copies_do_not_hide_frames() {
+        // A copy in a loop, whose file is unknown, does not hide the change
+        // of an ordinary copy.
+        let body = "{\\multido{}{2}{\\includegraphics{fig}}}\n\nA \\includegraphics{fig} b.";
+        let (_, _, result) = compare(
+            body,
+            body,
+            &[("fig.png", "old")],
+            &[("fig.png", "new")],
+            GraphicsMarkup::NewOnly,
+        );
+        let text = &result.text[result.text.find("\\begin{document}").unwrap()..];
+        assert_eq!(text.matches("\\DIFgraphicsnext").count(), 1, "{text}");
+
+        // An unchanged image with the same contents does not use up the
+        // rename of another one.
+        let same = [("a.png", "x"), ("b.png", "x"), ("c.png", "x")];
+        let (_, _, result) = compare(
+            "A \\includegraphics{a}\n\nB \\includegraphics{b}",
+            "A \\includegraphics{a}\n\nB \\includegraphics{c}",
+            &same,
+            &same,
+            GraphicsMarkup::NewOnly,
+        );
+        let text = &result.text[result.text.find("\\begin{document}").unwrap()..];
+        assert!(!text.contains("\\DIFgraphicsnext"), "{text}");
+
+        // A deleted image elsewhere does not hide the frame of an added copy
+        // of an image that stays.
+        let (_, _, result) = compare(
+            "A \\includegraphics{a}\n\nB \\includegraphics{b}",
+            "New \\includegraphics{a}\n\nA \\includegraphics{a}",
+            &same,
+            &same,
+            GraphicsMarkup::NewOnly,
+        );
+        let text = &result.text[result.text.find("\\begin{document}").unwrap()..];
+        assert_eq!(text.matches("\\DIFgraphicsnext").count(), 1, "{text}");
+    }
+
+    #[test]
     fn images_in_mathematics_are_not_framed() {
         let body = "$x \\includegraphics{fig}$";
         let (_, _, result) = compare(

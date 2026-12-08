@@ -10,9 +10,10 @@
 //!   loads a file with other contents, or none was found for it. Images with
 //!   the same signature load the same file, so any of them will do.
 //! - **Added text.** The image is framed, unless it only renames an old
-//!   image: one with the same command, star and options whose file has the
-//!   same contents, and whose own name no longer occurs in the new version.
-//!   Each old image is taken for one rename at most.
+//!   image: its own name is new, and the old image has the same command,
+//!   star and options, a file with the same contents, and a name that no
+//!   longer occurs in the new version. Each old image is taken for one
+//!   rename at most.
 //!
 //! An image gets no mark if markup cannot be written around it (see
 //! [`Occurrence::markable`]).
@@ -54,17 +55,28 @@ impl Marks {
         let old_file = |o: &Occurrence| graphics.old.get(&o.command_span.start);
         let new_file = |o: &Occurrence| graphics.new.get(&o.command_span.start);
 
-        // The file of the first old image with each signature.
+        // The file of an old image with each signature. A file that is known,
+        // or known to be missing, wins over one that is not, such as the file
+        // of a copy in a loop.
+        let is_known = |file: Option<&Resolution>| {
+            matches!(
+                file,
+                Some(Resolution::Resolved { .. } | Resolution::Missing)
+            )
+        };
         let mut by_signature: HashMap<&Signature, Option<&Resolution>> = HashMap::new();
         for o in &old_list {
-            by_signature
-                .entry(&o.signature)
-                .or_insert_with(|| old_file(o));
+            let file = old_file(o);
+            let entry = by_signature.entry(&o.signature).or_insert(file);
+            if is_known(file) && !is_known(*entry) {
+                *entry = file;
+            }
         }
         // Old images that a new image may rename: their name no longer
         // occurs, and their file is known. They are kept by everything that
         // a rename keeps, and each is used once.
         let new_names: HashSet<&str> = new_list.iter().map(|n| n.signature.name.as_str()).collect();
+        let old_names: HashSet<&str> = old_list.iter().map(|o| o.signature.name.as_str()).collect();
         let mut renamable: HashMap<(&str, bool, &[String], Digest), usize> = HashMap::new();
         for o in &old_list {
             if new_names.contains(o.signature.name.as_str()) {
@@ -84,8 +96,12 @@ impl Marks {
             let when_shared = by_signature
                 .get(&n.signature)
                 .is_some_and(|old| contents_changed(*old, file));
+            // Only an image whose name the old version does not have can be a
+            // rename. The others keep their frame where they are added, and
+            // leave the old images to the images that rename them.
+            let new_name = !old_names.contains(n.signature.name.as_str());
             let renames = match file {
-                Some(Resolution::Resolved { digest, .. }) => {
+                Some(Resolution::Resolved { digest, .. }) if new_name => {
                     let s = &n.signature;
                     let key = (s.command.as_str(), s.starred, s.options.as_slice(), *digest);
                     match renamable.get_mut(&key) {
