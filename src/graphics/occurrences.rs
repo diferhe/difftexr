@@ -32,8 +32,10 @@ pub fn occurrences(src: &str) -> Occurrences {
     if ![
         "includegraphics",
         "graphicspath",
-        "DeclareGraphicsExtensions",
         "input@path",
+        "Graphics",
+        "epstopdf",
+        "setkeys",
     ]
     .into_iter()
     .any(mentions)
@@ -153,13 +155,9 @@ impl Scanner<'_> {
                 | "epstopdfDeclareGraphicsRule"
                 | "epstopdfsetup"
                 | "PrependGraphicsExtensions"
-                | "AppendGraphicsExtensions" => {
-                    if self.in_preamble {
-                        self.settings.supported = false;
-                    } else {
-                        self.changed_in_body = true;
-                    }
-                }
+                | "AppendGraphicsExtensions" => self.lookup_changed(),
+                // `\setkeys{Gin}{...}` sets keys for every image after it.
+                "setkeys" if self.sets_lookup_keys(command) => self.lookup_changed(),
                 "includegraphics" if !self.in_preamble => self.record(nodes, index, command),
                 _ => {}
             }
@@ -167,6 +165,29 @@ impl Scanner<'_> {
         for arg in &command.args {
             self.nested(&arg.body);
         }
+    }
+
+    /// Notes that the way files are found changed. In the preamble, no file
+    /// can be found with certainty, and in the body, none after this point.
+    fn lookup_changed(&mut self) {
+        if self.in_preamble {
+            self.settings.supported = false;
+        } else {
+            self.changed_in_body = true;
+        }
+    }
+
+    /// Returns true if `command`, a `\setkeys`, sets a key of `Gin` that
+    /// changes how a file is found.
+    fn sets_lookup_keys(&self, command: &Command) -> bool {
+        let mut required = command
+            .args
+            .iter()
+            .filter(|arg| arg.kind == ArgKind::Required);
+        let (Some(family), Some(keys)) = (required.next(), required.next()) else {
+            return false;
+        };
+        arg_key(self.src, family) == "Gin" && overrides_lookup(&arg_key(self.src, keys))
     }
 
     /// Reads `\graphicspath` or `\DeclareGraphicsExtensions`, which starts at
@@ -234,12 +255,7 @@ impl Scanner<'_> {
         let once = !self.regions.is_uncertain(command_span.start);
         // These keys of graphicx choose the type of a file or how it is read,
         // which the search does not follow.
-        let overrides_lookup = options.iter().any(|text| {
-            super::split_top_level(text, ',').into_iter().any(|entry| {
-                let key = entry.split('=').next().unwrap_or("").trim();
-                matches!(key, "ext" | "type" | "read" | "command")
-            })
-        });
+        let overrides_lookup = options.iter().any(|text| overrides_lookup(text));
         let supported = complete
             && once
             && !overrides_lookup
@@ -269,6 +285,23 @@ impl Scanner<'_> {
             supported,
         });
     }
+}
+
+/// Returns true if `options`, in the normal form of [`normalised_options`],
+/// set a key of graphicx that chooses the type of a file or how it is read:
+/// `ext`, `type`, `read` or `command`. The search does not follow these.
+fn overrides_lookup(options: &str) -> bool {
+    split_top_level(options, ',').into_iter().any(|entry| {
+        // keyval removes the spaces around a key and one pair of braces
+        // around it, so `{type}` is the key `type`.
+        let key = entry.split('=').next().unwrap_or("").trim();
+        let key = key
+            .strip_prefix('{')
+            .and_then(|k| k.strip_suffix('}'))
+            .unwrap_or(key)
+            .trim();
+        matches!(key, "ext" | "type" | "read" | "command")
+    })
 }
 
 /// Returns the options of an image in a normal form, so that options which
@@ -743,6 +776,19 @@ mod tests {
             "{}\\includegraphics{{f}}",
             "\\foreach\\x in{1}{}\n".repeat(20_000)
         ));
+        // Loops whose syntax does not end, and a long chain of loops.
+        let _ = listed(&format!(
+            "{}\\includegraphics{{f}}",
+            "\\foreach\\x \n".repeat(20_000)
+        ));
+        let _ = listed(&format!(
+            "{}{{}}\\includegraphics{{f}}",
+            "\\foreach\\x in{1}".repeat(100_000)
+        ));
+        let _ = listed(&format!(
+            "{}\\includegraphics{{f}}",
+            "\\loop x \n".repeat(20_000)
+        ));
         assert!(
             started.elapsed() < std::time::Duration::from_secs(5),
             "{:?}",
@@ -752,7 +798,14 @@ mod tests {
 
     #[test]
     fn options_and_rules_that_change_the_lookup_make_an_image_unsupported() {
-        for option in ["ext=.png", "type=png", "read=.bb", "command={gunzip}"] {
+        for option in [
+            "ext=.png",
+            "type=png",
+            "read=.bb",
+            "command={gunzip}",
+            "{type}=png",
+            " { ext } = .png",
+        ] {
             assert_eq!(
                 listed(&format!("\\includegraphics[{option}]{{a}}")),
                 [("a".to_owned(), false)],
@@ -762,6 +815,16 @@ mod tests {
         let src = "\\DeclareGraphicsRule{.svg}{pdf}{.pdf}{}\n\\begin{document}\n\\includegraphics{a}\n\\end{document}";
         assert!(!occurrences(src).settings.supported);
         assert!(!occurrences(src).list[0].supported);
+        // Keys set for every image count too, but other keys do not.
+        let src = "\\setkeys{Gin}{width=1cm,type=png}\n\\begin{document}\n\\includegraphics{a}\n\\end{document}";
+        assert!(!occurrences(src).settings.supported);
+        let src =
+            "\\setkeys{Gin}{width=1cm}\n\\begin{document}\n\\includegraphics{a}\n\\end{document}";
+        assert!(occurrences(src).settings.supported);
+        assert_eq!(
+            listed("\\includegraphics{a}\\setkeys{Gin}{ext=.png}\\includegraphics{b}"),
+            [("a".to_owned(), true), ("b".to_owned(), false)]
+        );
     }
 
     #[test]
@@ -770,6 +833,15 @@ mod tests {
         assert_eq!(occurrences(root).settings.paths, ["figures/"]);
         let root = "\\graphicspath{{\\dir/}}\n\\begin{document}\n\\input{ch1}\n\\end{document}";
         assert!(!occurrences(root).settings.supported);
+        for setting in [
+            "\\DeclareGraphicsRule{.svg}{pdf}{.pdf}{}",
+            "\\epstopdfsetup{update}",
+            "\\AppendGraphicsExtensions{.svg}",
+            "\\setkeys{Gin}{type=png}",
+        ] {
+            let root = format!("{setting}\n\\begin{{document}}\n\\input{{ch1}}\n\\end{{document}}");
+            assert!(!occurrences(&root).settings.supported, "{setting}");
+        }
     }
 
     #[test]

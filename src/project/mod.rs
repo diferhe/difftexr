@@ -533,7 +533,8 @@ pub struct Flattened {
     line_starts: Vec<Vec<usize>>,
     /// These parts of `text` come from a `\subfile` in another directory than
     /// the main file's. The subfiles package looks up the names inside them,
-    /// such as image files, from that directory.
+    /// such as image files, from that directory. They are sorted and do not
+    /// overlap.
     pub relocated: Vec<std::ops::Range<usize>>,
 }
 
@@ -550,6 +551,13 @@ struct Origin {
 }
 
 impl Flattened {
+    /// Returns true if the byte at `offset` of the text comes from a `\subfile`
+    /// in another directory than the main file's.
+    pub fn is_relocated(&self, offset: usize) -> bool {
+        let index = self.relocated.partition_point(|r| r.start <= offset);
+        index > 0 && self.relocated[index - 1].contains(&offset)
+    }
+
     /// Returns the file (as an index into [`Flattened::files`]) and the line
     /// number, counted from 1, that the byte at `offset` of the text comes
     /// from. Text that difftexr added, such as the `\clearpage` of an
@@ -645,7 +653,16 @@ pub fn read(files: &dyn Files, main: &Path, inline: bool) -> io::Result<Flattene
     };
     flattener.result.text = piece.text;
     flattener.result.origins = piece.origins;
-    flattener.result.relocated = piece.relocated;
+    // Ranges of nested subfiles lie inside each other. Joined and sorted,
+    // they can be searched by bisection.
+    let mut relocated = piece.relocated;
+    relocated.sort_by_key(|r| r.start);
+    for range in relocated {
+        match flattener.result.relocated.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => flattener.result.relocated.push(range),
+        }
+    }
     Ok(flattener.result)
 }
 

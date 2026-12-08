@@ -640,7 +640,7 @@ fn compare(
             (&mut new_files, &new_document),
         ] {
             for (start, resolution) in &mut files.resolutions {
-                if document.relocated.iter().any(|range| range.contains(start)) {
+                if document.is_relocated(*start) {
                     *resolution = graphics::Resolution::Unknown;
                 }
             }
@@ -812,7 +812,7 @@ fn watch(
         .iter()
         .flat_map(|v| v.disk_paths([&v.main]))
         .collect();
-    let mut sources: HashSet<PathBuf> = main_files.iter().flat_map(|p| both_forms(p)).collect();
+    let mut sources: HashSet<PathBuf> = main_files.iter().flat_map(|p| watched_forms(p)).collect();
     let mut last_written: Option<(String, Option<LineMap>)> = None;
 
     loop {
@@ -823,7 +823,7 @@ fn watch(
                     .sources
                     .iter()
                     .chain(&main_files)
-                    .flat_map(|p| both_forms(p))
+                    .flat_map(|p| watched_forms(p))
                     .collect();
                 Some(comparison)
             }
@@ -840,22 +840,13 @@ fn watch(
         watched_directories.retain(|d: &PathBuf| d.is_dir());
         // A file in a directory that does not exist yet, such as an image
         // that the search looked for, is watched through the nearest
-        // directory that exists, where the missing one will appear. A
-        // symbolic link on the way to a file is watched in the directory
-        // that holds it, so that pointing it elsewhere is noticed.
+        // directory that exists, where the missing one will appear. The
+        // symbolic links on the way to a file are sources too, so the
+        // directories that hold them are watched as well.
         let directories: HashSet<PathBuf> = sources
             .iter()
-            .flat_map(|file| {
-                let links = file
-                    .ancestors()
-                    .filter(|a| fs::symlink_metadata(a).is_ok_and(|m| m.file_type().is_symlink()))
-                    .filter_map(Path::parent);
-                file.parent()
-                    .into_iter()
-                    .chain(links)
-                    .map(existing_ancestor)
-                    .collect::<Vec<_>>()
-            })
+            .filter_map(|file| file.parent())
+            .map(existing_ancestor)
             .collect();
         for directory in directories {
             if !watched_directories.contains(&directory) {
@@ -973,6 +964,47 @@ fn watch(
             }
         }
     }
+}
+
+/// Returns the paths that are watched for `path`: the forms of
+/// [`both_forms`], and each symbolic link on the way to the file, so that a
+/// link that points to another link is noticed when either changes.
+fn watched_forms(path: &Path) -> Vec<PathBuf> {
+    let mut forms = both_forms(path).to_vec();
+    forms.extend(links_on_the_way(path));
+    forms
+}
+
+/// Returns the symbolic links that are followed to reach `path`, in order,
+/// each in its canonical directory. A link may lead to another one, and a
+/// link to a directory may lead to a path with further links in it. At most
+/// 40 links are followed, as the system does.
+fn links_on_the_way(path: &Path) -> Vec<PathBuf> {
+    let is_link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+    let mut links = Vec::new();
+    let mut current = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    'hops: for _ in 0..40 {
+        let components: Vec<_> = current.components().collect();
+        let mut prefix = PathBuf::new();
+        for (i, component) in components.iter().enumerate() {
+            prefix.push(component);
+            if !is_link(&prefix) {
+                continue;
+            }
+            let (Ok(target), Some(parent), Some(name)) =
+                (fs::read_link(&prefix), prefix.parent(), prefix.file_name())
+            else {
+                break 'hops;
+            };
+            links.push(canonical(parent).join(name));
+            let mut next = parent.join(target);
+            next.extend(&components[i + 1..]);
+            current = next;
+            continue 'hops;
+        }
+        break;
+    }
+    links
 }
 
 /// Returns `path` in two forms: canonical, with symbolic links followed,

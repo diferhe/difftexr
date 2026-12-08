@@ -6,7 +6,8 @@
 //! tree puts both groups under `\x`, while TeX's definition ends after `{a}`
 //! and runs `{b}`.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::lex::{self, Token, TokenKind};
@@ -207,6 +208,10 @@ const LOOPS: &[&str] = &[
 /// This is how many conditionals, one inside the other, are followed.
 const MAX_DEPTH: usize = 200;
 
+/// This is how many tokens and groups the search for the keyword of a loop,
+/// such as the `in` of `\foreach`, looks at.
+const MAX_HEADER: usize = 64;
+
 /// Finds the regions of `src`.
 pub(super) fn regions(src: &str) -> Regions {
     let tokens = lex::tokenize(src);
@@ -215,6 +220,8 @@ pub(super) fn regions(src: &str) -> Regions {
         tokens: &tokens,
         declared: declared_conditionals(src, &tokens),
         last_end: last_end(src, &tokens),
+        levels: levels(src, &tokens),
+        foreach_ends: RefCell::default(),
         regions: Regions::default(),
         letter_at: false,
         groups: Vec::new(),
@@ -255,6 +262,11 @@ struct Scan<'a> {
     /// This is the byte where the last `\else`, `\or` or `\fi` of the source
     /// starts, if there is one.
     last_end: Option<usize>,
+    levels: Levels,
+    /// This holds the end of each `\foreach` whose end was found, by the
+    /// token after its name. The loops of a chain all end with the body of
+    /// the last one, so the chain is read once.
+    foreach_ends: RefCell<HashMap<usize, Option<usize>>>,
     regions: Regions,
     /// This is true after `\makeatletter`, when `@` is a letter in names.
     letter_at: bool,
@@ -454,13 +466,7 @@ impl<'a> Scan<'a> {
         match name {
             // `\foreach \x [options] in {list} body`, where the body is a
             // group, another loop or a statement that ends with `;`.
-            "foreach" | "pgfplotsforeachungrouped" => {
-                let keyword = self.find_outside_groups(after, true, |i| {
-                    self.is(i, TokenKind::Word) && self.text(i) == "in"
-                })?;
-                let list = self.operand_end(keyword + 1)?;
-                self.statement_end(list)
-            }
+            "foreach" | "pgfplotsforeachungrouped" => self.foreach_end(after),
             "multido" => operands(3, after),
             "whiledo" | "pgfplotsinvokeforeach" | "forcsvlist" => operands(2, after),
             "docsvlist" | "dolistloop" | "dolistcsloop" => operands(1, after),
@@ -473,7 +479,11 @@ impl<'a> Scan<'a> {
             }
             // `\loop ... \repeat`
             "loop" => self
-                .find_outside_groups(after, false, |i| self.name(i) == Some("repeat"))
+                .levels
+                .next_repeat
+                .get(after)
+                .copied()
+                .flatten()
                 .map(|i| i + 1),
             // `\@for \x := list \do {body}`
             "@for" | "@tfor" => {
@@ -489,7 +499,8 @@ impl<'a> Scan<'a> {
     /// outside groups and, if `skip_options` is true, outside optional
     /// arguments in brackets. TeX finds the delimiter of a macro argument the
     /// same way, at the outer level of braces. The search stops at the end of
-    /// the group around `from`.
+    /// the group around `from`, and after [`MAX_HEADER`] steps, since it looks
+    /// for a keyword near the start of a loop.
     fn find_outside_groups(
         &self,
         from: usize,
@@ -497,7 +508,10 @@ impl<'a> Scan<'a> {
         wanted: impl Fn(usize) -> bool,
     ) -> Option<usize> {
         let mut i = from;
-        while i < self.tokens.len() {
+        for _ in 0..MAX_HEADER {
+            if i >= self.tokens.len() {
+                break;
+            }
             if self.is(i, TokenKind::EndGroup) {
                 return None;
             } else if self.is(i, TokenKind::BeginGroup) {
@@ -513,20 +527,49 @@ impl<'a> Scan<'a> {
         None
     }
 
-    /// Returns the token after the body of a `\foreach` that starts at token
-    /// `from`. The body ends at the end of the group around it at the latest.
-    fn statement_end(&self, from: usize) -> Option<usize> {
-        let next = self.skip_spaces(from);
-        if self.is(next, TokenKind::BeginGroup) {
-            return self.group_end(next);
+    /// Returns the token after the body of a `\foreach` whose name ends
+    /// before token `after`: `\foreach \x [options] in {list} body`. The body
+    /// is a group, a statement that ends with `;`, or another `\foreach`, the
+    /// only loop that PGF treats as a body of its own. A chain of these is
+    /// followed one after the other.
+    fn foreach_end(&self, after: usize) -> Option<usize> {
+        let mut chain = Vec::new();
+        let mut next = after;
+        let end = loop {
+            if let Some(&known) = self.foreach_ends.borrow().get(&next) {
+                break known;
+            }
+            chain.push(next);
+            let Some(body) = self
+                .find_outside_groups(next, true, |i| {
+                    self.is(i, TokenKind::Word) && self.text(i) == "in"
+                })
+                .and_then(|keyword| self.operand_end(keyword + 1))
+                .map(|list| self.skip_spaces(list))
+            else {
+                break None;
+            };
+            if self.is(body, TokenKind::BeginGroup) {
+                break self.group_end(body);
+            }
+            match self.control_sequence(body) {
+                Some(("foreach", inner)) => next = inner,
+                _ => {
+                    break self
+                        .levels
+                        .next_semicolon
+                        .get(body)
+                        .copied()
+                        .flatten()
+                        .map(|i| i + 1);
+                }
+            }
+        };
+        let mut ends = self.foreach_ends.borrow_mut();
+        for start in chain {
+            ends.insert(start, end);
         }
-        // PGF treats only another `\foreach` as a body of its own. Any other
-        // body runs up to the `;`.
-        if let Some(("foreach", after)) = self.control_sequence(next) {
-            return self.loop_end("foreach", after);
-        }
-        self.find_outside_groups(next, false, |i| self.is_other(i, ";"))
-            .map(|i| i + 1)
+        end
     }
 
     /// Marks the source that is uncertain after a skipped branch. `start` is
@@ -762,20 +805,12 @@ impl<'a> Scan<'a> {
     /// Returns the token after the `}` that matches the `{` at token `open`,
     /// or `None` if there is none.
     fn group_end(&self, open: usize) -> Option<usize> {
-        let mut depth = 0usize;
-        for i in open..self.tokens.len() {
-            match self.tokens[i].kind {
-                TokenKind::BeginGroup => depth += 1,
-                TokenKind::EndGroup => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(i + 1);
-                    }
-                }
-                _ => {}
-            }
-        }
-        None
+        self.levels
+            .close
+            .get(open)
+            .copied()
+            .flatten()
+            .map(|close| close + 1)
     }
 
     /// Returns the token after the `]` that ends the optional argument at
@@ -796,16 +831,11 @@ impl<'a> Scan<'a> {
     /// Returns the token of the `}` that closes the group around token
     /// `from`, or the end of the source at the top level.
     fn enclosing_group_end(&self, from: usize) -> usize {
-        let mut depth = 0usize;
-        for i in from..self.tokens.len() {
-            match self.tokens[i].kind {
-                TokenKind::BeginGroup => depth += 1,
-                TokenKind::EndGroup if depth == 0 => return i,
-                TokenKind::EndGroup => depth -= 1,
-                _ => {}
-            }
-        }
-        self.tokens.len()
+        self.levels
+            .group_end
+            .get(from)
+            .copied()
+            .unwrap_or(self.tokens.len())
     }
 
     /// Returns the name of the control word at token `i`, without the
@@ -886,6 +916,82 @@ fn declared_conditionals<'a>(src: &'a str, tokens: &[Token]) -> HashSet<&'a str>
         }
     }
     names
+}
+
+/// This says, for each token, where groups and some delimiters end, found
+/// once for the whole source.
+struct Levels {
+    /// This is the token of the `}` that matches each `{`.
+    close: Vec<Option<usize>>,
+    /// This is the token of the `}` that closes the group around each token,
+    /// or the number of tokens at the top level.
+    group_end: Vec<usize>,
+    /// This is the next `;` in the same group, outside groups inside it.
+    next_semicolon: Vec<Option<usize>>,
+    /// This is the next `\repeat` in the same group, outside groups inside it.
+    next_repeat: Vec<Option<usize>>,
+}
+
+/// Finds the [`Levels`] of `tokens` in one pass. Each group keeps the tokens
+/// whose answers it does not know yet, and gives them their answer when it
+/// meets a `;`, a `\repeat` or its own end.
+fn levels(src: &str, tokens: &[Token]) -> Levels {
+    #[derive(Default)]
+    struct Level {
+        open: Option<usize>,
+        inside: Vec<usize>,
+        before_semicolon: Vec<usize>,
+        before_repeat: Vec<usize>,
+    }
+    let n = tokens.len();
+    let mut levels = Levels {
+        close: vec![None; n],
+        group_end: vec![n; n],
+        next_semicolon: vec![None; n],
+        next_repeat: vec![None; n],
+    };
+    let mut stack = vec![Level::default()];
+    for (i, token) in tokens.iter().enumerate() {
+        let text = &src[token.span.clone()];
+        let top = stack.last_mut().expect("the top level stays");
+        top.inside.push(i);
+        top.before_semicolon.push(i);
+        top.before_repeat.push(i);
+        match token.kind {
+            TokenKind::BeginGroup => stack.push(Level {
+                open: Some(i),
+                ..Level::default()
+            }),
+            TokenKind::EndGroup => {
+                // A `}` without its `{` ends the top level for the tokens
+                // before it, as it ends the search there.
+                let level = if stack.len() > 1 {
+                    stack.pop().expect("checked above")
+                } else {
+                    std::mem::take(&mut stack[0])
+                };
+                if let Some(open) = level.open {
+                    levels.close[open] = Some(i);
+                }
+                for t in level.inside {
+                    levels.group_end[t] = i;
+                }
+                levels.group_end[i] = i;
+            }
+            TokenKind::Other if text == ";" => {
+                for t in top.before_semicolon.drain(..) {
+                    levels.next_semicolon[t] = Some(i);
+                }
+            }
+            TokenKind::ControlWord if text == "\\repeat" => {
+                for t in top.before_repeat.drain(..) {
+                    levels.next_repeat[t] = Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    levels
 }
 
 /// Returns the byte where the last `\else`, `\or` or `\fi` of `src` starts,

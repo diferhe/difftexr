@@ -1026,20 +1026,27 @@ fn watch_notices_a_symbolic_link_that_is_pointed_elsewhere() {
     use std::os::unix::fs::symlink;
     let dir = TempDir::new();
     let main = "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n\
-                A \\includegraphics{fig} b \\includegraphics{img/plot} c.\n\\end{document}\n";
+                A \\includegraphics{fig} b \\includegraphics{img/plot} c \\includegraphics{chain}.\n\\end{document}\n";
     dir.write("main.tex", main);
     dir.write("runs/1/fig.png", "one");
     dir.write("runs/2/fig.png", "two");
     dir.write("runs/1/plot.png", "one");
     dir.write("runs/2/plot.png", "two");
+    dir.write("runs/1/chain.png", "one");
+    dir.write("runs/2/chain.png", "two");
+    fs::create_dir(dir.0.join("links")).unwrap();
     symlink("runs/1/fig.png", dir.0.join("fig.png")).unwrap();
     symlink("runs/1", dir.0.join("img")).unwrap();
+    // A link that leads to another link.
+    symlink("../runs/1/chain.png", dir.0.join("links/current.png")).unwrap();
+    symlink("links/current.png", dir.0.join("chain.png")).unwrap();
     let output = dir.0.join("diff.tex");
 
     // The old version is a copy of the new one, with the files of run 1.
     dir.write("old/main.tex", main);
     dir.write("old/fig.png", "one");
     dir.write("old/img/plot.png", "one");
+    dir.write("old/chain.png", "one");
     let mut child = Command::new(env!("CARGO_BIN_EXE_difftexr"))
         .current_dir(&dir.0)
         .args(["--watch", "old/main.tex", "main.tex", "-o", "diff.tex"])
@@ -1052,7 +1059,7 @@ fn watch_notices_a_symbolic_link_that_is_pointed_elsewhere() {
         text.contains(&format!("\\DIFaddFL{{\\includegraphics{{{name}}}}}"))
     };
     let first = wait_for(|| read().contains("\\begin{document}"));
-    let unframed = !framed("fig") && !framed("img/plot");
+    let unframed = !framed("fig") && !framed("img/plot") && !framed("chain");
 
     // The link to a file points to another file.
     fs::remove_file(dir.0.join("fig.png")).unwrap();
@@ -1062,6 +1069,10 @@ fn watch_notices_a_symbolic_link_that_is_pointed_elsewhere() {
     fs::remove_file(dir.0.join("img")).unwrap();
     symlink("runs/2", dir.0.join("img")).unwrap();
     let after_directory_link = wait_for(|| framed("img/plot"));
+    // The second link of a chain points to another file.
+    fs::remove_file(dir.0.join("links/current.png")).unwrap();
+    symlink("../runs/2/chain.png", dir.0.join("links/current.png")).unwrap();
+    let after_chain_link = wait_for(|| framed("chain"));
     child.kill().unwrap();
     child.wait().unwrap();
 
@@ -1074,6 +1085,11 @@ fn watch_notices_a_symbolic_link_that_is_pointed_elsewhere() {
     assert!(
         after_directory_link,
         "a changed directory link was not noticed: {}",
+        read()
+    );
+    assert!(
+        after_chain_link,
+        "a changed link in a chain was not noticed: {}",
         read()
     );
 }
