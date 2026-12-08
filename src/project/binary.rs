@@ -172,6 +172,97 @@ fn unexpected() -> FileError {
     ))
 }
 
+/// Hashes the contents of `reader` with BLAKE3, streaming them.
+pub fn hash_reader(reader: &mut dyn Read) -> io::Result<[u8; 32]> {
+    let mut hasher = blake3::Hasher::new();
+    io::copy(reader, &mut hasher)?;
+    Ok(*hasher.finalize().as_bytes())
+}
+
+/// Hashes the blobs `ids` with one run of `git cat-file --batch`, which
+/// prints each blob after a header line with its size.
+pub(super) fn hash_blobs(top: &Path, ids: &[String]) -> Result<Vec<[u8; 32]>, FileError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(top)
+        .args(["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(FileError::Read)?;
+    let mut input = String::new();
+    for id in ids {
+        input.push_str(id);
+        input.push('\n');
+    }
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let stdout = child.stdout.take().expect("stdout is piped");
+    // As in batch_check, the ids are written from a thread of their own while
+    // the blobs are read here, and git is always waited for.
+    let (written, digests, status) = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || stdin.write_all(input.as_bytes()));
+        let mut reader = io::BufReader::new(stdout);
+        let digests = ids
+            .iter()
+            .map(|id| read_blob(&mut reader, id))
+            .collect::<io::Result<Vec<_>>>();
+        // Whatever is left is read, so that git can finish.
+        let _ = io::copy(&mut reader, &mut io::sink());
+        let status = child.wait();
+        (writer.join(), digests, status)
+    });
+    let status = status.map_err(FileError::Read)?;
+    if !status.success() {
+        return Err(FileError::Read(io::Error::other(format!(
+            "git cat-file failed with {status}"
+        ))));
+    }
+    match written {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => return Err(FileError::Read(error)),
+        Err(_) => return Err(FileError::Read(io::Error::other("writing to git failed"))),
+    }
+    digests.map_err(FileError::Read)
+}
+
+/// Reads one blob of `git cat-file --batch` output, `<id> blob <size>`, the
+/// bytes and a line break, and hashes the bytes.
+fn read_blob(reader: &mut impl io::BufRead, id: &str) -> io::Result<[u8; 32]> {
+    let mut header = String::new();
+    reader.read_line(&mut header)?;
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "git cat-file printed something unexpected",
+        )
+    };
+    let mut fields = header.trim_end_matches('\n').split(' ');
+    let (Some(name), Some("blob"), Some(size), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return Err(invalid());
+    };
+    let size: u64 = size.parse().map_err(|_| invalid())?;
+    if name != id {
+        return Err(invalid());
+    }
+    let mut blob = reader.by_ref().take(size);
+    let digest = hash_reader(&mut blob)?;
+    if blob.limit() != 0 {
+        return Err(invalid());
+    }
+    let mut newline = [0u8; 1];
+    reader.read_exact(&mut newline)?;
+    if newline != *b"\n" {
+        return Err(invalid());
+    }
+    Ok(digest)
+}
+
 /// Starts git to print the blob `id`, and returns a reader for its bytes.
 pub(super) fn open_blob(top: &Path, id: &str) -> Result<ChildReader, FileError> {
     let child = Command::new("git")

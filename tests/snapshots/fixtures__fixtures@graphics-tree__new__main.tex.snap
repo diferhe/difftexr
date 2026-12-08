@@ -80,11 +80,22 @@ A figure whose image file changes while its line stays the same.
   \DIFdelbeginFL %DIFDELCMD < \includegraphics[width=2cm]{fig}
 %%%
 %DIFDELCMD <   %%%
-\DIFdelendFL %
+\DIFdelendFL \DIFaddbeginFL %
 \DIFgraphicsnext%DIFAUXCMD
-\DIFaddbeginFL \DIFaddFL{\includegraphics[width=2cm]{fig}}\DIFaddFL{
+\DIFaddFL{\includegraphics[width=2cm]{fig}}\DIFaddFL{
   }\DIFaddendFL \caption{The \DIFdelbeginFL \DIFdelFL{first }\DIFdelendFL \DIFaddbeginFL \DIFaddFL{repeated }\DIFaddendFL measurement.}
 \end{figure}
+
+An inline image \DIFdelbegin %DIFDELCMD < \includegraphics[height=1em]{fig}%%%
+\DIFdelend \DIFaddbegin %
+\DIFgraphicsnext%DIFAUXCMD
+\DIFaddFL{\includegraphics[height=1em]{fig}}\DIFaddend , followed by a comma.
+
+An inline image \DIFdelbegin %DIFDELCMD < \includegraphics[height=1em]{fig}%%%
+\DIFdelend \DIFaddbegin %
+\DIFgraphicsnext%DIFAUXCMD
+\DIFaddFL{\includegraphics[height=1em]{fig}}\DIFaddend \DIFdelbegin \DIFdel{
+old }\DIFdelend \DIFaddbegin \DIFadd{new }\DIFaddend words \DIFaddbegin \DIFadd{right }\DIFaddend after\DIFdelbegin \DIFdel{ a line break}\DIFdelend .
 
 A figure that does not change at all.
 

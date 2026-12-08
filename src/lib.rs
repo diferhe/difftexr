@@ -248,7 +248,7 @@ pub(crate) fn diff_with_budget(
     if let Some(graphics) = graphics
         && options.graphics_markup != GraphicsMarkup::None
     {
-        differ.set_marks(graphics::pairing::Marks::new(old, new, graphics, budget));
+        differ.set_marks(graphics::pairing::Marks::new(old, new, graphics));
     }
     let cx = Context::default();
 

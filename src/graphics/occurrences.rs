@@ -24,6 +24,16 @@ const NOT_LITERAL: &[char] = &['\\', '#', '%', '{', '}', '~', '$'];
 /// such as an included file: all of it counts as body, and the settings are
 /// those of the document that includes it.
 pub fn occurrences(src: &str) -> Occurrences {
+    // Most documents have no images, and those must not pay for the search.
+    if !src.contains("includegraphics") {
+        return Occurrences {
+            settings: Settings {
+                supported: true,
+                ..Settings::default()
+            },
+            list: Vec::new(),
+        };
+    }
     let nodes = parse::parse(src);
     let mut scanner = Scanner {
         src,
@@ -192,11 +202,12 @@ impl Scanner<'_> {
             && command.args.iter().all(|arg| arg.is_closed())
             && options.len() <= 1;
         let command_span = nodes[index].span.clone();
+        let once = !self.regions.is_uncertain(command_span.start);
         let supported = complete
+            && once
             && !name.contains(NOT_LITERAL)
             && !self.changed_in_body
-            && self.settings.supported
-            && !self.regions.is_uncertain(command_span.start);
+            && self.settings.supported;
         let mut end = command_span.end;
         for node in &nodes[index + 1..] {
             if node.kind != NodeKind::Space {
@@ -209,6 +220,7 @@ impl Scanner<'_> {
             command_span,
             in_float: self.floats > 0,
             in_math: self.maths > 0,
+            markable: complete && once && self.maths == 0,
             signature: Signature {
                 command: command.name.clone(),
                 starred: command.is_starred(src),

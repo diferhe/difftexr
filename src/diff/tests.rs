@@ -397,8 +397,8 @@ mod images {
             "the extension defines it"
         );
         let expected = "Before \\DIFdelbegin %DIFDELCMD < \\includegraphics[width=3cm]{fig} %%%\n\
-                        \\DIFdelend %\n\\DIFgraphicsnext%DIFAUXCMD\n\
-                        \\DIFaddbegin \\DIFaddFL{\\includegraphics[width=3cm]{fig}}\\DIFaddFL{ }\\DIFaddend after.";
+                        \\DIFdelend \\DIFaddbegin %\n\\DIFgraphicsnext%DIFAUXCMD\n\
+                        \\DIFaddFL{\\includegraphics[width=3cm]{fig}}\\DIFaddFL{ }\\DIFaddend after.";
         assert!(result.text.contains(expected), "{}", result.text);
         assert_anchors(&new, &result);
     }
@@ -484,6 +484,54 @@ mod images {
             assert!(!inside, "{body}");
         }
         assert_anchors(&new, &result);
+    }
+
+    #[test]
+    fn nested_incomplete_and_repeated_images_get_no_broken_markup() {
+        let files = (
+            &[("a.png", "old"), ("b.png", "old"), ("fig.png", "old")][..],
+            &[("a.png", "new"), ("b.png", "new"), ("fig.png", "new")][..],
+        );
+        for body in [
+            "X \\includegraphics[width={\\widthof{\\includegraphics{a}}}]{b} y.",
+            "X \\includegraphics[0,0][10,10]{fig} y.",
+            "\\multido{}{2}{\\includegraphics{fig}} y.",
+        ] {
+            let (_, new, result) = compare(body, body, files.0, files.1, GraphicsMarkup::NewOnly);
+            assert_anchors(&new, &result);
+            let body_text = &result.text[result.text.find("\\begin{document}").unwrap()..];
+            if body.contains("[0,0]") || body.contains("multido") {
+                assert!(!body_text.contains("DIFgraphics"), "{body_text}");
+            } else {
+                assert_eq!(
+                    body_text.matches("\\DIFgraphicsnext").count(),
+                    1,
+                    "{body_text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_added_copy_of_an_existing_image_is_framed_where_it_is_added() {
+        let files = [("fig.png", "same")];
+        for new in [
+            "Added \\includegraphics{fig} first.\n\nA \\includegraphics{fig} end.",
+            "A \\includegraphics{fig} end.\n\nAdded \\includegraphics{fig} last.",
+        ] {
+            let (_, new_text, result) = compare(
+                "A \\includegraphics{fig} end.",
+                new,
+                &files,
+                &files,
+                GraphicsMarkup::NewOnly,
+            );
+            let body = &result.text[result.text.find("\\begin{document}").unwrap()..];
+            assert_eq!(body.matches("\\DIFgraphicsnext").count(), 1, "{body}");
+            let framed = body.find("\\DIFgraphicsnext").unwrap();
+            assert!(body[..framed].contains("Added"), "{body}");
+            assert_anchors(&new_text, &result);
+        }
     }
 
     #[test]

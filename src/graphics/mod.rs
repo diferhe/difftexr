@@ -67,6 +67,10 @@ pub struct Occurrence {
     pub in_float: bool,
     /// This is true if the image stands in mathematics.
     pub in_math: bool,
+    /// This is true if markup can be written around the command: it is
+    /// complete, TeX runs it once, and it is not in mathematics. Its file
+    /// need not be known.
+    pub markable: bool,
     /// This is false if the file cannot be found from the source alone, or
     /// if TeX may run the command any number of times. The name may use a
     /// macro, the command may be incomplete, a graphics setting may change in
@@ -78,7 +82,7 @@ pub struct Occurrence {
 /// equal when their text is equal. With the same settings and files, equal
 /// signatures load the same file with the same options, unless an option
 /// uses a macro whose meaning changed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Signature {
     /// This is the command name without the backslash, such as
     /// `includegraphics`.

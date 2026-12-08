@@ -8,7 +8,7 @@
 
 mod binary;
 
-pub use binary::{ChildReader, FileError, Probe};
+pub use binary::{ChildReader, FileError, Probe, hash_reader};
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
@@ -37,6 +37,19 @@ pub trait Files {
         paths
             .iter()
             .map(|path| Probe::from(self.open_binary(path)))
+            .collect()
+    }
+
+    /// Hashes each file with BLAKE3, as [`hash_reader`] does. This opens each
+    /// file in turn, which a source that can read many files at once does
+    /// better.
+    fn digests(&self, paths: &[&Path]) -> Vec<Result<[u8; 32], String>> {
+        paths
+            .iter()
+            .map(|path| {
+                let mut reader = self.open_binary(path).map_err(|e| e.to_string())?;
+                hash_reader(&mut reader).map_err(|e| e.to_string())
+            })
             .collect()
     }
 }
@@ -250,6 +263,29 @@ impl Files for GitRevision {
 
     fn probe(&self, paths: &[&Path]) -> Vec<Probe> {
         self.blobs(paths).into_iter().map(Probe::from).collect()
+    }
+
+    fn digests(&self, paths: &[&Path]) -> Vec<Result<[u8; 32], String>> {
+        let blobs = self.blobs(paths);
+        let ids: Vec<String> = blobs
+            .iter()
+            .filter_map(|b| b.as_ref().ok().cloned())
+            .collect();
+        // All blobs come from one run of git.
+        let mut hashed = match binary::hash_blobs(&self.top, &ids) {
+            Ok(digests) => Ok(digests.into_iter()),
+            Err(error) => Err(error.to_string()),
+        };
+        blobs
+            .into_iter()
+            .map(|blob| match (blob, &mut hashed) {
+                (Err(error), _) => Err(error.to_string()),
+                (Ok(_), Ok(digests)) => digests
+                    .next()
+                    .ok_or_else(|| "git printed too few blobs".to_owned()),
+                (Ok(_), Err(message)) => Err(message.clone()),
+            })
+            .collect()
     }
 }
 

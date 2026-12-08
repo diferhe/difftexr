@@ -11,7 +11,6 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::project::{Files, Probe};
@@ -144,38 +143,63 @@ pub fn resolve(files: &dyn Files, occurrences: &[Occurrence], settings: &Setting
         .zip(files.probe(&paths))
         .collect();
 
-    let mut digests: HashMap<String, Result<Digest, String>> = HashMap::new();
-    let resolutions = names
+    let outcomes: Vec<Outcome> = names
         .iter()
         .map(|name| {
             let (Some(name), Some(directories), Some(profiles)) = (name, &directories, &profiles)
             else {
-                return Resolution::Unknown;
+                return Outcome::Unknown;
             };
             let outcomes: Vec<Outcome> = profiles
                 .iter()
                 .map(|profile| name.search(profile, directories, &probes))
                 .collect();
-            let outcome = combine(&outcomes);
-            match outcome {
-                Outcome::Found { path, extension } => {
-                    let digest = digests
-                        .entry(path.clone())
-                        .or_insert_with(|| hash(files, Path::new(&path)))
-                        .clone();
-                    match digest {
-                        Ok(digest) => Resolution::Resolved {
-                            path: PathBuf::from(path),
-                            extension,
-                            digest,
-                        },
-                        Err(message) => Resolution::ReadError(message),
-                    }
+            combine(&outcomes)
+        })
+        .collect();
+
+    // Every file that was found is hashed at once.
+    let mut found: Vec<&str> = outcomes
+        .iter()
+        .filter_map(|o| match o {
+            Outcome::Found { path, .. } => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    let found_paths: Vec<&Path> = found.iter().map(Path::new).collect();
+    let digests: HashMap<&str, Result<Digest, String>> = found
+        .iter()
+        .copied()
+        .zip(
+            files
+                .digests(&found_paths)
+                .into_iter()
+                .map(|d| d.map(Digest)),
+        )
+        .collect();
+
+    let resolutions = outcomes
+        .iter()
+        .map(|outcome| match outcome.clone() {
+            Outcome::Found { path, extension } => {
+                let digest = digests
+                    .get(path.as_str())
+                    .cloned()
+                    .unwrap_or_else(|| Err("the file was not hashed".to_owned()));
+                match digest {
+                    Ok(digest) => Resolution::Resolved {
+                        path: PathBuf::from(path),
+                        extension,
+                        digest,
+                    },
+                    Err(message) => Resolution::ReadError(message),
                 }
-                Outcome::NotFound => Resolution::Missing,
-                Outcome::Unknown => Resolution::Unknown,
-                Outcome::Error(message) => Resolution::ReadError(message),
             }
+            Outcome::NotFound => Resolution::Missing,
+            Outcome::Unknown => Resolution::Unknown,
+            Outcome::Error(message) => Resolution::ReadError(message),
         })
         .collect();
     Resolved {
@@ -414,14 +438,6 @@ fn combine(outcomes: &[Outcome]) -> Outcome {
         },
         _ => Outcome::Unknown,
     }
-}
-
-/// Hashes the file at `path`.
-fn hash(files: &dyn Files, path: &Path) -> Result<Digest, String> {
-    let mut reader = files.open_binary(path).map_err(|e| e.to_string())?;
-    let mut hasher = blake3::Hasher::new();
-    io::copy(&mut reader, &mut hasher).map_err(|e| e.to_string())?;
-    Ok(Digest(*hasher.finalize().as_bytes()))
 }
 
 #[cfg(test)]

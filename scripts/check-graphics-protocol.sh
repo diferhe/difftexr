@@ -100,18 +100,18 @@ define inline-text "$graphicx" \
   'Before \includegraphics[width=3cm]{fig} after.' \
   'Before \includegraphics[width=3cm]{fig} after.' \
   'Before \DIFdelbegin %DIFDELCMD < \includegraphics[width=3cm]{fig} %%%
-\DIFdelend %
+\DIFdelend \DIFaddbegin %
 \DIFgraphicsnext%DIFAUXCMD
-\DIFaddbegin \DIFaddFL{\includegraphics[width=3cm]{fig}}\DIFaddFL{ }\DIFaddend %
+\DIFaddFL{\includegraphics[width=3cm]{fig}}\DIFaddFL{ }\DIFaddend %
 after.'
 
 define inline-punctuation "$graphicx" \
   'Before \includegraphics[width=3cm]{fig}.' \
   'Before \includegraphics[width=3cm]{fig}.' \
   'Before \DIFdelbegin %DIFDELCMD < \includegraphics[width=3cm]{fig}%%%
-\DIFdelend %
+\DIFdelend \DIFaddbegin %
 \DIFgraphicsnext%DIFAUXCMD
-\DIFaddbegin \DIFaddFL{\includegraphics[width=3cm]{fig}}\DIFaddend %
+\DIFaddFL{\includegraphics[width=3cm]{fig}}\DIFaddend %
 .'
 
 define inline-comment "$graphicx" \
@@ -120,9 +120,9 @@ after.' \
   'Before \includegraphics[width=3cm]{fig} % note
 after.' \
   'Before \DIFdelbegin %DIFDELCMD < \includegraphics[width=3cm]{fig} %%%
-\DIFdelend %
+\DIFdelend \DIFaddbegin %
 \DIFgraphicsnext%DIFAUXCMD
-\DIFaddbegin \DIFaddFL{\includegraphics[width=3cm]{fig}}\DIFaddFL{ }\DIFaddend % note
+\DIFaddFL{\includegraphics[width=3cm]{fig}}\DIFaddFL{ }\DIFaddend % note
 after.'
 
 define inline-paragraph "$graphicx" \
@@ -133,9 +133,9 @@ Next.' \
 
 Next.' \
   'Before \DIFdelbegin %DIFDELCMD < \includegraphics[width=3cm]{fig}%%%
-\DIFdelend %
+\DIFdelend \DIFaddbegin %
 \DIFgraphicsnext%DIFAUXCMD
-\DIFaddbegin \DIFaddFL{\includegraphics[width=3cm]{fig}}\DIFaddend %
+\DIFaddFL{\includegraphics[width=3cm]{fig}}\DIFaddend %
 
 Next.'
 
@@ -155,9 +155,9 @@ define figure "$graphicx" \
 \centering
 \DIFdelbeginFL %DIFDELCMD < \includegraphics[width=3cm]{fig}
 %DIFDELCMD < %%%
-\DIFdelendFL %
+\DIFdelendFL \DIFaddbeginFL %
 \DIFgraphicsnext%DIFAUXCMD
-\DIFaddbeginFL \DIFaddFL{\includegraphics[width=3cm]{fig}}\DIFaddFL{
+\DIFaddFL{\includegraphics[width=3cm]{fig}}\DIFaddFL{
 }\DIFaddendFL \caption{A figure.}
 \end{figure}'
 
@@ -219,9 +219,9 @@ define caption "$graphicx" \
   '\listoffigures
 \begin{figure}[h]
 \caption{See \DIFdelbeginFL %DIFDELCMD < \includegraphics[height=1em]{fig} %%%
-\DIFdelendFL %
+\DIFdelendFL \DIFaddbeginFL %
 \DIFgraphicsnext%DIFAUXCMD
-\DIFaddbeginFL \DIFaddFL{\includegraphics[height=1em]{fig}}\DIFaddFL{ }\DIFaddendFL %
+\DIFaddFL{\includegraphics[height=1em]{fig}}\DIFaddFL{ }\DIFaddendFL %
 here.}
 \end{figure}'
 
@@ -233,9 +233,9 @@ define section-hyperref "$graphicx
 \section{Title \includegraphics[height=1em]{fig} end}' \
   '\tableofcontents
 \section{Title \DIFdelbegin %DIFDELCMD < \includegraphics[height=1em]{fig} %%%
-\DIFdelend %
+\DIFdelend \DIFaddbegin %
 \DIFgraphicsnext%DIFAUXCMD
-\DIFaddbegin \DIFaddFL{\includegraphics[height=1em]{fig}}\DIFaddFL{ }\DIFaddend %
+\DIFaddFL{\includegraphics[height=1em]{fig}}\DIFaddFL{ }\DIFaddend %
 end}'
 
 define table-cell "$graphicx" \
@@ -249,9 +249,9 @@ b & c \\
 \end{tabular}' \
   '\begin{tabular}{lp{2cm}}
 a & \DIFdelbegin %DIFDELCMD < \includegraphics[height=1em]{fig} %%%
-\DIFdelend %
+\DIFdelend \DIFaddbegin %
 \DIFgraphicsnext%DIFAUXCMD
-\DIFaddbegin \DIFaddFL{\includegraphics[height=1em]{fig}}\DIFaddFL{ }\DIFaddend %
+\DIFaddFL{\includegraphics[height=1em]{fig}}\DIFaddFL{ }\DIFaddend %
 \\
 b & c \\
 \end{tabular}'
@@ -261,9 +261,9 @@ define tikz-node "$graphicx
   '\tikz \node[draw] {\includegraphics[width=1cm]{fig}};' \
   '\tikz \node[draw] {\includegraphics[width=1cm]{fig}};' \
   '\tikz \node[draw] {\DIFdelbegin %DIFDELCMD < \includegraphics[width=1cm]{fig}%%%
-\DIFdelend %
+\DIFdelend \DIFaddbegin %
 \DIFgraphicsnext%DIFAUXCMD
-\DIFaddbegin \DIFaddFL{\includegraphics[width=1cm]{fig}}\DIFaddend %
+\DIFaddFL{\includegraphics[width=1cm]{fig}}\DIFaddend %
 };'
 
 define subfloat "$graphicx
@@ -276,9 +276,9 @@ define subfloat "$graphicx
 \end{figure}' \
   '\begin{figure}[h]
 \subfloat[Part]{\DIFdelbeginFL %DIFDELCMD < \includegraphics[width=2cm]{fig}%%%
-\DIFdelendFL %
+\DIFdelendFL \DIFaddbeginFL %
 \DIFgraphicsnext%DIFAUXCMD
-\DIFaddbeginFL \DIFaddFL{\includegraphics[width=2cm]{fig}}\DIFaddendFL %
+\DIFaddFL{\includegraphics[width=2cm]{fig}}\DIFaddendFL %
 }
 \end{figure}'
 
@@ -287,18 +287,18 @@ define adjustbox "$graphicx
   'A \includegraphics[max width=2cm,valign=c]{fig} B' \
   'A \includegraphics[max width=2cm,valign=c]{fig} B' \
   'A \DIFdelbegin %DIFDELCMD < \includegraphics[max width=2cm,valign=c]{fig} %%%
-\DIFdelend %
+\DIFdelend \DIFaddbegin %
 \DIFgraphicsnext%DIFAUXCMD
-\DIFaddbegin \DIFaddFL{\includegraphics[max width=2cm,valign=c]{fig}}\DIFaddFL{ }\DIFaddend %
+\DIFaddFL{\includegraphics[max width=2cm,valign=c]{fig}}\DIFaddFL{ }\DIFaddend %
 B'
 
 define graphicx-after "$graphicx" \
   'A \includegraphics[width=1cm]{fig} B' \
   'A \includegraphics[width=1cm]{fig} B' \
   'A \DIFdelbegin %DIFDELCMD < \includegraphics[width=1cm]{fig} %%%
-\DIFdelend %
+\DIFdelend \DIFaddbegin %
 \DIFgraphicsnext%DIFAUXCMD
-\DIFaddbegin \DIFaddFL{\includegraphics[width=1cm]{fig}}\DIFaddFL{ }\DIFaddend %
+\DIFaddFL{\includegraphics[width=1cm]{fig}}\DIFaddFL{ }\DIFaddend %
 B' first
 
 # Here the document defines its own \DIFaddFL without protection, as
@@ -321,15 +321,15 @@ define own-difaddfl "$graphicx
   '\listoffigures
 \tableofcontents
 \section{Title \DIFdelbegin %DIFDELCMD < \includegraphics[height=1em]{fig} %%%
-\DIFdelend %
+\DIFdelend \DIFaddbegin %
 \DIFgraphicsnext%DIFAUXCMD
-\DIFaddbegin \DIFaddFL{\includegraphics[height=1em]{fig}}\DIFaddFL{ }\DIFaddend %
+\DIFaddFL{\includegraphics[height=1em]{fig}}\DIFaddFL{ }\DIFaddend %
 end}
 \begin{figure}[h]
 \caption{See \DIFdelbeginFL %DIFDELCMD < \includegraphics[height=1em]{fig} %%%
-\DIFdelendFL %
+\DIFdelendFL \DIFaddbeginFL %
 \DIFgraphicsnext%DIFAUXCMD
-\DIFaddbeginFL \DIFaddFL{\includegraphics[height=1em]{fig}}\DIFaddFL{ }\DIFaddendFL %
+\DIFaddFL{\includegraphics[height=1em]{fig}}\DIFaddFL{ }\DIFaddendFL %
 here.}
 \end{figure}'
 
@@ -338,9 +338,9 @@ define tiny "$graphicx" \
   'A \includegraphics[width=1pt,height=1pt]{fig} B' \
   'A \includegraphics[width=1pt,height=1pt]{fig} B' \
   'A \DIFdelbegin %DIFDELCMD < \includegraphics[width=1pt,height=1pt]{fig} %%%
-\DIFdelend %
+\DIFdelend \DIFaddbegin %
 \DIFgraphicsnext%DIFAUXCMD
-\DIFaddbegin \DIFaddFL{\includegraphics[width=1pt,height=1pt]{fig}}\DIFaddFL{ }\DIFaddend %
+\DIFaddFL{\includegraphics[width=1pt,height=1pt]{fig}}\DIFaddFL{ }\DIFaddend %
 B'
 
 # Runs all checks on case $1.

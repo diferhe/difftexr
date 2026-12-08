@@ -320,7 +320,14 @@ impl<'a> Differ<'a> {
         let mut cursor = range.start;
         for mark in marks {
             let in_added = self.out.in_added();
-            if !in_added && mark.old_span.is_none() {
+            // An image inside the options of another one was written with it.
+            let nested = mark.command.start < cursor;
+            let wanted = if in_added {
+                mark.when_added
+            } else {
+                mark.when_shared
+            };
+            if nested || !wanted {
                 continue;
             }
             self.out.copy(&self.new[cursor..mark.command.start], cursor);
@@ -358,28 +365,32 @@ impl<'a> Differ<'a> {
     ///
     /// ```tex
     /// \DIFdelbegin %DIFDELCMD < \includegraphics{fig} %%%
-    /// \DIFdelend %
+    /// \DIFdelend \DIFaddbegin %
     /// \DIFgraphicsnext%DIFAUXCMD
-    /// \DIFaddbegin \DIFaddFL{\includegraphics{fig}}\DIFaddFL{ }\DIFaddend
+    /// \DIFaddFL{\includegraphics{fig}}\DIFaddFL{ }\DIFaddend
     /// ```
     ///
     /// The space after the image goes with each version but outside the
     /// frame, which cannot break or stretch a space.
     fn changed_image(&mut self, mark: &Mark, space: Range<usize>) {
-        let Some(old_span) = mark.old_span.clone() else {
-            return;
-        };
         self.uses_graphics = true;
         let cx = Context {
             float: mark.in_float,
         };
         let wrapper = Context { float: true };
         self.out.point(mark.command.start);
+        // The text is the same in both versions here, so the deleted copy is
+        // the text that is written as added, with the same spaces.
         self.out.begin_deleted(cx);
-        self.out.comment_out(&self.old[old_span]);
+        self.out
+            .comment_out(&self.new[mark.command.start..space.end]);
         self.out.end_deleted(cx);
-        self.out.auxiliary_line("\\DIFgraphicsnext");
+        // The prefix line stands inside the added region, which declining the
+        // change removes as a whole. Between the deleted and the added region
+        // it would make latexrevise join the restored command with what
+        // follows.
         self.out.begin_added(cx);
+        self.out.auxiliary_line("\\DIFgraphicsnext");
         self.out.open_added(wrapper);
         self.out
             .copy(&self.new[mark.command.clone()], mark.command.start);
