@@ -216,7 +216,9 @@ for ((round = 0; round <= runs; round++)); do
       if [[ $tool == difftexr ]]; then
         # The copies of old images from the run before are removed, so that
         # each run of --graphics-markup both writes them, as a first run does.
-        rm -rf "$dir/difftexr-graphics"
+        # Other cases leave them, so that the kept output of that case still
+        # shows them.
+        if [[ $options == *"--graphics-markup both"* ]]; then rm -rf "$dir/difftexr-graphics"; fi
         command=$(difftexr_command "$document" "$options" "$dir/out-$name.tex")
       else
         command=$(compile_command "$name" "$dir")
