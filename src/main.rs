@@ -994,36 +994,53 @@ fn existing_ancestor(directory: &Path) -> PathBuf {
 /// `--graphics-markup both`.
 const OLD_IMAGES_DIR: &str = "difftexr-graphics";
 
-/// Writes the copy of an old image into `dir`, unless it is there already.
-/// The copy is named by its contents, so a file with the right name is the
-/// right file. The bytes are hashed while they are copied, and a copy whose
-/// hash differs from the one that the comparison saw is not kept, so the
-/// output never shows another file than the one that was compared.
+/// Writes the copy of an old image into `dir`, unless a copy with the right
+/// contents is there already. The copy is named by its contents. The bytes
+/// are hashed while they are copied, and a copy whose hash differs from the
+/// one that the comparison saw is not kept, so the output never shows
+/// another file than the one that was compared.
 fn write_old_image(files: &dyn Files, image: &graphics::OldImage, dir: &Path) -> Result<()> {
-    let target = dir.join(&image.name);
-    if target.is_file() {
-        return Ok(());
-    }
+    let digest = image.digest.to_string();
     if fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
         bail!(
             "{} is a symbolic link, so no images are written into it",
             dir.display()
         );
     }
+    let target = dir.join(&image.name);
+    // A copy is reused only if it is a regular file with the right contents.
+    if let Ok(metadata) = fs::symlink_metadata(&target) {
+        if metadata.is_file()
+            && fs::File::open(&target)
+                .ok()
+                .and_then(|mut f| project::hash_reader(&mut f).ok())
+                .is_some_and(|hash| hex(&hash) == digest)
+        {
+            return Ok(());
+        }
+        if !metadata.is_file() {
+            bail!("{} is not a regular file", target.display());
+        }
+    }
     fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    // The name is unique to this call, and only a file that this call
+    // created is removed after a failure.
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let temporary = dir.join(format!(
-        ".{}.{}.difftexr-tmp",
+        ".{}.{}.{}.difftexr-tmp",
         image.name,
-        std::process::id()
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    let copy = || -> Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .with_context(|| format!("cannot create {}", temporary.display()))?;
+    let copy = |file: &mut fs::File| -> Result<()> {
         let mut reader = files
             .open_binary(&image.source)
             .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", image.source.display()))?;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
         let mut hasher = blake3::Hasher::new();
         let mut buffer = vec![0u8; 64 * 1024];
         loop {
@@ -1035,7 +1052,7 @@ fn write_old_image(files: &dyn Files, image: &graphics::OldImage, dir: &Path) ->
             file.write_all(&buffer[..n])?;
         }
         file.sync_all()?;
-        if hasher.finalize().to_hex().as_str() != image.digest.to_string() {
+        if hasher.finalize().to_hex().as_str() != digest {
             bail!(
                 "{} changed while it was copied; try again",
                 image.source.display()
@@ -1044,11 +1061,16 @@ fn write_old_image(files: &dyn Files, image: &graphics::OldImage, dir: &Path) ->
         fs::rename(&temporary, &target)?;
         Ok(())
     };
-    copy()
+    copy(&mut file)
         .inspect_err(|_| {
             let _ = fs::remove_file(&temporary);
         })
         .with_context(|| format!("cannot write {}", target.display()))
+}
+
+/// Returns `bytes` as lower-case hexadecimal.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

@@ -42,6 +42,8 @@ pub(crate) struct Mark {
     pub old_file: Option<OldFile>,
     /// These are the texts of the optional arguments of the command.
     pub options: Vec<String>,
+    /// This is true for `\includegraphics*`, which clips the image.
+    pub starred: bool,
 }
 
 /// This is a file of the old version, which the output can show.
@@ -153,6 +155,7 @@ impl Marks {
                     when_shared,
                     old_file,
                     options: n.signature.options.clone(),
+                    starred: n.signature.starred,
                 },
             );
         }

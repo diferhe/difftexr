@@ -399,6 +399,41 @@ a & \DIFdelbegin %DIFDELCMD < \includegraphics[height=1em]{fig} %%%
 \DIFaddFL{\includegraphics[height=1em]{fig}}\DIFaddFL{ }\DIFaddend \\
 \end{tabular}'
 
+define both-rotated "$graphicx" \
+  'Before \includegraphics[width=2cm,angle=-90]{fig} after.' \
+  'Before \includegraphics[width=2cm,angle=-90]{fig} after.' \
+  'Before \DIFdelbegin %DIFDELCMD < \includegraphics[width=2cm,angle=-90]{fig} %%%
+\DIFdelend \DIFaddbegin %
+\DIFgraphicsboth{\DIFgraphicsold[angle=-90]{difftexr-graphics/old.png}}%DIFAUXCMD
+\DIFaddFL{\includegraphics[width=2cm,angle=-90]{fig}}\DIFaddFL{ }\DIFaddend after.'
+
+define both-pcolumn "$graphicx" \
+  '\begin{tabular}{lp{2cm}}
+a & \includegraphics[width=\linewidth]{fig}
+\end{tabular}' \
+  '\begin{tabular}{lp{2cm}}
+a & \includegraphics[width=\linewidth]{fig}
+\end{tabular}' \
+  '\begin{tabular}{lp{2cm}}
+a & \DIFdelbegin %DIFDELCMD < \includegraphics[width=\linewidth]{fig}
+%DIFDELCMD < %%%
+\DIFdelend \DIFaddbegin %
+\DIFgraphicsboth{\DIFgraphicsold{difftexr-graphics/old.png}}%DIFAUXCMD
+\DIFaddFL{\includegraphics[width=\linewidth]{fig}}\DIFaddFL{
+}\DIFaddend \end{tabular}'
+
+define both-section "$graphicx
+\usepackage{hyperref}" \
+  '\tableofcontents
+\section{Title \includegraphics[height=1em]{fig} end}' \
+  '\tableofcontents
+\section{Title \includegraphics[height=1em]{fig} end}' \
+  '\tableofcontents
+\section{Title \DIFdelbegin %DIFDELCMD < \includegraphics[height=1em]{fig} %%%
+\DIFdelend \DIFaddbegin %
+\DIFgraphicsboth{\DIFgraphicsold{difftexr-graphics/old.png}}%DIFAUXCMD
+\DIFaddFL{\includegraphics[height=1em]{fig}}\DIFaddFL{ }\DIFaddend end}'
+
 # This image is too small for a frame.
 define tiny "$graphicx" \
   'A \includegraphics[width=1pt,height=1pt]{fig} B' \

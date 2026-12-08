@@ -79,9 +79,10 @@ input_file: tests/fixtures/graphics-renames/new/main.tex
 \newsavebox\DIF@pairbox
 \newdimen\DIF@oldheight
 % \DIFgraphicsold[OPTIONS]{FILE} loads the old image with OPTIONS, at the
-% height that \DIFgraphicspair sets.
+% total height that \DIFgraphicspair sets. The total height includes the
+% depth, so that a rotated image works too.
 \DeclareRobustCommand\DIFgraphicsold[2][]{%
-  \includegraphics[#1,height=\DIF@oldheight,keepaspectratio]{#2}}
+  \includegraphics[#1,totalheight=\DIF@oldheight,keepaspectratio]{#2}}
 \DeclareRobustCommand\DIFgraphicspair[2]{%
   \begingroup
   \leavevmode

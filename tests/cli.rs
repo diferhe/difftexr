@@ -932,6 +932,22 @@ fn frames_images_whose_files_changed_since_a_git_revision() {
         text.contains(&format!("\\DIFgraphicsold{{difftexr-graphics/{name}}}")),
         "{text}"
     );
+
+    // A copy with the wrong contents is written again.
+    fs::write(&copies[0], "wrong").unwrap();
+    stdout(&difftexr(
+        &dir.0,
+        &[
+            "--git",
+            "HEAD",
+            "--graphics-markup",
+            "both",
+            "main.tex",
+            "-o",
+            "out/diff.tex",
+        ],
+    ));
+    assert_eq!(fs::read_to_string(&copies[0]).unwrap(), "one");
 }
 
 #[test]

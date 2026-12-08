@@ -234,8 +234,10 @@ files that `\includegraphics` loads in each version, by their contents. With
   out in red. If the two are wider than the line, both are scaled down. The
   old image is copied into `difftexr-graphics/` next to the output file, so
   compile the output from its own directory. The copies are named by their
-  contents and never deleted by difftexr, so you can delete the directory when
-  nothing is compiling. Of the old options, only `page`, `trim`, `viewport`,
+  contents and never deleted by difftexr. You can delete the directory when
+  nothing is compiling, and difftexr writes the copies again the next time it
+  runs. A very small image is shown at least 1em high next to its old
+  version. Of the old options, only `page`, `trim`, `viewport`,
   `clip` and `angle` are used. An image whose name or options changed is
   framed but shown without its old version. Without `--output`, `both`
   works like `new-only`.

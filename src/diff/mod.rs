@@ -405,7 +405,7 @@ impl<'a> Differ<'a> {
         match both {
             Some((dir, old)) => {
                 let name = format!("{}{}", old.digest, old.extension);
-                let options = old_options(&mark.options);
+                let options = old_options(&mark.options, mark.starred);
                 let options = if options.is_empty() {
                     String::new()
                 } else {
@@ -1056,21 +1056,60 @@ impl<'a> Differ<'a> {
 /// Returns the options of an image that also apply to its old version
 /// shown next to it: `page`, `trim`, `viewport`, `clip` and `angle`, with
 /// plain values. Sizes are left out, because the old image is set at the
-/// height of the new one, and options with macros may not work in the new
-/// preamble.
-fn old_options(options: &[String]) -> String {
-    let Some(text) = options.first() else {
-        return String::new();
-    };
-    if text.contains(['\\', '{', '}', '%', '#']) {
-        return String::new();
+/// height of the new one. An entry whose value uses a macro or a group is left
+/// out too, because it may not work in the new preamble, and the other entries
+/// are kept. `starred` stands for `\includegraphics*`, which starts with
+/// clipping on, so `clip` goes first and a later `clip=false` still counts.
+fn old_options(options: &[String], starred: bool) -> String {
+    let mut kept = Vec::new();
+    if starred {
+        kept.push("clip".to_owned());
     }
-    text.split(',')
-        .map(str::trim)
-        .filter(|entry| {
-            let key = entry.split('=').next().unwrap_or("").trim();
-            matches!(key, "page" | "trim" | "viewport" | "clip" | "angle")
-        })
-        .collect::<Vec<_>>()
-        .join(",")
+    let Some(text) = options.first() else {
+        return kept.join(",");
+    };
+    // Entries are split at commas outside braces.
+    let mut entries = Vec::new();
+    let (mut depth, mut start) = (0usize, 0);
+    for (i, c) in text.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                entries.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    entries.push(&text[start..]);
+    for entry in entries.into_iter().map(str::trim) {
+        let key = entry.split('=').next().unwrap_or("").trim();
+        let plain = !entry.contains(['\\', '{', '}', '%', '#', '[', ']']);
+        if plain && matches!(key, "page" | "trim" | "viewport" | "clip" | "angle") {
+            kept.push(entry.to_owned());
+        }
+    }
+    kept.join(",")
+}
+
+#[cfg(test)]
+mod old_options_tests {
+    use super::old_options;
+
+    #[test]
+    fn keeps_plain_page_and_crop_options_only() {
+        let options = |text: &str, starred| old_options(&[text.to_owned()], starred);
+        assert_eq!(
+            options("width=\\linewidth,page=2,trim=1 2 3 4,clip", false),
+            "page=2,trim=1 2 3 4,clip"
+        );
+        assert_eq!(options("angle=-90,height=2cm", false), "angle=-90");
+        assert_eq!(options("viewport={0 0 10 10},page=\\p", false), "");
+        assert_eq!(
+            options("trim=1 2 3 4,clip=false", true),
+            "clip,trim=1 2 3 4,clip=false"
+        );
+        assert_eq!(old_options(&[], true), "clip");
+    }
 }
