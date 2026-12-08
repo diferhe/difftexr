@@ -5,12 +5,12 @@
 texliveSmall.withPackages (
   ps: with ps; [
     # Packages
-    adjustbox
+    adjustbox # It needs collectbox, which is listed below.
     biblatex
     booktabs
     cancel
     cleveref
-    collectbox # adjustbox
+    collectbox
     enumitem
     latexdiff
     listings

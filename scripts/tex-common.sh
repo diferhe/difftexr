@@ -56,13 +56,23 @@ check_revisions() {
   declined="$(dirname "$old")/declined.tex"
   latexrevise -a -q "$output" > "$accepted" 2> /dev/null
   latexrevise -d -q "$output" > "$declined" 2> /dev/null
-  if [[ "$(form "$accepted" "$math")" != "$(form "$new" "$math")" ]]; then
-    fail "$name: accepting all changes does not give the new version"
-    diff <(form "$new" "$math" | fold -w 80) <(form "$accepted" "$math" | fold -w 80) | head -n 6 || true
+  # Each text is normalised on its own first, so that a failure stops the
+  # check. Two failures would otherwise give two empty texts that compare
+  # equal.
+  local new_form old_form accepted_form declined_form
+  if ! new_form=$(form "$new" "$math") || ! old_form=$(form "$old" "$math") \
+    || ! accepted_form=$(form "$accepted" "$math") \
+    || ! declined_form=$(form "$declined" "$math"); then
+    fail "$name: the documents cannot be normalised for comparing"
+    return
   fi
-  if [[ "$(form "$declined" "$math")" != "$(form "$old" "$math")" ]]; then
+  if [[ $accepted_form != "$new_form" ]]; then
+    fail "$name: accepting all changes does not give the new version"
+    diff <(fold -w 80 <<< "$new_form") <(fold -w 80 <<< "$accepted_form") | head -n 6 || true
+  fi
+  if [[ $declined_form != "$old_form" ]]; then
     fail "$name: declining all changes does not give the old version"
-    diff <(form "$old" "$math" | fold -w 80) <(form "$declined" "$math" | fold -w 80) | head -n 6 || true
+    diff <(fold -w 80 <<< "$old_form") <(fold -w 80 <<< "$declined_form") | head -n 6 || true
   fi
   if $full_document; then
     compile "$accepted" || fail "$name: the accepted document does not compile"

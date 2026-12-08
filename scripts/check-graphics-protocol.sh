@@ -94,8 +94,8 @@ define() {
 
 graphicx='\usepackage{graphicx}'
 
-# A changed image whose line stays the same, followed by text, punctuation,
-# a comment and a paragraph break.
+# In these cases an image changes while its line stays the same. Text,
+# punctuation, a comment or a paragraph break follows it.
 define inline-text "$graphicx" \
   'Before \includegraphics[width=3cm]{fig} after.' \
   'Before \includegraphics[width=3cm]{fig} after.' \
@@ -139,7 +139,7 @@ Next.' \
 
 Next.'
 
-# The same inside a figure, where the markers are the FL variants.
+# The same happens inside a figure, where the markers are the FL variants.
 define figure "$graphicx" \
   '\begin{figure}[h]
 \centering
@@ -161,8 +161,9 @@ define figure "$graphicx" \
 }\DIFaddendFL \caption{A figure.}
 \end{figure}'
 
-# Added images inside a region that is already open: in an added paragraph,
-# in a float, two next to each other, and one with options over two lines.
+# In these cases images are added inside a region that is already open: in
+# an added paragraph, in a float, and two next to each other, one of them
+# with options over two lines.
 define added-paragraph "$graphicx" \
   'One.' \
   'One.
@@ -205,7 +206,7 @@ define added-adjacent "$graphicx" \
 \DIFaddFL{\includegraphics[width=1cm,
   angle=10]{fig}} \DIFadd{two.}\DIFaddend '
 
-# A changed image in places with their own rules.
+# In these cases a changed image stands in a place with rules of its own.
 define caption "$graphicx" \
   '\listoffigures
 \begin{figure}[h]
@@ -300,7 +301,7 @@ define graphicx-after "$graphicx" \
 \DIFaddbegin \DIFaddFL{\includegraphics[width=1cm]{fig}}\DIFaddFL{ }\DIFaddend %
 B' first
 
-# A document that defines its own \DIFaddFL without protection, as
+# Here the document defines its own \DIFaddFL without protection, as
 # latexdiff's styles do. The extension keeps that definition.
 define own-difaddfl "$graphicx
 \usepackage{xcolor}
@@ -332,7 +333,7 @@ end}
 here.}
 \end{figure}'
 
-# An image too small for a frame.
+# This image is too small for a frame.
 define tiny "$graphicx" \
   'A \includegraphics[width=1pt,height=1pt]{fig} B' \
   'A \includegraphics[width=1pt,height=1pt]{fig} B' \
@@ -417,10 +418,15 @@ check_guards() {
     fi
     pdftoppm -r 150 -singlefile "$dir/small-$style.pdf" "$dir/small-$style"
     pdftoppm -r 150 -singlefile "$dir/big-$style.pdf" "$dir/big-$style"
-    [[ $(perl "$scripts/check-frame.pl" --count-blue "$dir/small-$style.ppm") == 0 ]] \
-      || fail "guards ($style style): a box of 2pt or less has a frame"
-    [[ $(perl "$scripts/check-frame.pl" --count-blue "$dir/big-$style.ppm") != 0 ]] \
-      || fail "guards ($style style): a box just over 2pt has no frame"
+    local small_blue big_blue
+    if ! small_blue=$(perl "$scripts/check-frame.pl" --count-blue "$dir/small-$style.ppm") \
+      || ! big_blue=$(perl "$scripts/check-frame.pl" --count-blue "$dir/big-$style.ppm") \
+      || [[ ! $small_blue =~ ^[0-9]+$ || ! $big_blue =~ ^[0-9]+$ ]]; then
+      fail "guards ($style style): the pages cannot be read"
+      continue
+    fi
+    ((small_blue == 0)) || fail "guards ($style style): a box of 2pt or less has a frame"
+    ((big_blue > 0)) || fail "guards ($style style): a box just over 2pt has no frame"
   done
 }
 
