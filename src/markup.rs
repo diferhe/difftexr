@@ -78,6 +78,9 @@ pub struct Writer {
     checked: usize,
     /// Whether the last line of `buf`, up to `checked`, contains a comment.
     comment_on_line: bool,
+    /// The commands that the document defines, which may make links (see
+    /// [`Writer::open_added`]).
+    document_commands: std::collections::HashSet<String>,
 }
 
 impl Writer {
@@ -85,6 +88,11 @@ impl Writer {
     /// version.
     pub fn finish(self) -> (String, Vec<Anchor>) {
         (self.buf, self.anchors)
+    }
+
+    /// Sets the commands that the document defines in either version.
+    pub fn set_document_commands(&mut self, names: std::collections::HashSet<String>) {
+        self.document_commands = names;
     }
 
     /// Writes text that is not part of the new version: markup, or text
@@ -162,7 +170,7 @@ impl Writer {
     /// The markup command after it then gives the links the colour of the
     /// markup. Others leave out that step, which takes time.
     fn links_next(&mut self, text: &str) {
-        if crate::commands::may_have_links(text) {
+        if crate::commands::may_have_links(text, &self.document_commands) {
             self.auxiliary_line(LINKS_NEXT);
         }
     }

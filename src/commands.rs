@@ -1,4 +1,4 @@
-//! What difftexr knows about individual LaTeX commands and environments.
+//! Wha            .find(|t| matches!(t.kind, TokenKind::ControlWord | TokenKind::ControlSymbol)); difftexr knows about individual LaTeX commands and environments.
 //!
 //! Two separate questions are answered here:
 //!
@@ -244,14 +244,55 @@ pub fn has_side_effects(name: &str) -> bool {
 /// citation, a URL or a footnote mark.
 ///
 /// The answer errs towards true: only text without commands, or with
-/// commands that are known not to make links, gives false. A macro of the
-/// document, such as `\newcommand\figref[1]{Figure~\ref{#1}}`, is not known,
-/// so text that uses it may have links.
-pub fn may_have_links(text: &str) -> bool {
+/// commands that are known not to make links, gives false. `defined` holds
+/// the commands that the document defines. They may make links, such as
+/// `\newcommand\figref[1]{Figure~\ref{#1}}`, even if their names are known,
+/// because the document may have redefined them.
+pub fn may_have_links(text: &str, defined: &HashSet<String>) -> bool {
     lex::tokenize(text).iter().any(|token| {
-        token.kind == TokenKind::ControlWord
-            && !makes_no_links(&text[token.span.start + 1..token.span.end])
+        let name = &text[token.span.start + 1..token.span.end];
+        match token.kind {
+            TokenKind::ControlWord => !makes_no_links(name) || defined.contains(name),
+            TokenKind::ControlSymbol => !is_plain_symbol(name) || defined.contains(name),
+            _ => false,
+        }
     })
+}
+
+/// Returns true for the control symbols that LaTeX defines for accents,
+/// spacing, special characters and line breaks, such as `\'`, `\,` and
+/// `\%`.
+fn is_plain_symbol(name: &str) -> bool {
+    matches!(
+        name,
+        "'" | "`"
+            | "^"
+            | "\""
+            | "~"
+            | "="
+            | "."
+            | ","
+            | ";"
+            | ":"
+            | "!"
+            | " "
+            | "%"
+            | "&"
+            | "#"
+            | "$"
+            | "_"
+            | "{"
+            | "}"
+            | "\\"
+            | "@"
+            | "/"
+            | "-"
+            | "("
+            | ")"
+            | "["
+            | "]"
+            | "|"
+    )
 }
 
 /// Returns true for commands that are known not to make links: font
@@ -622,8 +663,9 @@ fn defined_commands(preamble: &str, tokens: &[lex::Token]) -> HashSet<String> {
         if !defines {
             continue;
         }
-        // The name is the next control word, possibly after `*`, `{`,
-        // spaces or comments: `\newcommand*{\name}`, `\def\name`.
+        // The name is the next control word or symbol, possibly after `*`,
+        // `{`, spaces or comments: `\newcommand*{\name}`, `\def\name`,
+        // `\newcommand\?`.
         let name = tokens[i + 1..]
             .iter()
             .take(8)
@@ -631,13 +673,14 @@ fn defined_commands(preamble: &str, tokens: &[lex::Token]) -> HashSet<String> {
                 matches!(
                     t.kind,
                     TokenKind::ControlWord
+                        | TokenKind::ControlSymbol
                         | TokenKind::BeginGroup
                         | TokenKind::Space
                         | TokenKind::Comment
                         | TokenKind::Other
                 )
             })
-            .find(|t| t.kind == TokenKind::ControlWord);
+            .find(|t| matches!(t.kind, TokenKind::ControlWord | TokenKind::ControlSymbol));
         if let Some(name) = name {
             names.insert(preamble[name.span.start + 1..name.span.end].to_owned());
         }
@@ -898,7 +941,7 @@ mod tests {
             "E = m c^2 + \\frac{\\alpha}{\\beta_{1}}",
             "\\\"o and \\'e",
         ] {
-            assert!(!may_have_links(plain), "{plain}");
+            assert!(!may_have_links(plain, &HashSet::new()), "{plain}");
         }
         for linked in [
             "see \\ref{a}",
@@ -906,10 +949,16 @@ mod tests {
             "\\mbox{\\eqref{e}}",
             "\\footnote{x}",
             "q\\at{sec:end}",
+            "a\\?",
             "\\url{https://example.org}",
         ] {
-            assert!(may_have_links(linked), "{linked}");
+            assert!(may_have_links(linked, &HashSet::new()), "{linked}");
         }
+        // A command that the document defines may make links, even if its
+        // name is known.
+        let defined = HashSet::from(["Re".to_owned()]);
+        assert!(!may_have_links("x + \\Re", &HashSet::new()));
+        assert!(may_have_links("x + \\Re", &defined));
     }
 
     #[test]
@@ -984,12 +1033,11 @@ mod tests {
 
     #[test]
     fn finds_defined_commands() {
-        let preamble =
-            "\\newcommand*{\\a}{x}\n\\def\\b#1{#1}\n\\DeclareMathOperator{\\c}{c}\n\\usepackage{d}";
+        let preamble = "\\newcommand*{\\a}{x}\n\\def\\b#1{#1}\n\\DeclareMathOperator{\\c}{c}\n\\newcommand\\?{y}\n\\usepackage{d}";
         let names = defined_commands(preamble, &lex::tokenize(preamble));
         let mut names: Vec<&str> = names.iter().map(String::as_str).collect();
         names.sort_unstable();
-        assert_eq!(names, ["a", "b", "c"]);
+        assert_eq!(names, ["?", "a", "b", "c"]);
     }
 
     #[test]

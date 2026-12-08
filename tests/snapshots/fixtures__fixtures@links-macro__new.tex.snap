@@ -12,6 +12,10 @@ input_file: tests/fixtures/links-macro/new.tex
 % not be found in the output.
 \hypersetup{linkcolor=green}
 \newcommand\at[1]{_{\ref{#1}}}
+% \Re is a name that difftexr knows, and \? a control symbol. Both make
+% references here.
+\renewcommand\Re{\ref{sec:start}}
+\newcommand\?{_{\ref{sec:end}}}
 %DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
 %DIF UNDERLINE PREAMBLE (difftexr)
 \makeatletter
@@ -89,4 +93,9 @@ The energy is
 \DIFdelFL{\(x \leq y\at{sec:start}\)}\DIFdelend \DIFaddbegin %
 \DIFlinksnext%DIFAUXCMD
 \DIFaddFL{\(x \leq z\at{sec:end}\)}\DIFaddend .
+The sum is \DIFdelbegin \DIFdelFL{\(a + b\) }\DIFdelend \DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\(a + b + \Re\) }\DIFaddend and the product \DIFdelbegin \DIFdelFL{\(c d\)}\DIFdelend \DIFaddbegin %
+\DIFlinksnext%DIFAUXCMD
+\DIFaddFL{\(c d\?\)}\DIFaddend .
 \end{document}

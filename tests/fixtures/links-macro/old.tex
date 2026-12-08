@@ -7,6 +7,10 @@
 % not be found in the output.
 \hypersetup{linkcolor=green}
 \newcommand\at[1]{_{\ref{#1}}}
+% \Re is a name that difftexr knows, and \? a control symbol. Both make
+% references here.
+\renewcommand\Re{\ref{sec:start}}
+\newcommand\?{_{\ref{sec:end}}}
 \begin{document}
 \section{Start}\label{sec:start}
 \section{End}\label{sec:end}
@@ -15,4 +19,5 @@ The energy is
   E = m c^2 + q\at{sec:start} + r s t
 \end{equation}
 and the bound is \(x \leq y\at{sec:start}\).
+The sum is \(a + b\) and the product \(c d\).
 \end{document}

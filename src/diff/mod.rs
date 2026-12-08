@@ -271,6 +271,12 @@ impl<'a> Differ<'a> {
             self.insert_text_macro(name, *count, *text_arg);
         }
         self.text_macros.defined = new.defined_commands.clone();
+        self.out.set_document_commands(
+            old.defined_commands
+                .union(&new.defined_commands)
+                .cloned()
+                .collect(),
+        );
         self.preamble = PreambleDiff::new(old, new);
     }
 
