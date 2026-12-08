@@ -81,6 +81,10 @@ pub struct Writer {
     /// The commands that the document defines, which may make links (see
     /// [`Writer::open_added`]).
     document_commands: std::collections::HashSet<String>,
+    /// True if `\DIFlinksnext` goes right before the markup command, on
+    /// the same line. This is for output that latexrevise removes as a
+    /// whole line anyway, such as a repeated title.
+    links_inline: bool,
 }
 
 impl Writer {
@@ -90,9 +94,9 @@ impl Writer {
         (self.buf, self.anchors)
     }
 
-    /// Sets the commands that the document defines in either version.
-    pub fn set_document_commands(&mut self, names: std::collections::HashSet<String>) {
-        self.document_commands = names;
+    /// Adds commands that the document defines in either version.
+    pub fn add_document_commands(&mut self, names: impl IntoIterator<Item = String>) {
+        self.document_commands.extend(names);
     }
 
     /// Writes text that is not part of the new version: markup, or text
@@ -171,8 +175,18 @@ impl Writer {
     /// markup. Markup commands without it skip that step, which takes time.
     fn links_next(&mut self, text: &str) {
         if crate::commands::may_have_links(text, &self.document_commands) {
-            self.auxiliary_line(LINKS_NEXT);
+            if self.links_inline {
+                self.buf.push_str(LINKS_NEXT);
+            } else {
+                self.auxiliary_line(LINKS_NEXT);
+            }
         }
+    }
+
+    /// Writes `\DIFlinksnext` on the line of the markup command from now on
+    /// (see [`Writer::links_next`]).
+    pub fn links_inline(&mut self) {
+        self.links_inline = true;
     }
 
     pub fn close(&mut self) {

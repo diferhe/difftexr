@@ -358,3 +358,25 @@ fn marks_links_of_commands_that_the_body_defines() {
         "{out}"
     );
 }
+
+#[test]
+fn shows_deleted_accents_when_an_active_tilde_was_removed() {
+    // `\def~` defines the active character `~`, not the accent `\~`.
+    let old = "\\documentclass{article}\n\\def~{x}\n\\begin{document}\nSe\\~{n}or here.\n\\end{document}\n";
+    let new = "\\documentclass{article}\n\\begin{document}\nSir here.\n\\end{document}\n";
+    let out = crate::diff(old, new, &crate::Options::default()).text;
+    assert!(out.contains("\\DIFdel{Se\\~{n}or }"), "{out}");
+}
+
+#[test]
+fn marks_links_of_preamble_commands_in_front_matter() {
+    let old = "\\documentclass{article}\n\\usepackage{hyperref}\n\\let\\Re\\ref\n\\title{Old}\n\\begin{document}\n\\maketitle\nText.\n\\end{document}\n";
+    let new = "\\documentclass{article}\n\\usepackage{hyperref}\n\\let\\Re\\ref\n\\title{\\(\\Re{s}\\)}\n\\begin{document}\n\\maketitle\nText.\n\\end{document}\n";
+    let out = crate::diff(old, new, &crate::Options::default()).text;
+    // The repeated title is one line, so the marker stands inline.
+    let repeat = out
+        .lines()
+        .find(|l| l.starts_with("\\title{") && l.ends_with("%DIFAUXCMD"))
+        .expect("the title should be repeated");
+    assert!(repeat.contains("\\DIFlinksnext\\DIF"), "{repeat}");
+}

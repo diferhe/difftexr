@@ -265,9 +265,12 @@ impl<'a> Differ<'a> {
         }
         // Commands that either version defines, in its preamble or its body,
         // may make links.
-        let mut defined = commands::document_commands(old);
-        defined.extend(commands::document_commands(new));
-        differ.out.set_document_commands(defined);
+        differ
+            .out
+            .add_document_commands(commands::document_commands(old));
+        differ
+            .out
+            .add_document_commands(commands::document_commands(new));
         differ
     }
 
@@ -276,6 +279,12 @@ impl<'a> Differ<'a> {
             self.insert_text_macro(name, *count, *text_arg);
         }
         self.text_macros.defined = new.defined_commands.clone();
+        // Front matter is compared on its own, without the preamble, so the
+        // commands that the preambles define are added here as well.
+        self.out
+            .add_document_commands(old.defined_commands.iter().cloned());
+        self.out
+            .add_document_commands(new.defined_commands.iter().cloned());
         self.preamble = PreambleDiff::new(old, new);
     }
 
@@ -459,6 +468,12 @@ impl<'a> Differ<'a> {
             // too.
             if token.kind == crate::lex::TokenKind::ControlSymbol {
                 return !self.preamble.removed_macros.contains(&name[1..]);
+            }
+            if token.kind == crate::lex::TokenKind::Other {
+                return !self
+                    .preamble
+                    .removed_macros
+                    .contains(&commands::active_name(name));
             }
             if token.kind != crate::lex::TokenKind::ControlWord {
                 return true;

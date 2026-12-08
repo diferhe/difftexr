@@ -328,6 +328,8 @@ fn front_matter_repeats(
         let new_nodes = parse::parse(new_src);
         let mut differ = diff::Differ::new(old_src, new_src, options, budget);
         differ.set_preamble(old, new);
+        // The repeat is one line that latexrevise removes as a whole.
+        differ.out.links_inline();
         differ.diff_blocks(&old_nodes, &new_nodes, Context::default());
         let (marked, _) = differ.out.finish();
         if marked.contains('%') || marked.contains("\n\n") {

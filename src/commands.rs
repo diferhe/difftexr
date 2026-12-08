@@ -248,7 +248,7 @@ pub fn has_side_effects(name: &str) -> bool {
 /// the commands that the document defines. They may make links, such as
 /// `\newcommand\figref[1]{Figure~\ref{#1}}`, even if their names are known,
 /// because the document may have redefined them. `defined` can also hold an
-/// active character, such as `~`, that the document defines.
+/// active character that the document defines, named by [`active_name`].
 pub fn may_have_links(text: &str, defined: &HashSet<String>) -> bool {
     lex::tokenize(text).iter().any(|token| {
         let text = &text[token.span.clone()];
@@ -257,7 +257,7 @@ pub fn may_have_links(text: &str, defined: &HashSet<String>) -> bool {
             TokenKind::ControlSymbol => {
                 !is_plain_symbol(&text[1..]) || defined.contains(&text[1..])
             }
-            TokenKind::Other => defined.contains(text),
+            TokenKind::Other => defined.contains(&active_name(text)),
             _ => false,
         }
     })
@@ -640,6 +640,13 @@ fn text_parameter(src: &str, body: &[Node], count: usize) -> Option<usize> {
     }
 }
 
+/// Returns the name under which an active character `c`, such as `~`, is
+/// kept among the commands that a document defines. It differs from the
+/// name of the control symbol `\~`.
+pub fn active_name(c: &str) -> String {
+    format!("active:{c}")
+}
+
 /// Returns the commands that the whole document `src`, preamble and body,
 /// defines (see [`defined_commands`]).
 pub fn document_commands(src: &str) -> HashSet<String> {
@@ -648,7 +655,8 @@ pub fn document_commands(src: &str) -> HashSet<String> {
 
 /// Returns the names of the commands that `src` defines with `\newcommand`,
 /// `\def` and similar commands. An active character that `\def` or `\let`
-/// defines, such as `~`, is returned as itself.
+/// defines, such as `~`, is returned under the name that [`active_name`]
+/// gives it.
 fn defined_commands(src: &str, tokens: &[lex::Token]) -> HashSet<String> {
     let mut names = HashSet::new();
     for (i, token) in tokens.iter().enumerate() {
@@ -676,11 +684,13 @@ fn defined_commands(src: &str, tokens: &[lex::Token]) -> HashSet<String> {
         }
         // With the usual category codes, only an active character can follow
         // `\def` or `\let` as a single character, as in `\def~{...}`.
-        let next = tokens[i + 1..].iter().find(|t| t.kind != TokenKind::Space);
+        let next = tokens[i + 1..]
+            .iter()
+            .find(|t| !matches!(t.kind, TokenKind::Space | TokenKind::Comment));
         if matches!(&text[1..], "def" | "gdef" | "edef" | "xdef" | "let")
             && let Some(next) = next.filter(|t| t.kind == TokenKind::Other)
         {
-            names.insert(src[next.span.clone()].to_owned());
+            names.insert(active_name(&src[next.span.clone()]));
             continue;
         }
         // The name is the next control word or symbol, possibly after `*`,
@@ -982,7 +992,7 @@ mod tests {
         // Text with characters of more than one byte does not panic.
         assert!(!may_have_links("caf\u{e9} na\u{ef}ve", &HashSet::new()));
         // An active character that the document defines may make links.
-        let defined = HashSet::from(["~".to_owned()]);
+        let defined = HashSet::from([active_name("~")]);
         assert!(!may_have_links("a~b", &HashSet::new()));
         assert!(may_have_links("a~b", &defined));
     }
@@ -1063,7 +1073,12 @@ mod tests {
         let names = defined_commands(preamble, &lex::tokenize(preamble));
         let mut names: Vec<&str> = names.iter().map(String::as_str).collect();
         names.sort_unstable();
-        assert_eq!(names, ["?", "a", "b", "c", "~"]);
+        assert_eq!(names, ["?", "a", "active:~", "b", "c"]);
+        // A comment between `\let` and the active character does not hide
+        // it.
+        let preamble = "\\let% the tie\n~\\ref";
+        let names = defined_commands(preamble, &lex::tokenize(preamble));
+        assert!(names.contains(&active_name("~")), "{names:?}");
     }
 
     #[test]
