@@ -25,6 +25,24 @@ use std::ops::Range;
 pub struct Graphics {
     pub old: BTreeMap<usize, Resolution>,
     pub new: BTreeMap<usize, Resolution>,
+    /// This is the directory, relative to where the output is compiled, that
+    /// copies of old images go to with [`crate::GraphicsMarkup::Both`]. Without
+    /// it, `Both` behaves like `NewOnly`. The caller writes the copies that
+    /// [`crate::Diff::old_images`] lists.
+    pub old_images_dir: Option<String>,
+}
+
+/// This is a copy of an old image that the output shows and the caller
+/// must write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OldImage {
+    /// This is the path of the image in the old version, relative to the
+    /// main file's directory.
+    pub source: std::path::PathBuf,
+    /// This is the hash of its contents, which the copy must have.
+    pub digest: Digest,
+    /// This is the name of the copy in [`Graphics::old_images_dir`].
+    pub name: String,
 }
 
 /// This holds the `\includegraphics` commands of one document and the

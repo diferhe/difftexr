@@ -1,0 +1,23 @@
+\documentclass{article}
+\usepackage{graphicx}
+\begin{document}
+A figure whose image file changes while its line stays the same.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=2cm]{fig}
+  \caption{The repeated measurement.}
+\end{figure}
+
+An inline image \includegraphics[height=1em]{fig}, followed by a comma.
+
+An inline image \includegraphics[height=1em]{fig}new words right after.
+
+A figure that does not change at all.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=2cm]{other}
+  \caption{An unchanged image.}
+\end{figure}
+\end{document}

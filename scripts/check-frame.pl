@@ -6,7 +6,8 @@
 # is grey), reaches no further, and the image is where it is without markup,
 # so the frame took no space.
 #
-# With --count-blue and one PPM file, it prints the number of blue pixels.
+# With --count-blue or --count-red and one PPM file, it prints the number of
+# blue or red pixels.
 use strict;
 use warnings;
 
@@ -46,14 +47,16 @@ sub each_pixel {
 
 sub is_grey { my ($r, $g, $b) = @_; abs($r - 128) <= 3 && abs($g - 128) <= 3 && abs($b - 128) <= 3 }
 sub is_blue { my ($r, $g, $b) = @_; $b > 150 && $r < 110 && $g < 110 }
+sub is_red { my ($r, $g, $b) = @_; $r > 150 && $g < 110 && $b < 110 }
 
-if (@ARGV == 2 && $ARGV[0] eq '--count-blue') {
+if (@ARGV == 2 && ($ARGV[0] eq '--count-blue' || $ARGV[0] eq '--count-red')) {
+    my $test = $ARGV[0] eq '--count-red' ? \&is_red : \&is_blue;
     my $count = 0;
-    each_pixel(read_ppm($ARGV[1]), sub { $count++ if is_blue(@_[2 .. 4]) });
+    each_pixel(read_ppm($ARGV[1]), sub { $count++ if $test->(@_[2 .. 4]) });
     print "$count\n";
     exit 0;
 }
-die "usage: $0 BARE.ppm FRAMED.ppm | --count-blue FILE.ppm\n" unless @ARGV == 2;
+die "usage: $0 BARE.ppm FRAMED.ppm | --count-blue FILE.ppm | --count-red FILE.ppm\n" unless @ARGV == 2;
 my ($bare_path, $framed_path) = @ARGV;
 
 my @bare = read_ppm($bare_path);

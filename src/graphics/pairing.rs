@@ -37,6 +37,21 @@ pub(crate) struct Mark {
     /// This is true if the image gets a frame, with its command shown as
     /// deleted, where the text comparison copies it unchanged.
     pub when_shared: bool,
+    /// This is the old file of an image whose file changed in shared text,
+    /// for showing the old image next to the new one.
+    pub old_file: Option<OldFile>,
+    /// These are the texts of the optional arguments of the command.
+    pub options: Vec<String>,
+}
+
+/// This is a file of the old version, which the output can show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OldFile {
+    /// This is the path of the file in the old version, relative to the
+    /// main file's directory.
+    pub path: std::path::PathBuf,
+    pub extension: String,
+    pub digest: Digest,
 }
 
 /// This holds the marks of the new images, by the byte where each command
@@ -94,9 +109,22 @@ impl Marks {
         let mut marks = BTreeMap::new();
         for n in new_list.iter().filter(|n| n.markable) {
             let file = new_file(n);
+            let old = by_signature.get(&n.signature).copied().flatten();
             let when_shared = by_signature
                 .get(&n.signature)
                 .is_some_and(|old| contents_changed(*old, file));
+            let old_file = match old {
+                Some(Resolution::Resolved {
+                    path,
+                    extension,
+                    digest,
+                }) if when_shared => Some(OldFile {
+                    path: path.clone(),
+                    extension: extension.clone(),
+                    digest: *digest,
+                }),
+                _ => None,
+            };
             // Only an image whose name the old version does not have can be a
             // rename. The others are framed where they are added, so that they
             // do not use up an old image that another image renames.
@@ -123,6 +151,8 @@ impl Marks {
                     in_float: n.in_float,
                     when_added: !renames,
                     when_shared,
+                    old_file,
+                    options: n.signature.options.clone(),
                 },
             );
         }

@@ -84,6 +84,9 @@ define() {
   mkdir -p "$dir/old" "$dir/new"
   cp "$images/old.png" "$dir/old/fig.png"
   cp "$images/new.png" "$dir/new/fig.png"
+  # The old image, where difftexr copies it for --graphics-markup both.
+  mkdir -p "$dir/new/difftexr-graphics"
+  cp "$images/old.png" "$dir/new/difftexr-graphics/old.png"
   printf '%s' "$2" > "$dir/preamble"
   document "$dir/old/main.tex" "$2" "$3"
   document "$dir/new/main.tex" "$2" "$4"
@@ -333,6 +336,69 @@ end}
 here.}
 \end{figure}'
 
+# In these cases the old image is shown next to the new one, as with
+# --graphics-markup both.
+define both-inline "$graphicx" \
+  'Before \includegraphics[width=3cm]{fig} after.' \
+  'Before \includegraphics[width=3cm]{fig} after.' \
+  'Before \DIFdelbegin %DIFDELCMD < \includegraphics[width=3cm]{fig} %%%
+\DIFdelend \DIFaddbegin %
+\DIFgraphicsboth{\DIFgraphicsold{difftexr-graphics/old.png}}%DIFAUXCMD
+\DIFaddFL{\includegraphics[width=3cm]{fig}}\DIFaddFL{ }\DIFaddend after.'
+
+define both-figure "$graphicx" \
+  '\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{fig}
+\caption{A wide figure.}
+\end{figure}' \
+  '\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{fig}
+\caption{A wide figure.}
+\end{figure}' \
+  '\begin{figure}[h]
+\centering
+\DIFdelbeginFL %DIFDELCMD < \includegraphics[width=\linewidth]{fig}
+%DIFDELCMD < %%%
+\DIFdelendFL \DIFaddbeginFL %
+\DIFgraphicsboth{\DIFgraphicsold{difftexr-graphics/old.png}}%DIFAUXCMD
+\DIFaddFL{\includegraphics[width=\linewidth]{fig}}\DIFaddFL{
+}\DIFaddendFL \caption{A wide figure.}
+\end{figure}'
+
+define both-caption "$graphicx
+\usepackage{hyperref}" \
+  '\listoffigures
+\begin{figure}[h]
+\caption{See \includegraphics[height=1em]{fig} here.}
+\end{figure}' \
+  '\listoffigures
+\begin{figure}[h]
+\caption{See \includegraphics[height=1em]{fig} here.}
+\end{figure}' \
+  '\listoffigures
+\begin{figure}[h]
+\caption{See \DIFdelbeginFL %DIFDELCMD < \includegraphics[height=1em]{fig} %%%
+\DIFdelendFL \DIFaddbeginFL %
+\DIFgraphicsboth{\DIFgraphicsold{difftexr-graphics/old.png}}%DIFAUXCMD
+\DIFaddFL{\includegraphics[height=1em]{fig}}\DIFaddFL{ }\DIFaddendFL here.}
+\end{figure}'
+
+define both-table-cell "$graphicx" \
+  '\begin{tabular}{ll}
+a & \includegraphics[height=1em]{fig} \\
+\end{tabular}' \
+  '\begin{tabular}{ll}
+a & \includegraphics[height=1em]{fig} \\
+\end{tabular}' \
+  '\begin{tabular}{ll}
+a & \DIFdelbegin %DIFDELCMD < \includegraphics[height=1em]{fig} %%%
+\DIFdelend \DIFaddbegin %
+\DIFgraphicsboth{\DIFgraphicsold{difftexr-graphics/old.png}}%DIFAUXCMD
+\DIFaddFL{\includegraphics[height=1em]{fig}}\DIFaddFL{ }\DIFaddend \\
+\end{tabular}'
+
 # This image is too small for a frame.
 define tiny "$graphicx" \
   'A \includegraphics[width=1pt,height=1pt]{fig} B' \
@@ -443,6 +509,23 @@ check_frame() {
   done
 }
 
+# Renders the output of the both-inline case and checks that it shows the
+# old image in red and the new one in blue.
+check_both() {
+  local style dir="$work/both-inline/new" red blue
+  for style in underline cfont; do
+    pdftoppm -r 150 -singlefile "$dir/diff-$style-whole.pdf" "$dir/both-$style"
+    if ! red=$(perl "$scripts/check-frame.pl" --count-red "$dir/both-$style.ppm") \
+      || ! blue=$(perl "$scripts/check-frame.pl" --count-blue "$dir/both-$style.ppm") \
+      || [[ ! $red =~ ^[0-9]+$ || ! $blue =~ ^[0-9]+$ ]]; then
+      fail "both ($style style): the page cannot be read"
+      continue
+    fi
+    ((red > 100)) || fail "both ($style style): the old image is not crossed out in red"
+    ((blue > 100)) || fail "both ($style style): the new image has no blue frame"
+  done
+}
+
 for math in whole fine; do
   for style in underline cfont; do
     extension "$style" "$math" > "$work/extension-$style-$math.tex"
@@ -474,6 +557,7 @@ done
 check_size
 check_guards
 check_frame
+check_both
 
 if ((failures > 0)); then
   echo "$failures check(s) failed"

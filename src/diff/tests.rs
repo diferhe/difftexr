@@ -362,6 +362,7 @@ mod images {
         let graphics = Graphics {
             old: resolve_text(&old, &MemoryFiles::from_slice(old_files), None).resolutions,
             new: resolve_text(&new, &MemoryFiles::from_slice(new_files), None).resolutions,
+            old_images_dir: Some("difftexr-graphics".to_owned()),
         };
         let options = Options {
             graphics_markup: markup,
@@ -573,6 +574,42 @@ mod images {
         );
         let text = &result.text[result.text.find("\\begin{document}").unwrap()..];
         assert_eq!(text.matches("\\DIFgraphicsnext").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn both_shows_a_copy_of_the_old_image() {
+        let body = "A \\includegraphics[width=2cm,page=2,trim=1 2 3 4,clip]{fig} b.";
+        let (_, new, result) = compare(
+            body,
+            body,
+            &[("fig.png", "old")],
+            &[("fig.png", "new")],
+            GraphicsMarkup::Both,
+        );
+        assert_eq!(result.old_images.len(), 1);
+        let image = &result.old_images[0];
+        assert_eq!(image.source, std::path::PathBuf::from("fig.png"));
+        assert!(image.name.ends_with(".png"));
+        let line = format!(
+            "\\DIFgraphicsboth{{\\DIFgraphicsold[page=2,trim=1 2 3 4,clip]{{difftexr-graphics/{}}}}}%DIFAUXCMD\n",
+            image.name
+        );
+        assert!(result.text.contains(&line), "{}", result.text);
+        assert_anchors(&new, &result);
+        // An added image has no old file to show.
+        let (_, _, added) = compare(
+            "A.",
+            "A \\includegraphics{fig}.",
+            &[],
+            &[("fig.png", "new")],
+            GraphicsMarkup::Both,
+        );
+        assert!(added.old_images.is_empty());
+        assert!(
+            added.text.contains("\\DIFgraphicsnext%DIFAUXCMD"),
+            "{}",
+            added.text
+        );
     }
 
     #[test]

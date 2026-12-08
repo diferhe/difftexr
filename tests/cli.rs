@@ -893,11 +893,45 @@ fn frames_images_whose_files_changed_since_a_git_revision() {
         &["--git", "HEAD", "--graphics-markup", "none", "main.tex"],
     ));
     assert!(!text.contains("DIFgraphics"), "{text}");
+    // Without an output file, there is no place for copies of old images.
     let both = difftexr(
         &dir.0,
         &["--git", "HEAD", "--graphics-markup", "both", "main.tex"],
     );
-    assert!(!both.status.success());
+    assert!(String::from_utf8_lossy(&both.stderr).contains("needs --output"));
+    let text = stdout(&both);
+    let body = &text[text.find("\\begin{document}").unwrap()..];
+    assert!(!body.contains("\\DIFgraphicsboth"), "{body}");
+
+    // With one, the old version of the edited image is copied next to it.
+    stdout(&difftexr(
+        &dir.0,
+        &[
+            "--git",
+            "HEAD",
+            "--graphics-markup",
+            "both",
+            "main.tex",
+            "-o",
+            "out/diff.tex",
+        ],
+    ));
+    let text = fs::read_to_string(dir.0.join("out/diff.tex")).unwrap();
+    let copies: Vec<_> = fs::read_dir(dir.0.join("out/difftexr-graphics"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(fs::read_to_string(&copies[0]).unwrap(), "one");
+    let name = copies[0]
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(
+        text.contains(&format!("\\DIFgraphicsold{{difftexr-graphics/{name}}}")),
+        "{text}"
+    );
 }
 
 #[test]

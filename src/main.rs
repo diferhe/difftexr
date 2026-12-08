@@ -558,13 +558,18 @@ fn run(cli: &Cli) -> Result<ExitCode> {
     // The options, the time limit among them, are settled once, before the
     // first comparison. An invalid DIFFTEXR_TIME_LIMIT then stops difftexr
     // at the start, also with --watch, instead of failing every comparison.
-    let options = cli.markup.to_options(
+    let mut options = cli.markup.to_options(
         cli.no_citation_markup,
         resolve_time_limit(cli.time_limit, CLI_TIME_LIMIT)?,
         difftexr::GraphicsMarkup::NewOnly,
     );
-    if options.graphics_markup == difftexr::GraphicsMarkup::Both {
-        bail!("--graphics-markup both is not written yet, use new-only");
+    if options.graphics_markup == difftexr::GraphicsMarkup::Both && cli.output.is_none() {
+        // The copies of old images need a directory next to the output.
+        eprintln!(
+            "difftexr: warning: --graphics-markup both needs --output, so images \
+             are marked as with new-only"
+        );
+        options.graphics_markup = difftexr::GraphicsMarkup::NewOnly;
     }
     let (old, new) = match (&cli.git, cli.files.as_slice()) {
         (None, [old, new]) => (Version::on_disk(old), Version::on_disk(new)),
@@ -631,9 +636,20 @@ fn compare(
         let graphics = graphics::Graphics {
             old: old_files.resolutions,
             new: new_files.resolutions,
+            old_images_dir: (options.graphics_markup == difftexr::GraphicsMarkup::Both)
+                .then(|| OLD_IMAGES_DIR.to_owned()),
         };
         difftexr::diff_with_graphics(&old_document.text, &new_document.text, options, &graphics)
     };
+    // The copies of old images are written before the output that shows them.
+    if let Some(output) = &cli.output
+        && !result.old_images.is_empty()
+    {
+        let dir = directory_of(output).join(OLD_IMAGES_DIR);
+        for image in &result.old_images {
+            write_old_image(old.files.as_ref(), image, &dir)?;
+        }
+    }
     if result.is_fragment {
         eprintln!(
             "difftexr: warning: {} has no \\begin{{document}}; the document that \
@@ -972,6 +988,67 @@ fn existing_ancestor(directory: &Path) -> PathBuf {
         }
     }
     current
+}
+
+/// The directory next to the output that copies of old images go to, with
+/// `--graphics-markup both`.
+const OLD_IMAGES_DIR: &str = "difftexr-graphics";
+
+/// Writes the copy of an old image into `dir`, unless it is there already.
+/// The copy is named by its contents, so a file with the right name is the
+/// right file. The bytes are hashed while they are copied, and a copy whose
+/// hash differs from the one that the comparison saw is not kept, so the
+/// output never shows another file than the one that was compared.
+fn write_old_image(files: &dyn Files, image: &graphics::OldImage, dir: &Path) -> Result<()> {
+    let target = dir.join(&image.name);
+    if target.is_file() {
+        return Ok(());
+    }
+    if fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        bail!(
+            "{} is a symbolic link, so no images are written into it",
+            dir.display()
+        );
+    }
+    fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let temporary = dir.join(format!(
+        ".{}.{}.difftexr-tmp",
+        image.name,
+        std::process::id()
+    ));
+    let copy = || -> Result<()> {
+        let mut reader = files
+            .open_binary(&image.source)
+            .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", image.source.display()))?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        let mut hasher = blake3::Hasher::new();
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            let n = reader.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buffer[..n]);
+            file.write_all(&buffer[..n])?;
+        }
+        file.sync_all()?;
+        if hasher.finalize().to_hex().as_str() != image.digest.to_string() {
+            bail!(
+                "{} changed while it was copied; try again",
+                image.source.display()
+            );
+        }
+        fs::rename(&temporary, &target)?;
+        Ok(())
+    };
+    copy()
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        })
+        .with_context(|| format!("cannot write {}", target.display()))
 }
 
 #[cfg(test)]

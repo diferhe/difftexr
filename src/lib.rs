@@ -95,8 +95,9 @@ pub enum GraphicsMarkup {
     /// whose file was only renamed gets none.
     #[default]
     NewOnly,
-    /// Like `NewOnly`, and the old image is shown next to the new one. This
-    /// is not written yet and behaves like `NewOnly`.
+    /// Like `NewOnly`, and an image whose file changed is shown next to a
+    /// copy of the old one, crossed out (see [`graphics::Graphics::old_images_dir`]).
+    /// Without a directory for the copies, this behaves like `NewOnly`.
     Both,
     /// Images are not marked, as before figure markup existed.
     None,
@@ -163,6 +164,9 @@ pub struct Diff {
     /// then needs them in the preamble of the document that includes it
     /// (see [`preamble_extension`]).
     pub uses_graphics: bool,
+    /// These are the copies of old images that `text` shows, which the caller
+    /// must write before the output is compiled.
+    pub old_images: Vec<graphics::OldImage>,
 }
 
 impl Diff {
@@ -248,19 +252,28 @@ pub(crate) fn diff_with_budget(
     if let Some(graphics) = graphics
         && options.graphics_markup != GraphicsMarkup::None
     {
-        differ.set_marks(graphics::pairing::Marks::new(old, new, graphics));
+        let old_images_dir = graphics
+            .old_images_dir
+            .clone()
+            .filter(|_| options.graphics_markup == GraphicsMarkup::Both);
+        differ.set_marks(
+            graphics::pairing::Marks::new(old, new, graphics),
+            old_images_dir,
+        );
     }
     let cx = Context::default();
 
     let Some((new_doc_index, new_doc, new_env)) = parse::find_document(&new_nodes) else {
         differ.diff_blocks(&old_nodes, &new_nodes, cx);
         let uses_graphics = differ.uses_graphics;
+        let old_images = std::mem::take(&mut differ.old_images);
         let (text, anchors) = differ.out.finish();
         return Diff {
             text,
             is_fragment: true,
             anchors,
             uses_graphics,
+            old_images,
         };
     };
     let new_preamble = &new[..new_doc.span.start];
@@ -311,6 +324,7 @@ pub(crate) fn diff_with_budget(
     differ.out.copy(&new[body_end..], body_end);
 
     let uses_graphics = differ.uses_graphics;
+    let old_images = std::mem::take(&mut differ.old_images);
     let (mut text, mut anchors) = differ.out.finish();
     if uses_graphics {
         text.insert_str(graphics_at, markup::GRAPHICS);
@@ -325,6 +339,7 @@ pub(crate) fn diff_with_budget(
         is_fragment: false,
         anchors,
         uses_graphics,
+        old_images,
     }
 }
 

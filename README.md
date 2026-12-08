@@ -59,8 +59,8 @@ Options:
 - `--graphics-markup new-only|both|none`: how changed images look. With
   `new-only` (the default), a new image, or one whose file changed, gets a
   blue frame, also when its `\includegraphics` line stayed the same. See
-  [Figures](#figures). `none` compares images as text only. `both` is not
-  written yet.
+  [Figures](#figures). `both` also shows the old image, crossed out, next to
+  the new one. `none` compares images as text only.
 - `--text-command NAME`: a macro of your document whose argument is text,
   such as `red` for `\red{...}`, so that changes inside it are marked like
   changes inside `\emph`. Repeat it, or separate names with commas, or set
@@ -229,6 +229,16 @@ files that `\includegraphics` loads in each version, by their contents. With
   now says `b`) gets no frame. One that was renamed and changed gets one.
 - `--watch` notices when only an image changes, or when an image appears
   that the search looked for.
+- With `--graphics-markup both`, an image whose file changed is shown next to
+  its old version, which is scaled to the height of the new one and crossed
+  out in red. If the two are wider than the line, both are scaled down. The
+  old image is copied into `difftexr-graphics/` next to the output file, so
+  compile the output from its own directory. The copies are named by their
+  contents and never deleted by difftexr, so you can delete the directory when
+  nothing is compiling. Of the old options, only `page`, `trim`, `viewport`,
+  `clip` and `angle` are used. An image whose name or options changed is
+  framed but shown without its old version. Without `--output`, `both`
+  works like `new-only`.
 
 difftexr looks for a file the way graphicx does: for each extension in turn,
 in the main file's directory and then in each `\graphicspath` directory. It

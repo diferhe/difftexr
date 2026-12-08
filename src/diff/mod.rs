@@ -30,6 +30,7 @@ use crate::align::{
     Budget, Keyed, Pair, Region, align, diff_slices, key_similarity, regions, similarity,
 };
 use crate::commands::{self, EnvClass, Safety};
+use crate::graphics::OldImage;
 use crate::graphics::pairing::{Mark, Marks};
 use crate::markup::{Context, Writer};
 use crate::parse::{ArgKind, Command, Env, Node, NodeKind};
@@ -94,6 +95,11 @@ pub struct Differ<'a> {
     /// This becomes true once the output uses the commands that frame an
     /// image, so that the preamble extension must define them.
     pub uses_graphics: bool,
+    /// This is the directory for copies of old images, when the old image is
+    /// shown next to the new one.
+    old_images_dir: Option<String>,
+    /// These are the copies of old images that the output shows.
+    pub old_images: Vec<OldImage>,
 }
 
 /// What the document itself says about its commands.
@@ -267,6 +273,8 @@ impl<'a> Differ<'a> {
             text_macros: TextMacros::default(),
             marks: Marks::default(),
             uses_graphics: false,
+            old_images_dir: None,
+            old_images: Vec::new(),
         };
         for m in &options.text_commands {
             differ.insert_text_macro(&m.name, m.args, m.text_arg);
@@ -274,9 +282,11 @@ impl<'a> Differ<'a> {
         differ
     }
 
-    /// Frames the new images in `marks`.
-    pub fn set_marks(&mut self, marks: Marks) {
+    /// Frames the new images in `marks`. With `old_images_dir`, an image whose
+    /// file changed is shown next to a copy of the old one in that directory.
+    pub fn set_marks(&mut self, marks: Marks, old_images_dir: Option<String>) {
         self.marks = marks;
+        self.old_images_dir = old_images_dir;
     }
 
     pub fn set_preamble(&mut self, old: &commands::PreambleInfo, new: &commands::PreambleInfo) {
@@ -391,7 +401,29 @@ impl<'a> Differ<'a> {
         // it would make latexrevise join the restored command with what
         // follows.
         self.out.begin_added(cx);
-        self.out.auxiliary_line("\\DIFgraphicsnext");
+        let both = self.old_images_dir.clone().zip(mark.old_file.clone());
+        match both {
+            Some((dir, old)) => {
+                let name = format!("{}{}", old.digest, old.extension);
+                let options = old_options(&mark.options);
+                let options = if options.is_empty() {
+                    String::new()
+                } else {
+                    format!("[{options}]")
+                };
+                self.out.auxiliary_line(&format!(
+                    "\\DIFgraphicsboth{{\\DIFgraphicsold{options}{{{dir}/{name}}}}}"
+                ));
+                if !self.old_images.iter().any(|image| image.name == name) {
+                    self.old_images.push(OldImage {
+                        source: old.path,
+                        digest: old.digest,
+                        name,
+                    });
+                }
+            }
+            None => self.out.auxiliary_line("\\DIFgraphicsnext"),
+        }
         self.out.open_added(wrapper);
         self.out
             .copy(&self.new[mark.command.clone()], mark.command.start);
@@ -1019,4 +1051,26 @@ impl<'a> Differ<'a> {
             EnvClass::Math | EnvClass::Verbatim | EnvClass::Opaque => false,
         }
     }
+}
+
+/// Returns the options of an image that also apply to its old version
+/// shown next to it: `page`, `trim`, `viewport`, `clip` and `angle`, with
+/// plain values. Sizes are left out, because the old image is set at the
+/// height of the new one, and options with macros may not work in the new
+/// preamble.
+fn old_options(options: &[String]) -> String {
+    let Some(text) = options.first() else {
+        return String::new();
+    };
+    if text.contains(['\\', '{', '}', '%', '#']) {
+        return String::new();
+    }
+    text.split(',')
+        .map(str::trim)
+        .filter(|entry| {
+            let key = entry.split('=').next().unwrap_or("").trim();
+            matches!(key, "page" | "trim" | "viewport" | "clip" | "angle")
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }

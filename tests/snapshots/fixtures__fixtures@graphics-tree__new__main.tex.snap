@@ -67,9 +67,60 @@ input_file: tests/fixtures/graphics-tree/new/main.tex
 % a \DIFaddFL that a document defines without protection expands away.
 \newcommand\DIFgraphicsnext{\DIF@graphicsnext}
 \long\def\DIF@graphicsnext#1\DIFaddFL#2{#1\DIFaddFL{\DIFgraphicsnew{#2}}}
+% \DIFgraphicsboth{OLD} works like \DIFgraphicsnext, and also shows the old
+% image OLD before the new one, crossed out in red. OLD is a call of
+% \DIFgraphicsold, which loads the old image at the height of the new one.
+% If the two images together are wider than the line, both are scaled down.
+\newcommand\DIFgraphicsboth[1]{\DIF@graphicsboth{#1}}
+\long\def\DIF@graphicsboth#1#2\DIFaddFL#3{#2\DIFaddFL{\DIFgraphicspair{#1}{#3}}}
+\newsavebox\DIF@oldbox
+\newsavebox\DIF@pairbox
+\newdimen\DIF@oldheight
+% \DIFgraphicsold[OPTIONS]{FILE} loads the old image with OPTIONS, at the
+% height that \DIFgraphicspair sets.
+\DeclareRobustCommand\DIFgraphicsold[2][]{%
+  \includegraphics[#1,height=\DIF@oldheight,keepaspectratio]{#2}}
+\DeclareRobustCommand\DIFgraphicspair[2]{%
+  \begingroup
+  \leavevmode
+  \sbox\DIF@graphicsbox{#2}%
+  \DIF@oldheight=\dimexpr\ht\DIF@graphicsbox+\dp\DIF@graphicsbox\relax
+  \ifdim\DIF@oldheight<1em \DIF@oldheight=1em \fi
+  \sbox\DIF@oldbox{#1}%
+  \sbox\DIF@pairbox{%
+    \DIF@crossed
+    \hspace{0.5em}%
+    \DIFgraphicsnew{\usebox\DIF@graphicsbox}}%
+  \ifdim\wd\DIF@pairbox>\linewidth
+    \resizebox{\linewidth}{!}{\usebox\DIF@pairbox}%
+  \else
+    \usebox\DIF@pairbox
+  \fi
+  \endgroup}
+% Sets the old image with a red frame and a red cross over it, without
+% changing its size. The cross is drawn in a square as wide as the image and
+% then stretched to its height, so that vertical lines keep their width.
+\newcommand\DIF@crossed{%
+  \usebox\DIF@oldbox
+  \ifdim\wd\DIF@oldbox>2pt
+    \ifdim\dimexpr\ht\DIF@oldbox+\dp\DIF@oldbox\relax>2pt
+      \llap{\smash{\raisebox{-\dp\DIF@oldbox}{%
+        \resizebox{\wd\DIF@oldbox}{\dimexpr\ht\DIF@oldbox+\dp\DIF@oldbox\relax}{%
+          \begingroup
+          \setlength\unitlength{\wd\DIF@oldbox}%
+          \color{red}\linethickness{1pt}%
+          \begin{picture}(1,1)
+            \put(0,0){\framebox(1,1){}}
+            \put(0,0){\line(1,1){1}}
+            \put(0,1){\line(1,-1){1}}
+          \end{picture}%
+          \endgroup}}}}%
+    \fi
+  \fi}
 % In PDF bookmarks, an image stays what it is without difftexr.
 \AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
-  \let\DIFgraphicsnext\@empty\let\DIFgraphicsnew\@firstofone}}{}}
+  \let\DIFgraphicsnext\@empty\let\DIFgraphicsnew\@firstofone
+  \let\DIFgraphicsboth\@gobble\let\DIFgraphicspair\@secondoftwo}}{}}
 \makeatother
 %DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
 \begin{document}
