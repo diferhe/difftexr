@@ -263,6 +263,11 @@ impl<'a> Differ<'a> {
         for m in &options.text_commands {
             differ.insert_text_macro(&m.name, m.args, m.text_arg);
         }
+        // Commands that either version defines, in its preamble or its body,
+        // may make links.
+        let mut defined = commands::document_commands(old);
+        defined.extend(commands::document_commands(new));
+        differ.out.set_document_commands(defined);
         differ
     }
 
@@ -271,12 +276,6 @@ impl<'a> Differ<'a> {
             self.insert_text_macro(name, *count, *text_arg);
         }
         self.text_macros.defined = new.defined_commands.clone();
-        self.out.set_document_commands(
-            old.defined_commands
-                .union(&new.defined_commands)
-                .cloned()
-                .collect(),
-        );
         self.preamble = PreambleDiff::new(old, new);
     }
 
@@ -455,10 +454,16 @@ impl<'a> Differ<'a> {
     /// command that only the old preamble defines or loads a package for.
     fn may_show_deleted(&self, text: &str) -> bool {
         crate::lex::tokenize(text).iter().all(|token| {
+            let name = &text[token.span.clone()];
+            // A control symbol, such as `\?`, can be a macro of the document
+            // too.
+            if token.kind == crate::lex::TokenKind::ControlSymbol {
+                return !self.preamble.removed_macros.contains(&name[1..]);
+            }
             if token.kind != crate::lex::TokenKind::ControlWord {
                 return true;
             }
-            let name = &text[token.span.start + 1..token.span.end];
+            let name = &name[1..];
             let packages = commands::defining_packages(name);
             let package_removed = packages
                 .iter()

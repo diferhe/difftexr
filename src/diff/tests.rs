@@ -338,3 +338,23 @@ fn unclosed_inline_math_is_commented_out_instead_of_wrapped() {
     assert!(!result.contains("\\DIFdel{$a}"), "{result}");
     assert!(result.contains("%DIFDELCMD < $a"), "{result}");
 }
+
+#[test]
+fn does_not_show_deleted_text_with_a_removed_control_symbol() {
+    let old = "\\documentclass{article}\n\\newcommand\\?{x}\n\\begin{document}\nSee \\(a\\?\\) here.\n\\end{document}\n";
+    let new = "\\documentclass{article}\n\\begin{document}\nSee \\(b\\) here.\n\\end{document}\n";
+    let out = crate::diff(old, new, &crate::Options::default()).text;
+    assert!(!out.contains("\\DIFdelFL{\\(a\\?\\)}"), "{out}");
+    assert!(!out.contains("\\DIFdel{\\(a\\?\\)}"), "{out}");
+}
+
+#[test]
+fn marks_links_of_commands_that_the_body_defines() {
+    let old = "\\documentclass{article}\n\\begin{document}\n\\let\\Re\\ref\nSee \\(a\\) here.\n\\end{document}\n";
+    let new = "\\documentclass{article}\n\\begin{document}\n\\let\\Re\\ref\nSee \\(a + \\Re{s}\\) here.\n\\end{document}\n";
+    let out = crate::diff(old, new, &crate::Options::default()).text;
+    assert!(
+        out.contains("\\DIFlinksnext%DIFAUXCMD\n\\DIFaddFL{\\(a + \\Re{s}\\) }"),
+        "{out}"
+    );
+}

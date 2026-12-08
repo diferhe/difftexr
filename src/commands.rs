@@ -247,13 +247,17 @@ pub fn has_side_effects(name: &str) -> bool {
 /// commands that are known not to make links, gives false. `defined` holds
 /// the commands that the document defines. They may make links, such as
 /// `\newcommand\figref[1]{Figure~\ref{#1}}`, even if their names are known,
-/// because the document may have redefined them.
+/// because the document may have redefined them. `defined` can also hold an
+/// active character, such as `~`, that the document defines.
 pub fn may_have_links(text: &str, defined: &HashSet<String>) -> bool {
     lex::tokenize(text).iter().any(|token| {
-        let name = &text[token.span.start + 1..token.span.end];
+        let text = &text[token.span.clone()];
         match token.kind {
-            TokenKind::ControlWord => !makes_no_links(name) || defined.contains(name),
-            TokenKind::ControlSymbol => !is_plain_symbol(name) || defined.contains(name),
+            TokenKind::ControlWord => !makes_no_links(&text[1..]) || defined.contains(&text[1..]),
+            TokenKind::ControlSymbol => {
+                !is_plain_symbol(&text[1..]) || defined.contains(&text[1..])
+            }
+            TokenKind::Other => defined.contains(text),
             _ => false,
         }
     })
@@ -636,12 +640,19 @@ fn text_parameter(src: &str, body: &[Node], count: usize) -> Option<usize> {
     }
 }
 
-/// Returns the names of the commands that `preamble` defines with
-/// `\newcommand`, `\def` and similar commands.
-fn defined_commands(preamble: &str, tokens: &[lex::Token]) -> HashSet<String> {
+/// Returns the commands that the whole document `src`, preamble and body,
+/// defines (see [`defined_commands`]).
+pub fn document_commands(src: &str) -> HashSet<String> {
+    defined_commands(src, &lex::tokenize(src))
+}
+
+/// Returns the names of the commands that `src` defines with `\newcommand`,
+/// `\def` and similar commands. An active character that `\def` or `\let`
+/// defines, such as `~`, is returned as itself.
+fn defined_commands(src: &str, tokens: &[lex::Token]) -> HashSet<String> {
     let mut names = HashSet::new();
     for (i, token) in tokens.iter().enumerate() {
-        let text = &preamble[token.span.clone()];
+        let text = &src[token.span.clone()];
         let defines = token.kind == TokenKind::ControlWord
             && matches!(
                 &text[1..],
@@ -663,6 +674,15 @@ fn defined_commands(preamble: &str, tokens: &[lex::Token]) -> HashSet<String> {
         if !defines {
             continue;
         }
+        // With the usual category codes, only an active character can follow
+        // `\def` or `\let` as a single character, as in `\def~{...}`.
+        let next = tokens[i + 1..].iter().find(|t| t.kind != TokenKind::Space);
+        if matches!(&text[1..], "def" | "gdef" | "edef" | "xdef" | "let")
+            && let Some(next) = next.filter(|t| t.kind == TokenKind::Other)
+        {
+            names.insert(src[next.span.clone()].to_owned());
+            continue;
+        }
         // The name is the next control word or symbol, possibly after `*`,
         // `{`, spaces or comments: `\newcommand*{\name}`, `\def\name`,
         // `\newcommand\?`.
@@ -682,7 +702,7 @@ fn defined_commands(preamble: &str, tokens: &[lex::Token]) -> HashSet<String> {
             })
             .find(|t| matches!(t.kind, TokenKind::ControlWord | TokenKind::ControlSymbol));
         if let Some(name) = name {
-            names.insert(preamble[name.span.start + 1..name.span.end].to_owned());
+            names.insert(src[name.span.start + 1..name.span.end].to_owned());
         }
     }
     names
@@ -959,6 +979,12 @@ mod tests {
         let defined = HashSet::from(["Re".to_owned()]);
         assert!(!may_have_links("x + \\Re", &HashSet::new()));
         assert!(may_have_links("x + \\Re", &defined));
+        // Text with characters of more than one byte does not panic.
+        assert!(!may_have_links("caf\u{e9} na\u{ef}ve", &HashSet::new()));
+        // An active character that the document defines may make links.
+        let defined = HashSet::from(["~".to_owned()]);
+        assert!(!may_have_links("a~b", &HashSet::new()));
+        assert!(may_have_links("a~b", &defined));
     }
 
     #[test]
@@ -1033,11 +1059,11 @@ mod tests {
 
     #[test]
     fn finds_defined_commands() {
-        let preamble = "\\newcommand*{\\a}{x}\n\\def\\b#1{#1}\n\\DeclareMathOperator{\\c}{c}\n\\newcommand\\?{y}\n\\usepackage{d}";
+        let preamble = "\\newcommand*{\\a}{x}\n\\def\\b#1{#1}\n\\DeclareMathOperator{\\c}{c}\n\\newcommand\\?{y}\n\\def~{z}\n\\usepackage{d}";
         let names = defined_commands(preamble, &lex::tokenize(preamble));
         let mut names: Vec<&str> = names.iter().map(String::as_str).collect();
         names.sort_unstable();
-        assert_eq!(names, ["?", "a", "b", "c"]);
+        assert_eq!(names, ["?", "a", "b", "c", "~"]);
     }
 
     #[test]
