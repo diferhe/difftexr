@@ -1,3 +1,4 @@
-absent 00ff00 linkcolor and citecolor (green), which changed references and citations must not keep
+absent 0000ff blue, the default colour of added text and here the colour of references
+absent ff0000 red, the default colour of deleted text and here the colour of citations
 present 1f77b4 the colour of added text from --add-color HTML:1f77b4
 present b20000 the colour of deleted text from --del-color red!70!black

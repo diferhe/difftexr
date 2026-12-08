@@ -78,6 +78,7 @@ The energy is
   \DIFaddFL{E = m c^2 + q_{\ref{sec:end}} + r}
 \end{equation}
 \DIFaddend and the bound is \DIFdelbegin \DIFdelFL{\(x \leq y_{\ref{sec:start}}\)}\DIFdelend \DIFaddbegin \DIFaddFL{\(x \leq z_{\ref{sec:end}}\)}\DIFaddend .
+The \DIFdelbegin \DIFdel{method is described }\DIFdelend \DIFaddbegin \DIFadd{results are summarised }\DIFaddend in Section~\DIFdelbegin \DIFdel{\ref{sec:start}}\DIFdelend \DIFaddbegin \DIFadd{\ref{sec:end}}\DIFaddend .
 
 This paragraph stays the same and cites \cite{lamport}.
 

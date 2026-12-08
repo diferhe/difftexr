@@ -8,7 +8,10 @@ input_file: tests/fixtures/colours-generic-driver/new.tex
 \usepackage{amsmath}
 \usepackage{lmodern}
 \usepackage[colorlinks]{hyperref}
-\hypersetup{linkcolor=green, citecolor=green}
+% Blue and red are the default colours of the markup. As the link colours
+% here, they show that changed links take the colours chosen with
+% --add-color and --del-color, and neither their own nor the default ones.
+\hypersetup{linkcolor=blue, citecolor=red}
 %DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
 %DIF UNDERLINE PREAMBLE (difftexr)
 \makeatletter
