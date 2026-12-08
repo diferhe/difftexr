@@ -1,4 +1,4 @@
-//! Wha            .find(|t| matches!(t.kind, TokenKind::ControlWord | TokenKind::ControlSymbol)); difftexr knows about individual LaTeX commands and environments.
+//! What difftexr knows about individual LaTeX commands and environments.
 //!
 //! Two separate questions are answered here:
 //!
