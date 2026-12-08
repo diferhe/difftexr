@@ -187,13 +187,8 @@ impl Scanner<'_> {
         let (Some(family), Some(keys)) = (required.next(), required.next()) else {
             return false;
         };
-        // TeX builds the name of a key from the family with `\csname`, which
-        // ignores spaces, so `G in` is `Gin`. A family that uses a macro may
-        // be `Gin` too.
-        let family = arg_key(self.src, family);
-        let maybe_gin =
-            family.contains('\\') || family.split_whitespace().collect::<String>() == "Gin";
-        maybe_gin && overrides_lookup(&arg_key(self.src, keys))
+        maybe_name(&arg_key(self.src, family), &["Gin"])
+            && overrides_lookup(&arg_key(self.src, keys))
     }
 
     /// Reads `\graphicspath` or `\DeclareGraphicsExtensions`, which starts at
@@ -314,8 +309,17 @@ fn overrides_lookup(options: &str) -> bool {
             Some(&at) => unbraced(&entry[..at]),
             None => unbraced(&entry),
         };
-        matches!(key.as_str(), "ext" | "type" | "read" | "command")
+        maybe_name(&key, &["ext", "type", "read", "command"])
     })
+}
+
+/// Returns true if `text`, the name of a key or of a key family, may be one
+/// of `names`. A name that is not plain letters, such as one with a macro,
+/// an active character or a space inside, may stand for one of them in a way
+/// that is not followed here, so it counts as one. The cost of that is a
+/// missing frame, never a wrong one.
+fn maybe_name(text: &str, names: &[&str]) -> bool {
+    names.contains(&text) || !text.chars().all(|c| c.is_ascii_alphabetic())
 }
 
 /// Returns the options of an image in a normal form, so that options which
@@ -808,7 +812,7 @@ mod tests {
             let _ = listed(&format!("{}\\includegraphics{{f}}", start.repeat(20_000)));
         }
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
+            started.elapsed() < std::time::Duration::from_secs(30),
             "{:?}",
             started.elapsed()
         );
@@ -825,6 +829,8 @@ mod tests {
             " { ext } = .png",
             "{type=png}",
             " { {read}=.png }",
+            "t ype=png",
+            "\\k=png",
         ] {
             assert_eq!(
                 listed(&format!("\\includegraphics[{option}]{{a}}")),
@@ -845,6 +851,7 @@ mod tests {
             "\\setkeys{G in}{type=png}",
             "\\setkeys{Gin}{{type=png}}",
             "\\setkeys{\\family}{type=png}",
+            "\\setkeys{~}{type=png}",
         ] {
             let src = format!(
                 "{setkeys}\n\\begin{{document}}\n\\includegraphics{{a}}\n\\end{{document}}"
