@@ -371,6 +371,21 @@ impl Files for OldRoot {
         }
     }
 
+    fn digests(&self, paths: &[&Path]) -> Vec<Result<[u8; 32], String>> {
+        let rest: Vec<&Path> = paths.iter().copied().filter(|p| *p != self.root).collect();
+        let mut found = self.rest.digests(&rest).into_iter();
+        paths
+            .iter()
+            .map(|path| {
+                if *path == self.root {
+                    project::hash_reader(&mut self.text.as_bytes()).map_err(|e| e.to_string())
+                } else {
+                    found.next().unwrap_or_else(|| Err("no file".to_owned()))
+                }
+            })
+            .collect()
+    }
+
     fn probe(&self, paths: &[&Path]) -> Vec<project::Probe> {
         let rest: Vec<&Path> = paths.iter().copied().filter(|p| *p != self.root).collect();
         let mut found = self.rest.probe(&rest).into_iter();
@@ -767,6 +782,7 @@ fn watch(
         .collect();
     let mut sources: HashSet<PathBuf> = main_files.iter().map(|p| canonical(p)).collect();
     let mut last_written: Option<(String, Option<LineMap>)> = None;
+    let mut first = true;
 
     loop {
         let started = Instant::now();
@@ -788,13 +804,20 @@ fn watch(
         // Register watches before writing the output, so changes made as soon
         // as the output appears cannot be missed.
         let mut has_unwatched = false;
+        let mut newly_watched = false;
         for file in &sources {
-            let directory = file
-                .parent()
-                .map_or_else(|| PathBuf::from("."), Path::to_owned);
+            // A file in a directory that does not exist yet, such as an image
+            // that the search looked for, is watched through the nearest
+            // directory that exists, where the missing one will appear.
+            let directory = existing_ancestor(
+                &file
+                    .parent()
+                    .map_or_else(|| PathBuf::from("."), Path::to_owned),
+            );
             if !watched_directories.contains(&directory) {
                 match debouncer.watch(&directory, RecursiveMode::NonRecursive) {
                     Ok(()) => {
+                        newly_watched = true;
                         reported_watch_errors.remove(&directory);
                         watched_directories.insert(directory);
                     }
@@ -822,6 +845,16 @@ fn watch(
                 );
                 last_written = Some((comparison.text, comparison.line_map));
             }
+        }
+
+        // A directory that is watched only now may have changed between the
+        // comparison and its watch, for example when it was created with a
+        // file in it. Comparing once more closes that gap.
+        if std::mem::take(&mut first) {
+            newly_watched = false;
+        }
+        if newly_watched {
+            continue;
         }
 
         // Wait until one of the files that the comparison read changes. When a
@@ -857,7 +890,11 @@ fn watch(
             let relevant = events
                 .iter()
                 .flat_map(|event| &event.paths)
-                .any(|path| sources.contains(&canonical(path)));
+                .map(|path| canonical(path))
+                .any(|path| {
+                    // A new directory on the way to a source counts too.
+                    sources.contains(&path) || sources.iter().any(|s| s.starts_with(&path))
+                });
             if relevant {
                 break;
             }
@@ -869,16 +906,40 @@ fn watch(
 /// exist (for example while an editor replaces the file).
 fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| {
-        // A file that is being replaced may be missing for a moment, but its
-        // directory still exists.
-        match (
-            path.parent().and_then(|d| fs::canonicalize(d).ok()),
-            path.file_name(),
-        ) {
-            (Some(directory), Some(name)) => directory.join(name),
-            _ => path.to_owned(),
+        // A file that is being replaced may be missing for a moment, and an
+        // image that the search looked for may not exist at all. The nearest
+        // directory that exists is made canonical, and the rest is kept.
+        let mut existing = path.to_owned();
+        let mut rest = Vec::new();
+        while fs::canonicalize(&existing).is_err() {
+            let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) else {
+                return path.to_owned();
+            };
+            rest.push(name.to_owned());
+            // The parent of a relative name such as `new` is the current
+            // directory.
+            existing = if parent.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                parent.to_owned()
+            };
         }
+        let mut result = fs::canonicalize(&existing).unwrap_or(existing);
+        result.extend(rest.iter().rev());
+        result
     })
+}
+
+/// Returns `directory`, or its nearest ancestor that exists.
+fn existing_ancestor(directory: &Path) -> PathBuf {
+    let mut current = directory.to_owned();
+    while !current.is_dir() {
+        match current.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => current = parent.to_owned(),
+            _ => return PathBuf::from("."),
+        }
+    }
+    current
 }
 
 #[cfg(test)]

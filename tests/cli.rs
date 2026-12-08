@@ -899,3 +899,51 @@ fn frames_images_whose_files_changed_since_a_git_revision() {
     );
     assert!(!both.status.success());
 }
+
+#[test]
+fn watch_updates_the_output_when_only_an_image_changes() {
+    let dir = TempDir::new();
+    let main = "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n\
+                A \\includegraphics{fig} b.\n\nC \\includegraphics{img/later} d.\n\\end{document}\n";
+    dir.write("main.tex", main);
+    dir.write("fig.png", "one");
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "init"]);
+    let output = dir.0.join("diff.tex");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .args(["--watch", "--git", "HEAD", "main.tex", "-o", "diff.tex"])
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let read = || fs::read_to_string(&output).unwrap_or_default();
+    let framed = |name: &str| {
+        let text = read();
+        text.contains(&format!("\\DIFaddFL{{\\includegraphics{{{name}}}}}"))
+    };
+    let first = wait_for(|| read().contains("\\begin{document}"));
+    let unframed = !framed("fig");
+
+    // Only the image changes, not the text.
+    dir.write("fig.png", "two");
+    let after_edit = wait_for(|| framed("fig"));
+    // An image appears in a directory that did not exist.
+    dir.write("img/later.png", "new");
+    let after_new_directory = wait_for(|| framed("img/later"));
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    assert!(first && unframed, "the first result is wrong: {}", read());
+    assert!(
+        after_edit,
+        "an image change did not update the output: {}",
+        read()
+    );
+    assert!(
+        after_new_directory,
+        "a new image directory was not noticed: {}",
+        read()
+    );
+}

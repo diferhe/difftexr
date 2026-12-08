@@ -56,6 +56,11 @@ Options:
   the changed terms are marked: deleted terms in red and crossed out with
   `\cancel` (from the `cancel` package), added terms in blue. See
   [Fine markup in equations](#fine-markup-in-equations).
+- `--graphics-markup new-only|both|none`: how changed images look. With
+  `new-only` (the default), a new image, or one whose file changed, gets a
+  blue frame, also when its `\includegraphics` line stayed the same. See
+  [Figures](#figures). `none` compares images as text only. `both` is not
+  written yet.
 - `--text-command NAME`: a macro of your document whose argument is text,
   such as `red` for `\red{...}`, so that changes inside it are marked like
   changes inside `\emph`. Repeat it, or separate names with commas, or set
@@ -68,9 +73,9 @@ Options:
   markup in the remaining changes. `0` removes all time limits, which can be
   slow on large rewrites.
 
-The four markup options also read `DIFFTEXR_STYLE`,
-`DIFFTEXR_CITATION_MARKUP`, `DIFFTEXR_MATH_MARKUP`, and
-`DIFFTEXR_TEXT_COMMANDS` from the environment when they are not given on the
+The markup options also read `DIFFTEXR_STYLE`,
+`DIFFTEXR_CITATION_MARKUP`, `DIFFTEXR_MATH_MARKUP`,
+`DIFFTEXR_GRAPHICS_MARKUP` and `DIFFTEXR_TEXT_COMMANDS` from the environment when they are not given on the
 command line. `--time-limit` reads `DIFFTEXR_TIME_LIMIT` in the same way.
 
 If `new.tex` has no `\begin{document}`, difftexr treats it as a fragment and
@@ -208,6 +213,39 @@ acmart, Springer Nature's sn-jnl and the authblk package.
   block: with the standard classes, KOMA-Script and memoir (and IEEEtran for
   the title and authors), without authblk or titling, and when the command
   appears once.
+
+## Figures
+
+Like `git diff`, which says when a binary file changed, difftexr compares the
+files that `\includegraphics` loads in each version, by their contents. With
+`--git`, the old files come from that revision.
+
+- An image whose file changed gets a blue frame, and the old command is kept
+  as deleted, so that `latexrevise` gives back both versions. The frame is
+  drawn on top of the image and takes no space, so the layout does not
+  change.
+- A new image, or one whose options changed, gets a frame too.
+- An image whose file was only renamed (`git mv a.pdf b.pdf`, and the line
+  now says `b`) gets no frame. One that was renamed and changed gets one.
+- `--watch` notices when only an image changes, or when an image appears
+  that the search looked for.
+
+difftexr looks for a file the way graphicx does: for each extension in turn,
+in the main file's directory and then in each `\graphicspath` directory. It
+follows the lists of both pdfTeX and XeTeX and only uses a file that both
+would load. An image is compared as text only, as before, when:
+
+- its name or the graphics settings use macros, or the settings change in
+  the body, in a group or in a hook such as `\AtBeginDocument`,
+- the file is EPS or PS, which pdfTeX converts while it runs,
+- the file would be found through TeX's own search path (`TEXINPUTS`), or
+  through a symbolic link or a submodule in git,
+- the image is in mathematics, in a definition, in a loop or a conditional,
+  or in an opaque environment such as `tikzpicture`.
+
+Only the file decides. A figure that looks different because a macro or
+`\setkeys{Gin}{...}` changed is not noticed. The texpresso live preview
+compares images as text until it watches image files.
 
 ## How it works
 
