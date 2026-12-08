@@ -181,6 +181,7 @@ pub(super) fn regions(src: &str) -> Regions {
         tokens: &tokens,
         regions: Regions::default(),
         letter_at: false,
+        groups: Vec::new(),
         depth: 0,
     };
     scan.run(0, false);
@@ -210,6 +211,9 @@ struct Scan<'a> {
     regions: Regions,
     /// This is true after `\makeatletter`, when `@` is a letter in names.
     letter_at: bool,
+    /// This holds `letter_at` as it was at each open `{`, because the end of
+    /// the group undoes `\makeatletter`.
+    groups: Vec<bool>,
     /// This counts the conditionals that are being run, one inside the other.
     depth: usize,
 }
@@ -234,6 +238,15 @@ impl<'a> Scan<'a> {
     fn run_tokens(&mut self, from: usize, in_branch: bool) -> usize {
         let mut i = from;
         while i < self.tokens.len() {
+            match self.tokens[i].kind {
+                TokenKind::BeginGroup => self.groups.push(self.letter_at),
+                TokenKind::EndGroup => {
+                    if let Some(letter_at) = self.groups.pop() {
+                        self.letter_at = letter_at;
+                    }
+                }
+                _ => {}
+            }
             let Some((name, after)) = self.control_sequence(i) else {
                 i += 1;
                 continue;
@@ -330,7 +343,13 @@ impl<'a> Scan<'a> {
                 // This conditional cannot be decided here, so each branch may
                 // or may not run. Both are looked at as if they ran, after the
                 // tokens that the conditional compares.
-                let branches = self.condition_end(name, after);
+                let (branches, expands) = self.condition_end(name, after);
+                if expands {
+                    // What the operands expand to is not known, so where the
+                    // branches end is not known either.
+                    let end = self.enclosing_group_end(after);
+                    self.mark_uncertain(start, self.byte_at(end));
+                }
                 let mut end = self.run(branches, true);
                 while matches!(self.name(end), Some("else" | "or")) {
                     end = self.run(end + 1, true);
@@ -358,36 +377,50 @@ impl<'a> Scan<'a> {
         }
         if skipped.cut {
             // The rest of the verbatim token is source that TeX reads, which
-            // the lexer did not split into commands.
-            let end = self.enclosing_group_end(skipped.resume);
-            self.mark_uncertain(skipped.end, self.byte_at(end));
+            // the lexer did not split into commands. Where its effects end is
+            // not known.
+            self.mark_uncertain(skipped.end, self.src.len());
         }
     }
 
     /// Returns the token after what the conditional `name` compares, where
-    /// token `after` is the first one after it. `\ifx`, `\if` and `\ifcat`
-    /// compare two tokens, `\ifdefined` looks at one, and `\ifcsname` reads up
-    /// to `\endcsname`. Numbers and dimensions do not hold `\else` or `\fi`.
-    fn condition_end(&self, name: &str, after: usize) -> usize {
+    /// token `after` is the first one after it, and whether that may expand
+    /// to something else. `\ifx`, `\if` and `\ifcat` compare two TeX tokens,
+    /// each letter of a word being one, `\ifdefined` looks at one, and
+    /// `\ifcsname` reads up to `\endcsname`. Numbers and dimensions do not
+    /// hold `\else` or `\fi`.
+    fn condition_end(&self, name: &str, after: usize) -> (usize, bool) {
         let operands = match name {
             "ifx" | "if" | "ifcat" => 2,
             "ifdefined" => 1,
             "ifcsname" => {
-                return (after..self.tokens.len())
+                let end = (after..self.tokens.len())
                     .find(|&i| self.name(i) == Some("endcsname"))
                     .map_or(self.tokens.len(), |i| i + 1);
+                return (end, false);
             }
             _ => 0,
         };
+        // \if and \ifcat expand macros in their operands. \ifx does not.
+        let expanding = name != "ifx" && name != "ifdefined";
+        let mut expands = false;
+        let mut remaining: usize = operands;
         let mut next = after;
-        for _ in 0..operands {
+        while remaining > 0 {
             let at = self.skip_spaces(next);
+            if self.is(at, TokenKind::Word) {
+                remaining = remaining.saturating_sub(self.text(at).chars().count());
+                next = at + 1;
+                continue;
+            }
+            expands |= expanding && self.control_sequence(at).is_some();
             match self.single_operand_end(at) {
                 Some(end) => next = end,
-                None => return self.tokens.len(),
+                None => return (self.tokens.len(), expands),
             }
+            remaining -= 1;
         }
-        next
+        (next, expands)
     }
 
     /// Skips a branch that does not run, from token `from`, as TeX does: it
@@ -400,12 +433,12 @@ impl<'a> Scan<'a> {
         for i in from..self.tokens.len() {
             let token = &self.tokens[i];
             let names: Vec<(&str, usize)> = match token.kind {
-                TokenKind::ControlWord => {
-                    vec![(
-                        &self.src[token.span.start + 1..token.span.end],
-                        token.span.end,
-                    )]
-                }
+                // The name is joined as TeX reads it, so `\fi@x` after
+                // `\makeatletter` is not a `\fi`.
+                TokenKind::ControlWord => match self.control_sequence(i) {
+                    Some((name, after)) => vec![(name, self.tokens[after - 1].span.end)],
+                    None => continue,
+                },
                 TokenKind::Verbatim => control_words(self.src, token.span.clone()),
                 _ => continue,
             };
@@ -418,7 +451,7 @@ impl<'a> Scan<'a> {
                             at_else: name == "else",
                             // The rest of the token matters only if TeX would
                             // read commands or groups in it.
-                            cut: self.src[end..token.span.end].contains(['\\', '{', '}']),
+                            cut: self.src[end..token.span.end].contains(['\\', '{', '}', '%']),
                             uncertain,
                         };
                     }
@@ -469,6 +502,11 @@ impl<'a> Scan<'a> {
             next = self.skip_spaces(next);
             if self.is_other(next, "[") {
                 next = self.optional_end(next)?;
+            } else if self.is(next, TokenKind::Word) {
+                // Each letter of a word is an argument of its own, as in
+                // `\newenvironment{x}ab`.
+                remaining = remaining.saturating_sub(self.text(next).chars().count());
+                next += 1;
             } else {
                 // An argument is a group or, as in `\newcommand\x@`, one
                 // token.

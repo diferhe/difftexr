@@ -45,7 +45,7 @@ pub fn occurrences(src: &str) -> Occurrences {
             scanner.walk(&nodes[..index]);
             // graphicx starts its search path from LaTeX's `\input@path`, which
             // difftexr does not follow.
-            if src[..node.span.start].contains("input@path") {
+            if mentions_input_path(&src[..node.span.start]) {
                 scanner.settings.supported = false;
             }
             scanner.in_preamble = false;
@@ -218,6 +218,21 @@ impl Scanner<'_> {
             supported,
         });
     }
+}
+
+/// Returns true if `src` uses `\input@path` or `\Ginput@path` outside comments.
+/// The lexer splits such a name into the command, `@` and the rest.
+fn mentions_input_path(src: &str) -> bool {
+    let tokens = crate::lex::tokenize(src);
+    tokens.windows(3).any(|t| {
+        let text = |i: usize| &src[t[i].span.clone()];
+        t[0].kind == crate::lex::TokenKind::ControlWord
+            && matches!(text(0), "\\input" | "\\Ginput")
+            && text(1) == "@"
+            && text(2) == "path"
+            && t[1].span.start == t[0].span.end
+            && t[2].span.start == t[1].span.end
+    })
 }
 
 /// Returns the directories of `\graphicspath{{a/}{b/}}`, from the nodes
@@ -591,5 +606,42 @@ mod tests {
         );
         let src = "\\makeatletter\\def\\input@path{{fig/}}\\makeatother\n\\begin{document}\n\\includegraphics{a}\n\\end{document}";
         assert!(!occurrences(src).settings.supported);
+    }
+
+    #[test]
+    fn tex_tokens_and_catcodes_decide_where_things_end() {
+        // \if compares a with b, so \iftrue opens a branch of its own.
+        assert_eq!(
+            listed("\\if ab\\iftrue X\\fi\\includegraphics{no}\\fi"),
+            [("no".to_owned(), false)]
+        );
+        // The two bodies of the environment are the letters a and b.
+        assert_eq!(
+            names("\\newenvironment{x}ab{\\includegraphics{yes}}"),
+            ["yes"]
+        );
+        // After \makeatletter, \fi@x is a name, not a \fi.
+        assert!(
+            names("\\makeatletter\\def\\fi@x{}\\iffalse\\fi@x\\includegraphics{no}\\fi").is_empty()
+        );
+        // The end of the group undoes \makeatletter.
+        assert!(
+            names("{\\makeatletter}\\let\\saved@x\\iffalse\\includegraphics{no}\\fi").is_empty()
+        );
+        // A branch that ends inside \verb leaves the rest unclear.
+        assert_eq!(
+            listed("{\\iffalse\\verb|\\fi\\iffalse|}\\includegraphics{no}\\fi}"),
+            [("no".to_owned(), false)]
+        );
+        assert_eq!(
+            listed("\\iffalse\\verb|\\fi%|\\includegraphics{no}"),
+            [("no".to_owned(), false)]
+        );
+    }
+
+    #[test]
+    fn input_path_in_a_comment_does_not_count() {
+        let src = "% \\input@path\n\\begin{document}\n\\includegraphics{a}\n\\end{document}";
+        assert!(occurrences(src).settings.supported);
     }
 }
