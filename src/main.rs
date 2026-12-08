@@ -978,7 +978,8 @@ fn watched_forms(path: &Path) -> Vec<PathBuf> {
 /// Returns the symbolic links that are followed to reach `path`, in order,
 /// each in its canonical directory. A link may lead to another one, and a
 /// link to a directory may lead to a path with further links in it. At most
-/// 40 links are followed, as the system does.
+/// 40 links are followed, as the system does. The path that the last link
+/// leads to comes last.
 fn links_on_the_way(path: &Path) -> Vec<PathBuf> {
     let is_link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
     let mut links = Vec::new();
@@ -1003,6 +1004,11 @@ fn links_on_the_way(path: &Path) -> Vec<PathBuf> {
             continue 'hops;
         }
         break;
+    }
+    // The file that the last link leads to may not exist yet. It is kept,
+    // so that its directory is watched and its creation is noticed.
+    if !links.is_empty() {
+        links.push(canonical(&current));
     }
     links
 }

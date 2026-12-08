@@ -187,7 +187,13 @@ impl Scanner<'_> {
         let (Some(family), Some(keys)) = (required.next(), required.next()) else {
             return false;
         };
-        arg_key(self.src, family) == "Gin" && overrides_lookup(&arg_key(self.src, keys))
+        // TeX builds the name of a key from the family with `\csname`, which
+        // ignores spaces, so `G in` is `Gin`. A family that uses a macro may
+        // be `Gin` too.
+        let family = arg_key(self.src, family);
+        let maybe_gin =
+            family.contains('\\') || family.split_whitespace().collect::<String>() == "Gin";
+        maybe_gin && overrides_lookup(&arg_key(self.src, keys))
     }
 
     /// Reads `\graphicspath` or `\DeclareGraphicsExtensions`, which starts at
@@ -291,16 +297,24 @@ impl Scanner<'_> {
 /// set a key of graphicx that chooses the type of a file or how it is read:
 /// `ext`, `type`, `read` or `command`. The search does not follow these.
 fn overrides_lookup(options: &str) -> bool {
+    // keyval removes the spaces and one pair of braces around a whole
+    // entry, and then around its key, so `{type=png}` and `{type}=png` set
+    // the key `type`.
+    let unbraced = |text: &str| {
+        let text = text.trim();
+        text.strip_prefix('{')
+            .and_then(|t| t.strip_suffix('}'))
+            .filter(|t| super::balanced(t))
+            .map_or(text, str::trim)
+            .to_owned()
+    };
     split_top_level(options, ',').into_iter().any(|entry| {
-        // keyval removes the spaces around a key and one pair of braces
-        // around it, so `{type}` is the key `type`.
-        let key = entry.split('=').next().unwrap_or("").trim();
-        let key = key
-            .strip_prefix('{')
-            .and_then(|k| k.strip_suffix('}'))
-            .unwrap_or(key)
-            .trim();
-        matches!(key, "ext" | "type" | "read" | "command")
+        let entry = unbraced(entry);
+        let key = match top_level_bytes(&entry, '=').first() {
+            Some(&at) => unbraced(&entry[..at]),
+            None => unbraced(&entry),
+        };
+        matches!(key.as_str(), "ext" | "type" | "read" | "command")
     })
 }
 
@@ -789,6 +803,10 @@ mod tests {
             "{}\\includegraphics{{f}}",
             "\\loop x \n".repeat(20_000)
         ));
+        // Brackets and names without their ends.
+        for start in ["\\foreach\\x [ ", "\\foreach\\x in\\csname "] {
+            let _ = listed(&format!("{}\\includegraphics{{f}}", start.repeat(20_000)));
+        }
         assert!(
             started.elapsed() < std::time::Duration::from_secs(5),
             "{:?}",
@@ -805,6 +823,8 @@ mod tests {
             "command={gunzip}",
             "{type}=png",
             " { ext } = .png",
+            "{type=png}",
+            " { {read}=.png }",
         ] {
             assert_eq!(
                 listed(&format!("\\includegraphics[{option}]{{a}}")),
@@ -821,6 +841,16 @@ mod tests {
         let src =
             "\\setkeys{Gin}{width=1cm}\n\\begin{document}\n\\includegraphics{a}\n\\end{document}";
         assert!(occurrences(src).settings.supported);
+        for setkeys in [
+            "\\setkeys{G in}{type=png}",
+            "\\setkeys{Gin}{{type=png}}",
+            "\\setkeys{\\family}{type=png}",
+        ] {
+            let src = format!(
+                "{setkeys}\n\\begin{{document}}\n\\includegraphics{{a}}\n\\end{{document}}"
+            );
+            assert!(!occurrences(&src).settings.supported, "{setkeys}");
+        }
         assert_eq!(
             listed("\\includegraphics{a}\\setkeys{Gin}{ext=.png}\\includegraphics{b}"),
             [("a".to_owned(), true), ("b".to_owned(), false)]

@@ -1026,7 +1026,7 @@ fn watch_notices_a_symbolic_link_that_is_pointed_elsewhere() {
     use std::os::unix::fs::symlink;
     let dir = TempDir::new();
     let main = "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n\
-                A \\includegraphics{fig} b \\includegraphics{img/plot} c \\includegraphics{chain}.\n\\end{document}\n";
+                A \\includegraphics{fig} b \\includegraphics{img/plot} c \\includegraphics{chain} d \\includegraphics{late}.\n\\end{document}\n";
     dir.write("main.tex", main);
     dir.write("runs/1/fig.png", "one");
     dir.write("runs/2/fig.png", "two");
@@ -1040,6 +1040,8 @@ fn watch_notices_a_symbolic_link_that_is_pointed_elsewhere() {
     // A link that leads to another link.
     symlink("../runs/1/chain.png", dir.0.join("links/current.png")).unwrap();
     symlink("links/current.png", dir.0.join("chain.png")).unwrap();
+    // A link whose file and directory do not exist yet.
+    symlink("runs/3/late.png", dir.0.join("late.png")).unwrap();
     let output = dir.0.join("diff.tex");
 
     // The old version is a copy of the new one, with the files of run 1.
@@ -1047,6 +1049,7 @@ fn watch_notices_a_symbolic_link_that_is_pointed_elsewhere() {
     dir.write("old/fig.png", "one");
     dir.write("old/img/plot.png", "one");
     dir.write("old/chain.png", "one");
+    dir.write("old/late.png", "one");
     let mut child = Command::new(env!("CARGO_BIN_EXE_difftexr"))
         .current_dir(&dir.0)
         .args(["--watch", "old/main.tex", "main.tex", "-o", "diff.tex"])
@@ -1073,6 +1076,9 @@ fn watch_notices_a_symbolic_link_that_is_pointed_elsewhere() {
     fs::remove_file(dir.0.join("links/current.png")).unwrap();
     symlink("../runs/2/chain.png", dir.0.join("links/current.png")).unwrap();
     let after_chain_link = wait_for(|| framed("chain"));
+    // The file that a dangling link points to appears.
+    dir.write("runs/3/late.png", "two");
+    let after_dangling_link = wait_for(|| framed("late"));
     child.kill().unwrap();
     child.wait().unwrap();
 
@@ -1090,6 +1096,11 @@ fn watch_notices_a_symbolic_link_that_is_pointed_elsewhere() {
     assert!(
         after_chain_link,
         "a changed link in a chain was not noticed: {}",
+        read()
+    );
+    assert!(
+        after_dangling_link,
+        "the file of a dangling link was not noticed: {}",
         read()
     );
 }

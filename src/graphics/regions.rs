@@ -597,9 +597,7 @@ impl<'a> Scan<'a> {
             "ifx" | "if" | "ifcat" => 2,
             "ifdefined" => 1,
             "ifcsname" => {
-                let end = (after..self.tokens.len())
-                    .find(|&i| self.name(i) == Some("endcsname"))
-                    .map_or(self.tokens.len(), |i| i + 1);
+                let end = self.endcsname_after(after).unwrap_or(self.tokens.len());
                 return (end, false);
             }
             _ => 0,
@@ -744,9 +742,7 @@ impl<'a> Scan<'a> {
             return None;
         }
         match self.control_sequence(at) {
-            Some(("csname", after)) => (after..self.tokens.len())
-                .find(|&i| self.name(i) == Some("endcsname"))
-                .map(|i| i + 1),
+            Some(("csname", after)) => self.endcsname_after(after),
             Some((_, after)) => Some(after),
             None => Some(at + 1),
         }
@@ -816,16 +812,23 @@ impl<'a> Scan<'a> {
     /// Returns the token after the `]` that ends the optional argument at
     /// token `open`. Brackets inside braces do not count.
     fn optional_end(&self, open: usize) -> Option<usize> {
-        let mut depth = 0usize;
-        for i in open + 1..self.tokens.len() {
-            match self.tokens[i].kind {
-                TokenKind::BeginGroup => depth += 1,
-                TokenKind::EndGroup => depth = depth.checked_sub(1)?,
-                TokenKind::Other if depth == 0 && self.text(i) == "]" => return Some(i + 1),
-                _ => {}
-            }
-        }
-        None
+        self.levels
+            .next_bracket
+            .get(open + 1)
+            .copied()
+            .flatten()
+            .map(|close| close + 1)
+    }
+
+    /// Returns the token after the first `\endcsname` at or after token
+    /// `from`.
+    fn endcsname_after(&self, from: usize) -> Option<usize> {
+        self.levels
+            .next_endcsname
+            .get(from)
+            .copied()
+            .flatten()
+            .map(|i| i + 1)
     }
 
     /// Returns the token of the `}` that closes the group around token
@@ -930,6 +933,10 @@ struct Levels {
     next_semicolon: Vec<Option<usize>>,
     /// This is the next `\repeat` in the same group, outside groups inside it.
     next_repeat: Vec<Option<usize>>,
+    /// This is the next `]` in the same group, outside groups inside it.
+    next_bracket: Vec<Option<usize>>,
+    /// This is the next `\endcsname`, wherever it is.
+    next_endcsname: Vec<Option<usize>>,
 }
 
 /// Finds the [`Levels`] of `tokens` in one pass. Each group keeps the tokens
@@ -942,6 +949,7 @@ fn levels(src: &str, tokens: &[Token]) -> Levels {
         inside: Vec<usize>,
         before_semicolon: Vec<usize>,
         before_repeat: Vec<usize>,
+        before_bracket: Vec<usize>,
     }
     let n = tokens.len();
     let mut levels = Levels {
@@ -949,6 +957,8 @@ fn levels(src: &str, tokens: &[Token]) -> Levels {
         group_end: vec![n; n],
         next_semicolon: vec![None; n],
         next_repeat: vec![None; n],
+        next_bracket: vec![None; n],
+        next_endcsname: vec![None; n],
     };
     let mut stack = vec![Level::default()];
     for (i, token) in tokens.iter().enumerate() {
@@ -957,6 +967,7 @@ fn levels(src: &str, tokens: &[Token]) -> Levels {
         top.inside.push(i);
         top.before_semicolon.push(i);
         top.before_repeat.push(i);
+        top.before_bracket.push(i);
         match token.kind {
             TokenKind::BeginGroup => stack.push(Level {
                 open: Some(i),
@@ -983,6 +994,11 @@ fn levels(src: &str, tokens: &[Token]) -> Levels {
                     levels.next_semicolon[t] = Some(i);
                 }
             }
+            TokenKind::Other if text == "]" => {
+                for t in top.before_bracket.drain(..) {
+                    levels.next_bracket[t] = Some(i);
+                }
+            }
             TokenKind::ControlWord if text == "\\repeat" => {
                 for t in top.before_repeat.drain(..) {
                     levels.next_repeat[t] = Some(i);
@@ -990,6 +1006,13 @@ fn levels(src: &str, tokens: &[Token]) -> Levels {
             }
             _ => {}
         }
+    }
+    let mut next = None;
+    for (i, token) in tokens.iter().enumerate().rev() {
+        if token.kind == TokenKind::ControlWord && &src[token.span.clone()] == "\\endcsname" {
+            next = Some(i);
+        }
+        levels.next_endcsname[i] = next;
     }
     levels
 }
