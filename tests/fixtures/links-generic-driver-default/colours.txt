@@ -1,1 +1,2 @@
-present 00ff00 linkcolor (green), which the unchanged citation at the end keeps after markup
+absent 00ff00 linkcolor (green) before the last paragraph, which changed references and citations must not keep
+present 00adef linkcolor (cyan, a CMYK colour that renders as 00adef) of the last paragraph, which its unchanged citation keeps after markup

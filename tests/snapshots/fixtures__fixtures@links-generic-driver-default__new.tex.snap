@@ -97,7 +97,9 @@ The figure below agrees with \DIFdelbegin \DIFdel{Table~\ref{tab:data} and }\DIF
 \end{equation}
 \DIFaddend The equation holds for every \DIFdelbegin \DIFdelFL{\(x\)}\DIFdelend \DIFaddbegin \DIFaddFL{\(x \neq \ref{eq:energy}\)}\DIFaddend .
 
-This paragraph stays the same and cites \cite{lamport}.
+% From here on, links are cyan, so that the unchanged citation below can be
+% told apart from the changed links above, which must not be green.
+\hypersetup{linkcolor=cyan}This paragraph stays the same and cites \cite{lamport}.
 
 \begin{thebibliography}{9}
 \bibitem{knuth} D. E. Knuth. \emph{The TeXbook}. Addison-Wesley, 1984.

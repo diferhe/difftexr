@@ -1,0 +1,67 @@
+---
+source: tests/fixtures.rs
+expression: result.text
+input_file: tests/fixtures/links-generic-driver-late/new.tex
+---
+\DocumentMetadata{}
+\documentclass{article}
+\usepackage{lmodern}
+\usepackage{hyperref}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+%DIF UNDERLINE PREAMBLE (difftexr)
+\makeatletter
+\@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
+\makeatother
+\RequirePackage{xcolor}
+\colorlet{DIF@addcolor}{blue}
+\colorlet{DIF@delcolor}{red}
+\makeatletter
+\providecommand\DIFlinkcolor[1]{\DIF@linkcolor{#1}}
+\let\DIF@linkcolor\@gobble
+\def\DIF@linkcolor@set#1{\hypersetup{allcolors=#1}\ifcsname color_if_exist:nT\endcsname
+  \csname color_if_exist:nT\endcsname{hyp/color/cite}{\hypersetup{citecolor=#1}}\fi}
+\def\DIF@linkcolor@flag#1{\@ifundefined{#1}{}{\csname #1\endcsname\@tempswatrue\fi}}
+\def\DIF@linkcolor@bool#1{\@ifundefined{#1}{}{\ifnum\csname #1\endcsname=1 \@tempswatrue\fi}}
+\def\DIF@linkcolor@generic#1{\@tempswafalse
+  \@for\DIF@type:=url,link,file,menu,run\do{%
+    \DIF@linkcolor@bool{l_hyp_annot_color\DIF@type _bool}%
+    \DIF@linkcolor@bool{l_hyp_annot_ocgcolor\DIF@type _bool}}%
+  \if@tempswa\DIF@linkcolor@set{#1}\fi}
+\AtBeginDocument{\ifdefined\hypersetup
+  \@ifundefined{l_hyp_annot_colorlink_bool}{\@tempswafalse
+    \DIF@linkcolor@flag{ifHy@colorlinks}\DIF@linkcolor@flag{ifHy@ocgcolorlinks}%
+    \if@tempswa\let\DIF@linkcolor\DIF@linkcolor@set\fi}{%
+    \let\DIF@linkcolor\DIF@linkcolor@generic}\fi}
+\makeatother
+\ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}\uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\sout{#1}}}
+\providecommand\DIFaddbegin{}
+\providecommand\DIFaddend{}
+\providecommand\DIFdelbegin{}
+\providecommand\DIFdelend{}
+\providecommand\DIFmodbegin{}
+\providecommand\DIFmodend{}
+\providecommand\DIFaddbeginFL{}
+\providecommand\DIFaddendFL{}
+\providecommand\DIFdelbeginFL{}
+\providecommand\DIFdelendFL{}
+\ProvideDocumentCommand\DIFaddFL{+m}{{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}#1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}#1}}
+\makeatletter
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFadd\@firstofone\let\DIFaddFL\@firstofone
+  \let\DIFdel\@gobble\let\DIFdelFL\@gobble
+  \let\DIFaddbegin\@empty\let\DIFaddend\@empty
+  \let\DIFdelbegin\@empty\let\DIFdelend\@empty
+  \let\DIFaddbeginFL\@empty\let\DIFaddendFL\@empty
+  \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
+\makeatother
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+% The generic driver lets the document turn colorlinks on here. Changed
+% references must then still take the colour of the markup.
+\hypersetup{colorlinks, linkcolor=green}
+\section{Start}\label{sec:start}
+\section{End}\label{sec:end}
+The \DIFdelbegin \DIFdel{method is described }\DIFdelend \DIFaddbegin \DIFadd{results are summarised }\DIFaddend in Section~\DIFdelbegin \DIFdel{\ref{sec:start} }\DIFdelend \DIFaddbegin \DIFadd{\ref{sec:end} }\DIFaddend of this note.
+\end{document}
