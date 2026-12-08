@@ -169,12 +169,18 @@ pixel_colours() {
       $data =~ /\GP6\s+(\d+)\s+(\d+)\s+255\s/gc or die "pdftoppm wrote no binary PPM image\n";
       my $size = 3 * $1 * $2;
       pos($data) + $size <= length $data or die "pdftoppm wrote an incomplete image\n";
-      $seen{$_} = 1 for unpack("(H6)*", substr($data, pos($data), $size));
-      pos($data) += $size;
+      # The pixels are read in chunks of 65536, so that the list of pixels
+      # that unpack makes stays small.
+      my $start = pos($data);
+      for (my $offset = 0; $offset < $size; $offset += 3 * 65536) {
+        my $length = $size - $offset < 3 * 65536 ? $size - $offset : 3 * 65536;
+        $seen{$_} = 1 for unpack("(a3)*", substr($data, $start + $offset, $length));
+      }
+      pos($data) = $start + $size;
       $pages++;
     }
     $pages > 0 or die "pdftoppm wrote no pages\n";
-    print "$_\n" for sort keys %seen;
+    print "$_\n" for sort map { unpack("H6", $_) } keys %seen;
   '
 }
 
