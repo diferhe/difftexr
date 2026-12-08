@@ -452,30 +452,36 @@ pub fn preamble_extension(
     // as well: the first use of the key also changes how all later citations
     // are coloured, and that change would outlast the group.
     //
-    // Setting the link colours takes time at every change, so at
-    // `\begin{document}` the setting is dropped if hyperref does not colour
-    // links: if it is not loaded, or loaded without `colorlinks` or
-    // `ocgcolorlinks`. hyperref's own code for `\begin{document}` runs
-    // before this, because code from the preamble runs last. The generic
-    // driver keeps a flag for each kind of link, and classic hyperref one
-    // flag for all links. These flags are read inside the arguments of
-    // `\@ifundefined`, because TeX would not recognise `\ifHy@colorlinks`
-    // as a conditional while skipping the text of a false one if hyperref
-    // were not loaded.
+    // Setting the link colours takes time at every change, so it is skipped
+    // where hyperref does not colour links: if it is not loaded, or loaded
+    // without `colorlinks` or `ocgcolorlinks`. Classic hyperref decides this
+    // for the whole document, so it is checked once, at `\begin{document}`.
+    // hyperref's own code for `\begin{document}` runs before this, because
+    // code from the preamble runs last. The generic driver keeps a flag for
+    // each kind of link, which `\hypersetup` can change anywhere in the
+    // document, so these flags are read at every change. Reading them takes
+    // far less time than setting the colours. The flags are read inside the
+    // arguments of `\@ifundefined`, because TeX would not recognise
+    // `\ifHy@colorlinks` as a conditional while skipping the text of a false
+    // one if hyperref were not loaded.
     text.push_str(concat!(
         "\\makeatletter\n",
         "\\providecommand\\DIFlinkcolor[1]{\\DIF@linkcolor{#1}}\n",
-        "\\def\\DIF@linkcolor#1{\\hypersetup{allcolors=#1}\\ifcsname color_if_exist:nT\\endcsname\n",
+        "\\let\\DIF@linkcolor\\@gobble\n",
+        "\\def\\DIF@linkcolor@set#1{\\hypersetup{allcolors=#1}\\ifcsname color_if_exist:nT\\endcsname\n",
         "  \\csname color_if_exist:nT\\endcsname{hyp/color/cite}{\\hypersetup{citecolor=#1}}\\fi}\n",
         "\\def\\DIF@linkcolor@flag#1{\\@ifundefined{#1}{}{\\csname #1\\endcsname\\@tempswatrue\\fi}}\n",
         "\\def\\DIF@linkcolor@bool#1{\\@ifundefined{#1}{}{\\ifnum\\csname #1\\endcsname=1 \\@tempswatrue\\fi}}\n",
-        "\\def\\DIF@linkcolor@check{\\@ifundefined{l_hyp_annot_colorlink_bool}{%\n",
-        "  \\DIF@linkcolor@flag{ifHy@colorlinks}\\DIF@linkcolor@flag{ifHy@ocgcolorlinks}}{%\n",
+        "\\def\\DIF@linkcolor@generic#1{\\@tempswafalse\n",
         "  \\@for\\DIF@type:=url,link,file,menu,run\\do{%\n",
         "    \\DIF@linkcolor@bool{l_hyp_annot_color\\DIF@type _bool}%\n",
-        "    \\DIF@linkcolor@bool{l_hyp_annot_ocgcolor\\DIF@type _bool}}}}\n",
-        "\\AtBeginDocument{\\@tempswafalse\\ifdefined\\hypersetup\\DIF@linkcolor@check\\fi\n",
-        "  \\if@tempswa\\else\\let\\DIF@linkcolor\\@gobble\\fi}\n",
+        "    \\DIF@linkcolor@bool{l_hyp_annot_ocgcolor\\DIF@type _bool}}%\n",
+        "  \\if@tempswa\\DIF@linkcolor@set{#1}\\fi}\n",
+        "\\AtBeginDocument{\\ifdefined\\hypersetup\n",
+        "  \\@ifundefined{l_hyp_annot_colorlink_bool}{\\@tempswafalse\n",
+        "    \\DIF@linkcolor@flag{ifHy@colorlinks}\\DIF@linkcolor@flag{ifHy@ocgcolorlinks}%\n",
+        "    \\if@tempswa\\let\\DIF@linkcolor\\DIF@linkcolor@set\\fi}{%\n",
+        "    \\let\\DIF@linkcolor\\DIF@linkcolor@generic}\\fi}\n",
         "\\makeatother\n",
     ));
     text.push_str(&format!(
