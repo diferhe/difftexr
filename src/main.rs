@@ -341,6 +341,14 @@ impl Files for OldRoot {
             self.rest.read(path)
         }
     }
+
+    fn open_binary(&self, path: &Path) -> Result<Box<dyn io::Read + '_>, project::FileError> {
+        if path == self.root {
+            Ok(Box::new(io::Cursor::new(self.text.as_bytes())))
+        } else {
+            self.rest.open_binary(path)
+        }
+    }
 }
 
 /// Where one version of the document comes from.

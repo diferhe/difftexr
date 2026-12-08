@@ -6,8 +6,12 @@
 //! `\subfile` with the contents of the files they name, so that a document
 //! split over several files can be compared as one.
 
+mod binary;
+
+pub use binary::{ChildReader, FileError};
+
 use std::collections::{HashMap, HashSet};
-use std::io;
+use std::io::{self, Read};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -20,7 +24,11 @@ use crate::parse::{self, Arg, ArgKind, Node, NodeKind};
 /// relative to the directory of the main file, which is also where LaTeX
 /// looks for included files.
 pub trait Files {
+    /// Reads a text file.
     fn read(&self, path: &Path) -> io::Result<String>;
+
+    /// Opens a file as bytes, such as an image, and streams it.
+    fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError>;
 }
 
 /// Files on the disk, relative to a directory.
@@ -44,6 +52,30 @@ impl Files for Disk {
                 format!("{} is not valid UTF-8", path.display()),
             )
         })
+    }
+
+    fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError> {
+        let file = match std::fs::File::open(self.root.join(path)) {
+            Ok(file) => file,
+            // A path through a file, such as `fig.pdf/x`, does not exist
+            // either.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Err(FileError::NotFound);
+            }
+            Err(error) => return Err(FileError::Read(error)),
+        };
+        if file.metadata().map_err(FileError::Read)?.is_dir() {
+            return Err(FileError::Unsupported(format!(
+                "{} is a directory",
+                path.display()
+            )));
+        }
+        Ok(Box::new(file))
     }
 }
 
@@ -192,6 +224,56 @@ impl Files for GitRevision {
             cache.insert(path, entry);
         }
         result
+    }
+
+    fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError> {
+        let path = self
+            .repository_path(path)
+            .map_err(|error| FileError::Unsupported(error.to_string()))?;
+        let name = |path: &str| format!("{}:{path}", self.commit);
+        let entry = binary::batch_check(&self.top, &[name(&path)])?.remove(0);
+        let (mode, kind, id) = match entry {
+            binary::Entry::Object { mode, kind, id } => (mode, kind, id),
+            binary::Entry::Submodule => {
+                return Err(FileError::Unsupported(format!("{path} is a submodule")));
+            }
+            binary::Entry::Missing => {
+                // Git does not follow a symbolic link or enter a submodule on the
+                // way to a file, as the disk would. A path through one is not
+                // known to be missing.
+                let ancestors: Vec<&str> = path
+                    .match_indices('/')
+                    .map(|(slash, _)| &path[..slash])
+                    .collect();
+                if !ancestors.is_empty() {
+                    let names: Vec<String> = ancestors.iter().map(|a| name(a)).collect();
+                    let entries = binary::batch_check(&self.top, &names)?;
+                    for (ancestor, entry) in ancestors.iter().zip(entries) {
+                        let special = match entry {
+                            binary::Entry::Submodule => true,
+                            binary::Entry::Object { mode, .. } => {
+                                mode == "120000" || mode == "160000"
+                            }
+                            binary::Entry::Missing => false,
+                        };
+                        if special {
+                            return Err(FileError::Unsupported(format!(
+                                "{path} lies under {ancestor}, which is a symbolic link or a submodule in git"
+                            )));
+                        }
+                    }
+                }
+                return Err(FileError::NotFound);
+            }
+        };
+        match (mode.as_str(), kind.as_str()) {
+            ("120000", _) => Err(FileError::Unsupported(format!(
+                "{path} is a symbolic link in git"
+            ))),
+            (_, "blob") => Ok(Box::new(binary::open_blob(&self.top, &id)?)),
+            (_, "tree") => Err(FileError::Unsupported(format!("{path} is a directory"))),
+            _ => Err(FileError::Unsupported(format!("{path} is a submodule"))),
+        }
     }
 }
 
@@ -772,6 +854,13 @@ impl Files for MemoryFiles {
             .cloned()
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
     }
+
+    fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError> {
+        self.0
+            .get(path)
+            .map(|text| Box::new(io::Cursor::new(text.as_bytes())) as Box<dyn Read>)
+            .ok_or(FileError::NotFound)
+    }
 }
 
 #[cfg(test)]
@@ -974,5 +1063,92 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(rev.read(Path::new("a.tex")).unwrap(), "hello\n");
         assert!(rev.read(Path::new("missing.tex")).is_err());
+    }
+
+    /// Runs git in `dir`, as a test user, and asserts that it succeeds.
+    fn run_git(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    fn read_all(mut reader: Box<dyn Read + '_>) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    #[test]
+    fn opens_binary_files_from_git() {
+        let dir =
+            std::env::temp_dir().join(format!("difftexr-git-binary-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("doc/fig")).unwrap();
+        let image = [0x89, b'P', b'N', b'G', 0, 0xff, 0xfe, b'\n'];
+        std::fs::write(dir.join("doc/fig/a.png"), image).unwrap();
+        std::fs::write(dir.join("doc/main.tex"), "x").unwrap();
+        std::os::unix::fs::symlink("a.png", dir.join("doc/fig/link.png")).unwrap();
+        std::os::unix::fs::symlink("fig", dir.join("doc/figlink")).unwrap();
+        // A repository inside the repository becomes a submodule entry.
+        std::fs::create_dir_all(dir.join("doc/sub")).unwrap();
+        run_git(&dir.join("doc/sub"), &["init", "-q"]);
+        std::fs::write(dir.join("doc/sub/b.png"), "b").unwrap();
+        run_git(&dir.join("doc/sub"), &["add", "-A"]);
+        run_git(&dir.join("doc/sub"), &["commit", "-qm", "sub"]);
+        run_git(&dir, &["init", "-q"]);
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-qm", "init"]);
+
+        let rev = GitRevision::open(&dir.join("doc"), "HEAD").unwrap();
+        let open = |path: &str| rev.open_binary(Path::new(path));
+        assert_eq!(read_all(open("fig/a.png").unwrap()).unwrap(), image);
+        assert!(matches!(open("fig/none.png"), Err(FileError::NotFound)));
+        assert!(matches!(open("none/none.png"), Err(FileError::NotFound)));
+        assert!(matches!(open("main.tex/x.png"), Err(FileError::NotFound)));
+        for unsupported in [
+            "fig/link.png",
+            "figlink/a.png",
+            "sub",
+            "sub/b.png",
+            "fig",
+            "../../outside.png",
+            "fig/a\nb.png",
+        ] {
+            assert!(
+                matches!(open(unsupported), Err(FileError::Unsupported(_))),
+                "{unsupported:?} gives {:?}",
+                open(unsupported).map(|_| ())
+            );
+        }
+
+        // Without the repository, git fails. That is a read error, not a
+        // missing file.
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(matches!(open("fig/a.png"), Err(FileError::Read(_))));
+    }
+
+    #[test]
+    fn opens_binary_files_from_the_disk() {
+        let dir =
+            std::env::temp_dir().join(format!("difftexr-disk-binary-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("fig")).unwrap();
+        std::fs::write(dir.join("fig/a.png"), [0, 0xff]).unwrap();
+        let disk = Disk::new(&dir);
+        let open = |path: &str| disk.open_binary(Path::new(path));
+        assert_eq!(read_all(open("fig/a.png").unwrap()).unwrap(), [0, 0xff]);
+        assert!(matches!(open("fig/none.png"), Err(FileError::NotFound)));
+        assert!(matches!(open("fig/a.png/x"), Err(FileError::NotFound)));
+        assert!(matches!(open("fig"), Err(FileError::Unsupported(_))));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
