@@ -11,7 +11,7 @@ input_file: tests/fixtures/reflow/new.tex
 \makeatother
 \RequirePackage{xcolor}
 \RequirePackage{cancel}
-\providecommand\DIFlinkcolor[1]{\ifdefined\hypersetup\hypersetup{allcolors=#1,citecolor=#1}\fi}
+\providecommand\DIFlinkcolor[1]{\ifdefined\hypersetup\hypersetup{allcolors=#1}\ifcsname color_if_exist:nT\endcsname\csname color_if_exist:nT\endcsname{hyp/color/cite}{\hypersetup{citecolor=#1}}\fi\fi}
 \ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{blue}\color{blue}\uwave{#1}}}
 \ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{red}\color{red}\sout{#1}}}
 \providecommand\DIFaddbegin{}

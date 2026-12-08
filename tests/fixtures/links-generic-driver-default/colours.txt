@@ -1,0 +1,1 @@
+present 00ff00 linkcolor (green), which the unchanged citation at the end keeps after markup

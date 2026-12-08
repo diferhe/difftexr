@@ -138,8 +138,8 @@ check_visible() {
 
 # Prints the colours of all pixels in the pages of PDF $1, each once, as six
 # hexadecimal digits. The pages are rendered without anti-aliasing, so that
-# the pixels of text have exactly the colour of the text. Fails if the
-# rendered pages cannot be read.
+# the pixels of text have exactly the colour of the text. The function fails
+# if the rendered pages cannot be read.
 pixel_colours() {
   pdftoppm -r 50 -aa no -aaVector no "$1" | perl -e '
     binmode STDIN;

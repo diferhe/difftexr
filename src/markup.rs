@@ -301,12 +301,19 @@ pub fn preamble_extension(style: Style, math: MathMarkup, citation_keys: bool) -
     // local values, so the setting ends with the group of the markup
     // command. Without hyperref, `\hypersetup` is undefined and
     // `\DIFlinkcolor` does nothing. TeX reads one `allcolors` key about twice
-    // as fast as a separate key for each kind of link. The generic driver of
-    // hyperref, which `\DocumentMetadata` selects, leaves the colour of
-    // citations out of `allcolors`, so `citecolor` is set as well.
+    // as fast as a separate key for each kind of link.
+    //
+    // The generic driver of hyperref, which `\DocumentMetadata` selects,
+    // leaves `citecolor` out of `allcolors`. There, citations have the
+    // colour of other links unless the document sets `citecolor`, which
+    // defines the colour `hyp/color/cite`. Only then is `citecolor` set here
+    // as well: the first use of the key also changes how all later citations
+    // are coloured, and that change would outlast the group.
     text.push_str(
-        "\\providecommand\\DIFlinkcolor[1]\
-         {\\ifdefined\\hypersetup\\hypersetup{allcolors=#1,citecolor=#1}\\fi}\n",
+        "\\providecommand\\DIFlinkcolor[1]{\\ifdefined\\hypersetup\
+         \\hypersetup{allcolors=#1}\\ifcsname color_if_exist:nT\\endcsname\
+         \\csname color_if_exist:nT\\endcsname{hyp/color/cite}{\\hypersetup{citecolor=#1}}\
+         \\fi\\fi}\n",
     );
     text.push_str(&format!(
         "\\ProvideDocumentCommand\\DIFadd{{+m}}{{{add}}}\n"
