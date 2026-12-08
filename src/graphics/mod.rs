@@ -25,9 +25,9 @@ use std::ops::Range;
 pub struct Graphics {
     pub old: BTreeMap<usize, Resolution>,
     pub new: BTreeMap<usize, Resolution>,
-    /// This is the directory, relative to where the output is compiled, that
-    /// copies of old images go to with [`crate::GraphicsMarkup::Both`]. Without
-    /// it, `Both` behaves like `NewOnly`. The caller writes the copies that
+    /// This is the directory for copies of old images with
+    /// [`crate::GraphicsMarkup::Both`], relative to where the output is
+    /// compiled. Without it, `Both` behaves like `NewOnly`. The caller writes the copies that
     /// [`crate::Diff::old_images`] lists.
     pub old_images_dir: Option<String>,
 }

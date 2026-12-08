@@ -997,8 +997,8 @@ const OLD_IMAGES_DIR: &str = "difftexr-graphics";
 /// Writes the copy of an old image into `dir`, unless a copy with the right
 /// contents is there already. The copy is named by its contents. The bytes
 /// are hashed while they are copied, and a copy whose hash differs from the
-/// one that the comparison saw is not kept, so the output never shows
-/// another file than the one that was compared.
+/// one that the comparison saw is not kept, so the output never shows a
+/// file other than the one that was compared.
 fn write_old_image(files: &dyn Files, image: &graphics::OldImage, dir: &Path) -> Result<()> {
     let digest = image.digest.to_string();
     if fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {

@@ -237,10 +237,10 @@ files that `\includegraphics` loads in each version, by their contents. With
   contents and never deleted by difftexr. You can delete the directory when
   nothing is compiling, and difftexr writes the copies again the next time it
   runs. A very small image is shown at least 1em high next to its old
-  version. Of the old options, only `page`, `trim`, `viewport`,
-  `clip` and `angle` are used. An image whose name or options changed is
-  framed but shown without its old version. Without `--output`, `both`
-  works like `new-only`.
+  version. Of the old options, only `page`, `trim`, `viewport`, `clip` and
+  `angle` are used. An image whose name or options changed is framed but
+  shown without its old version. Without `--output`, `both` works like
+  `new-only`.
 
 difftexr looks for a file the way graphicx does: for each extension in turn,
 in the main file's directory and then in each `\graphicspath` directory. It
