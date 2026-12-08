@@ -35,7 +35,8 @@ Options:
 - `-o, --output FILE`: write to `FILE` instead of standard output.
 - `--style underline|cfont`: how changes look. `underline` (the default, as in
   latexdiff) shows added text in blue with a wavy underline and deleted text
-  in red, struck out. `cfont` uses only colour and font changes. With
+  in red, struck out. `cfont` uses only colour and font changes. The colours
+  can be changed with `--add-color` and `--del-color`. With
   `\usepackage[colorlinks]{hyperref}`, links in changed text, such as
   `\ref` and `\cite`, take the colour of the markup in both styles. The
   arguments of `\url` and `\href` are read verbatim, so these commands are
@@ -43,9 +44,11 @@ Options:
   link, an added `\url` is kept as it is, and a deleted one is commented out.
 - `--add-color COLOR`, `--del-color COLOR`: the colours of added and deleted
   text, `blue` and `red` by default. Links in changed text take these colours
-  too. A colour is either an xcolor colour such as `teal` or `red!70!black`,
-  made of letters, digits, `!`, `-` and `.`, or an HTML colour written as
-  `HTML:1f77b4`, which becomes `\color[HTML]{1f77b4}`. Other values are
+  too. A colour is either an xcolor colour or an HTML colour. An xcolor
+  colour is a name such as `teal`, possibly mixed with other colours by
+  percentages, as in `blue!30` or `red!70!black`. A name is made of letters,
+  digits, `.` and `-`, and does not start with `-`. An HTML colour is written
+  as `HTML:1f77b4`, which becomes `\color[HTML]{1f77b4}`. Other values are
   rejected, so that a colour cannot add TeX code to the document. A named
   colour must be known to xcolor when the document is compiled, for example
   from a `\definecolor` in the document's preamble.
@@ -66,8 +69,9 @@ Options:
 - `--math-markup whole|fine`: how changed equations look. With `whole` (the
   default, like latexdiff's `--math-markup=whole`), a changed equation is
   shown twice: the old one deleted and the new one added. With `fine`, only
-  the changed terms are marked: deleted terms in red and crossed out with
-  `\cancel` (from the `cancel` package), added terms in blue. See
+  the changed terms are marked: deleted terms in the colour of deleted text
+  and crossed out with `\cancel` (from the `cancel` package), added terms in
+  the colour of added text. See
   [Fine markup in equations](#fine-markup-in-equations).
 - `--text-command NAME`: a macro of your document whose argument is text,
   such as `red` for `\red{...}`, so that changes inside it are marked like
@@ -141,6 +145,8 @@ and style with environment variables:
 | `DIFFTEXR_CITATION_MARKUP` | `whole`, `keys` or `off`           | `whole`     |
 | `DIFFTEXR_MATH_MARKUP` | `whole` or `fine`                        | `whole`     |
 | `DIFFTEXR_TEXT_COMMANDS` | macros whose argument is text, such as `red,note` | none |
+| `DIFFTEXR_ADD_COLOR`   | the colour of added text, such as `HTML:1f77b4` | `blue` |
+| `DIFFTEXR_DEL_COLOR`   | the colour of deleted text, such as `red!70!black` | `red` |
 | `DIFFTEXR_TIME_LIMIT`  | seconds per preview update across changed files, or `0` for no limit | `2` |
 | `DIFFTEXR_TEXPRESSO`   | the texpresso program to start           | `texpresso` |
 

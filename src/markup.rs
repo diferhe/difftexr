@@ -17,12 +17,13 @@ use crate::lex::{self, TokenKind};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Style {
     /// Added text is blue with a wavy underline, and deleted text is red and
-    /// struck out. This is latexdiff's default style. It needs the `ulem`
-    /// package.
+    /// struck out, unless other colours are chosen. This is latexdiff's
+    /// default style. It needs the `ulem` package.
     #[default]
     Underline,
-    /// Added text is blue and sans serif, and deleted text is red and small.
-    /// This uses only colour and font changes, so it works in more places.
+    /// Added text is blue and sans serif, and deleted text is red and small,
+    /// unless other colours are chosen. This uses only colour and font
+    /// changes, so it works in more places.
     Cfont,
 }
 
@@ -34,9 +35,9 @@ pub enum MathMarkup {
     #[default]
     Whole,
     /// Changed terms inside an equation are marked one by one. Deleted terms
-    /// are red and crossed out with `\cancel`, added terms are blue.
-    /// Equations that changed a lot, or that use constructs that cannot be
-    /// marked safely, are shown whole.
+    /// are crossed out with `\cancel`, and changed terms are coloured like
+    /// other changes. Equations that changed a lot, or that use constructs that
+    /// cannot be marked safely, are shown whole.
     Fine,
 }
 
@@ -273,7 +274,7 @@ pub struct Colour(ColourValue);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ColourValue {
-    /// An xcolor colour expression made of letters, digits, `!`, `-` and `.`.
+    /// An xcolor colour expression that `is_colour_expression` accepts.
     Expression(String),
     /// Six hexadecimal digits.
     Html(String),
@@ -286,8 +287,8 @@ pub struct ColourError;
 impl std::fmt::Display for ColourError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(
-            "expected an xcolor colour made of letters, digits, '!', '-' and '.', \
-             such as blue or red!70!black, or an HTML colour such as HTML:1f77b4",
+            "expected a colour name such as blue, possibly mixed with other colours \
+             by percentages as in red!70!black, or an HTML colour such as HTML:1f77b4",
         )
     }
 }
@@ -295,12 +296,12 @@ impl std::fmt::Display for ColourError {
 impl std::error::Error for ColourError {}
 
 impl Colour {
-    /// Blue, the default colour of added text.
+    /// Returns blue, the default colour of added text.
     pub fn blue() -> Self {
         Self(ColourValue::Expression("blue".to_owned()))
     }
 
-    /// Red, the default colour of deleted text.
+    /// Returns red, the default colour of deleted text.
     pub fn red() -> Self {
         Self(ColourValue::Expression("red".to_owned()))
     }
@@ -313,8 +314,7 @@ impl Colour {
             }
             return Err(ColourError);
         }
-        let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'!' | b'-' | b'.');
-        if !text.is_empty() && text.bytes().all(allowed) {
+        if is_colour_expression(text) {
             Ok(Self(ColourValue::Expression(text.to_owned())))
         } else {
             Err(ColourError)
@@ -347,6 +347,43 @@ impl Colour {
             self.color_command()
         )
     }
+}
+
+/// Returns true if `text` is a colour name, possibly mixed with other colours
+/// by percentages, as in `red`, `blue!30` or `red!70!black`.
+///
+/// This is the part of xcolor's syntax that the generic driver of hyperref
+/// also understands. A name is made of letters, digits, `.` and `-`, and
+/// does not start with `-`, which xcolor would read as the complement. A
+/// percentage is a number from 0 to 100.
+fn is_colour_expression(text: &str) -> bool {
+    let is_name = |part: &str| {
+        part.bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'.')
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    };
+    let is_percentage = |part: &str| {
+        let (whole, fraction) = part.split_once('.').unwrap_or((part, "0"));
+        !whole.is_empty()
+            && !fraction.is_empty()
+            && whole
+                .bytes()
+                .chain(fraction.bytes())
+                .all(|b| b.is_ascii_digit())
+            && part.parse::<f64>().is_ok_and(|value| value <= 100.0)
+    };
+    // The parts alternate between names and percentages, and start with a
+    // name. A percentage at the end mixes the colour with white.
+    text.split('!').enumerate().all(|(i, part)| {
+        if i % 2 == 0 {
+            is_name(part)
+        } else {
+            is_percentage(part)
+        }
+    })
 }
 
 impl std::str::FromStr for Colour {
@@ -564,12 +601,12 @@ mod tests {
     }
 
     #[test]
-    fn accepts_only_colours_that_cannot_change_the_tex_around_them() {
+    fn accepts_only_well_formed_colours() {
         for good in [
             "blue",
             "red!70!black",
-            "-red!50",
-            "rgb.5",
+            "blue!30",
+            "my-blue!12.5!.",
             "HTML:1f77b4",
             "HTML:ABCDEF",
         ] {
@@ -590,6 +627,16 @@ mod tests {
             "HTML:1f77bg",
             "HTML:",
             "html:1f77b4",
+            "-red!50",
+            "-",
+            "!!",
+            "!red",
+            "red!",
+            "red!oops!black",
+            "red!101",
+            "red!70!",
+            "red!7.!black",
+            "red!!black",
         ] {
             assert_eq!(Colour::parse(bad), Err(ColourError), "{bad}");
         }
