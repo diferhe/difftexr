@@ -739,7 +739,10 @@ mod tests {
         let _ = listed(&format!("{names}\\includegraphics{{f}}"));
         let options = format!("\\includegraphics[alt={}]{{f}}", "a%\n".repeat(50_000));
         let _ = listed(&options);
-        let _ = listed(&format!("{}\\includegraphics{{f}}", "\\foreach\\x in{1}{}\n".repeat(20_000)));
+        let _ = listed(&format!(
+            "{}\\includegraphics{{f}}",
+            "\\foreach\\x in{1}{}\n".repeat(20_000)
+        ));
         assert!(
             started.elapsed() < std::time::Duration::from_secs(5),
             "{:?}",

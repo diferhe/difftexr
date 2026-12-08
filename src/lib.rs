@@ -254,7 +254,8 @@ pub(crate) fn diff_with_budget(
     {
         let old_images_dir = graphics
             .old_images_dir
-            .clone()
+            .as_deref()
+            .and_then(graphics::usable_directory)
             .filter(|_| options.graphics_markup == GraphicsMarkup::Both);
         differ.set_marks(
             graphics::pairing::Marks::new(old, new, graphics),

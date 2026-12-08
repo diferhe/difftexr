@@ -93,9 +93,13 @@ input_file: tests/fixtures/graphics-contexts/new/main.tex
     \DIF@crossed
     \hspace{0.5em}%
     \DIFgraphicsnew{\usebox\DIF@graphicsbox}}%
-  \ifdim\wd\DIF@pairbox>\linewidth
+  % A pair wider than the line is scaled down to it, unless the line has no
+  % width, as in some boxes, where scaling would divide by zero.
+  \ifdim\wd\DIF@pairbox>\linewidth \ifdim\linewidth>0pt
     \resizebox{\linewidth}{!}{\usebox\DIF@pairbox}%
   \else
+    \usebox\DIF@pairbox
+  \fi\else
     \usebox\DIF@pairbox
   \fi
   \endgroup}

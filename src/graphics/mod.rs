@@ -27,8 +27,10 @@ pub struct Graphics {
     pub new: BTreeMap<usize, Resolution>,
     /// This is the directory for copies of old images with
     /// [`crate::GraphicsMarkup::Both`], relative to where the output is
-    /// compiled. Without it, `Both` behaves like `NewOnly`. The caller writes the copies that
-    /// [`crate::Diff::old_images`] lists.
+    /// compiled. Without it, `Both` behaves like `NewOnly`. The caller writes
+    /// the copies that [`crate::Diff::old_images`] lists. Slashes at its end
+    /// are ignored. A name that is empty, absolute, or holds a character that
+    /// TeX reads specially or a line break counts as no directory.
     pub old_images_dir: Option<String>,
 }
 
@@ -204,4 +206,34 @@ pub(crate) fn balanced(text: &str) -> bool {
         }
     }
     depth == 0
+}
+
+/// Returns `dir` as a directory for copies of old images, without slashes at
+/// its end, or `None` if it cannot be written into a file name in TeX. An
+/// empty or absolute name would point outside the output's directory, a
+/// doubled slash would make TeX search subdirectories, and characters such
+/// as `%` or `{` would change how TeX reads the name.
+pub(crate) fn usable_directory(dir: &str) -> Option<String> {
+    let dir = dir.trim_end_matches('/');
+    let special = |c: char| "\\{}%#$&^_~ \t\r\n".contains(c) || c.is_control();
+    let usable =
+        !dir.is_empty() && !dir.starts_with('/') && !dir.contains("//") && !dir.contains(special);
+    usable.then(|| dir.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::usable_directory;
+
+    #[test]
+    fn a_directory_for_old_images_must_be_a_plain_relative_name() {
+        assert_eq!(
+            usable_directory("difftexr-graphics/").as_deref(),
+            Some("difftexr-graphics")
+        );
+        assert_eq!(usable_directory("out/old").as_deref(), Some("out/old"));
+        for bad in ["", "/", "/abs", "a//b", "a%b", "a{b", "a\nb", "a b", "a\\b"] {
+            assert_eq!(usable_directory(bad), None, "{bad:?}");
+        }
+    }
 }
