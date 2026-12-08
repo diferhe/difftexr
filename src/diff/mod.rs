@@ -1068,6 +1068,20 @@ fn old_options(options: &[String], starred: bool) -> String {
     let Some(text) = options.first() else {
         return kept.join(",");
     };
+    // TeX ignores a comment up to the end of its line, commas included.
+    let text: String = text
+        .lines()
+        .map(|line| {
+            let bytes = line.as_bytes();
+            let comment = (0..bytes.len()).find(|&i| {
+                bytes[i] == b'%'
+                    && bytes[..i].iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 0
+            });
+            &line[..comment.unwrap_or(line.len())]
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = text.as_str();
     // Entries are split at commas outside braces.
     let mut entries = Vec::new();
     let (mut depth, mut start) = (0usize, 0);
@@ -1111,5 +1125,9 @@ mod old_options_tests {
             "clip,trim=1 2 3 4,clip=false"
         );
         assert_eq!(old_options(&[], true), "clip");
+        assert_eq!(
+            options("width=\\linewidth,% disabled,angle=90,\nclip", false),
+            "clip"
+        );
     }
 }
