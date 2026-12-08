@@ -11,7 +11,7 @@ input_file: tests/fixtures/citations-keys-natbib/new.tex
 \@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
 \makeatother
 \RequirePackage{xcolor}
-\providecommand\DIFlinkcolor[1]{\ifdefined\hypersetup\hypersetup{allcolors=#1}\fi}
+\providecommand\DIFlinkcolor[1]{\ifdefined\hypersetup\hypersetup{allcolors=#1,citecolor=#1}\fi}
 \ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{blue}\color{blue}\uwave{#1}}}
 \ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{red}\color{red}\sout{#1}}}
 \providecommand\DIFaddbegin{}

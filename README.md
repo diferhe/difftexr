@@ -242,12 +242,13 @@ nix flake check  # all of the above, in the Nix sandbox
 ```
 
 Each directory in `tests/fixtures/` holds an `old.tex` and a `new.tex`. The
-snapshot test stores the output in `tests/snapshots/`; review changes with
+snapshot test stores the output in `tests/snapshots/`. Review changes with
 `cargo insta review`. The check script also reads these optional files in a
 fixture directory: `options`, with extra difftexr options on one line,
 `visible.txt`, with words that must be found in the compiled output, and
-`absent-colours.txt`, with colours (such as `00ff00`, one per line) that must
-not be found in the rendered pages of the output.
+`colours.txt`, with colours that must or must not be found in the rendered
+pages of the output, one per line, such as `absent 00ff00` or
+`present ec008c`.
 
 ## License
 

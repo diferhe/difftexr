@@ -1,2 +1,0 @@
-00ff00 linkcolor (green), which changed references must not keep
-00ffff citecolor (cyan), which changed citations must not keep

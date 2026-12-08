@@ -1,0 +1,1 @@
+absent 00ff00 linkcolor and citecolor (green), which changed references and citations must not keep

@@ -12,7 +12,7 @@ input_file: tests/fixtures/math-fine-terms/new.tex
 \makeatother
 \RequirePackage{xcolor}
 \RequirePackage{cancel}
-\providecommand\DIFlinkcolor[1]{\ifdefined\hypersetup\hypersetup{allcolors=#1}\fi}
+\providecommand\DIFlinkcolor[1]{\ifdefined\hypersetup\hypersetup{allcolors=#1,citecolor=#1}\fi}
 \ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{blue}\color{blue}\uwave{#1}}}
 \ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{red}\color{red}\sout{#1}}}
 \providecommand\DIFaddbegin{}

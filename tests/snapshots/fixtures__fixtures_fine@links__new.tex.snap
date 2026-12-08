@@ -14,7 +14,7 @@ input_file: tests/fixtures/links/new.tex
 \makeatother
 \RequirePackage{xcolor}
 \RequirePackage{cancel}
-\providecommand\DIFlinkcolor[1]{\ifdefined\hypersetup\hypersetup{allcolors=#1}\fi}
+\providecommand\DIFlinkcolor[1]{\ifdefined\hypersetup\hypersetup{allcolors=#1,citecolor=#1}\fi}
 \ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{blue}\color{blue}\uwave{#1}}}
 \ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{red}\color{red}\sout{#1}}}
 \providecommand\DIFaddbegin{}
@@ -58,8 +58,9 @@ The figure below agrees with \DIFdelbegin \DIFdel{Table~\ref{tab:data} and }\DIF
 \begin{table}[h]
   \centering
   \begin{tabular}{l}
-    One
-  \end{tabular}
+    One, as in \DIFdelbeginFL \DIFdelFL{Section}\DIFdelendFL \DIFaddbeginFL \DIFaddFL{Figure}\DIFaddendFL ~\DIFdelbeginFL \DIFdelFL{\ref{sec:method}
+  }\DIFdelendFL \DIFaddbeginFL \DIFaddFL{\ref{fig:plot}
+  }\DIFaddendFL \end{tabular}
   \caption{Data}\label{tab:data}
 \end{table}
 \begin{equation}\label{eq:energy}
