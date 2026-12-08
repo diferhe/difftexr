@@ -12,6 +12,7 @@
 mod align;
 mod commands;
 mod diff;
+pub mod graphics;
 mod lex;
 mod markup;
 mod math;
