@@ -33,6 +33,20 @@
         }
       );
 
+      # `nix run .#bench` measures how long difftexr and pdflatex take with
+      # each feature (see scripts/bench.sh).
+      apps = forAllSystems (pkgs: {
+        bench = {
+          type = "app";
+          program = pkgs.lib.getExe (
+            pkgs.callPackage ./nix/bench.nix {
+              difftexr = self.packages.${pkgs.stdenv.hostPlatform.system}.difftexr;
+              commit = self.shortRev or self.dirtyShortRev or "unknown";
+            }
+          );
+        };
+      });
+
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.difftexr ];
