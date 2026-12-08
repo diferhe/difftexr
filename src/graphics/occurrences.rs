@@ -744,7 +744,7 @@ mod tests {
             ),
             [("a".to_owned(), false), ("f".to_owned(), true)]
         );
-        // An unknown name whose lookahead had to guess counts as a conditional.
+        // An unknown name with a `\fi` after it counts as a conditional.
         assert_eq!(
             listed("\\ifcustom \\includegraphics{a} \\ifhelper \\fi\n\\includegraphics{f}"),
             [("a".to_owned(), false), ("f".to_owned(), false)]

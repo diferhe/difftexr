@@ -88,10 +88,8 @@ const DEFINERS: &[(&str, usize)] = &[
 /// name and the body, as in `\def\x#1#2{...}`.
 const PRIMITIVE_DEFINERS: &[&str] = &["def", "gdef", "edef", "xdef"];
 
-/// These are TeX's conditionals. Another name that starts with `if` is taken
-/// for a conditional made with `\newif` if the source declares it that way,
-/// or if a `\else` or `\fi` that could end it follows. Known macros with such
-/// names are not conditionals.
+/// These are TeX's conditionals. See [`Scan::is_conditional`] for the other
+/// names that start with `if`.
 const CONDITIONALS: &[&str] = &[
     "if",
     "ifcat",
@@ -438,11 +436,11 @@ impl<'a> Scan<'a> {
     }
 
     /// Returns true if `name`, whose token ends before token `after`, is
-    /// taken for a conditional. Another name that starts with `if` than TeX's
-    /// conditionals and those declared in the source may be one, from
-    /// `\newif` in a package or from a macro. It counts as one, unless no
-    /// `\else`, `\or` or `\fi` follows that could end it. Known macros such as
-    /// the `\iff` of amsmath are not conditionals.
+    /// taken for a conditional. A name that starts with `if`, but is neither
+    /// one of TeX's conditionals nor declared in the source, may still be one,
+    /// made with `\newif` in a package or by a macro. It counts as one, unless
+    /// no `\else`, `\or` or `\fi` follows that could end it. Known macros such
+    /// as the `\iff` of amsmath are not conditionals.
     fn is_conditional(&self, name: &str, after: usize) -> bool {
         if CONDITIONALS.contains(&name) || self.declared.contains(name) {
             return true;
@@ -465,7 +463,7 @@ impl<'a> Scan<'a> {
             |count: usize, from: usize| (0..count).try_fold(from, |next, _| self.operand_end(next));
         match name {
             // `\foreach \x [options] in {list} body`, where the body is a
-            // group, another loop or a statement that ends with `;`.
+            // group, another `\foreach` or a statement that ends with `;`.
             "foreach" | "pgfplotsforeachungrouped" => self.foreach_end(after),
             "multido" => operands(3, after),
             "whiledo" | "pgfplotsinvokeforeach" | "forcsvlist" => operands(2, after),
@@ -889,9 +887,10 @@ impl<'a> Scan<'a> {
 }
 
 /// Returns the names, such as `ifdraft` or `if@draft`, that `\newif` declares
-/// in `src`, and the names that start with `if` and that `\let` defines, as in
-/// `\let\ifcustom\iffalse`. A name may contain `@`, which the lexer splits off, so it is read
-/// from the source up to the first byte that is neither a letter nor `@`.
+/// in `src`, and the names that start with `if` and that `\let` defines, as
+/// in `\let\ifcustom\iffalse`. A name may contain `@`, which the lexer splits
+/// off, so it is read from the source up to the first byte that is neither a
+/// letter nor `@`.
 fn declared_conditionals<'a>(src: &'a str, tokens: &[Token]) -> HashSet<&'a str> {
     let mut names = HashSet::new();
     for (i, token) in tokens.iter().enumerate() {
@@ -941,7 +940,7 @@ struct Levels {
 
 /// Finds the [`Levels`] of `tokens` in one pass. Each group keeps the tokens
 /// whose answers it does not know yet, and gives them their answer when it
-/// meets a `;`, a `\repeat` or its own end.
+/// meets a `;`, a `]`, a `\repeat` or its own end.
 fn levels(src: &str, tokens: &[Token]) -> Levels {
     #[derive(Default)]
     struct Level {

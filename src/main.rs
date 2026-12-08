@@ -1037,9 +1037,10 @@ fn links_on_the_way(path: &Path) -> Vec<PathBuf> {
 }
 
 /// Returns `path` in two forms: canonical, with symbolic links followed,
-/// and absolute but with symbolic links kept. The first notices changes to
-/// the file that a link points to. The second notices a link that is pointed
-/// elsewhere, removed or replaced, since events name the link itself.
+/// and absolute but with symbolic links kept. A change to the file that a
+/// link points to shows in the first form. A link that is pointed
+/// elsewhere, removed or replaced shows in the second, since events name the
+/// link itself.
 fn both_forms(path: &Path) -> [PathBuf; 2] {
     let lexical = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     [canonical(path), lexical]
