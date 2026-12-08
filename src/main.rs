@@ -18,7 +18,7 @@ use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use notify_debouncer_full::new_debouncer;
-use notify_debouncer_full::notify::event::ModifyKind;
+use notify_debouncer_full::notify::event::{AccessKind, AccessMode, ModifyKind};
 use notify_debouncer_full::notify::{EventKind, RecursiveMode};
 
 /// Compare two versions of a LaTeX document and write a document that shows
@@ -894,14 +894,32 @@ fn watch(
                     EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
                 ) {
                     let gone: Vec<PathBuf> = event.paths.iter().map(|p| canonical(p)).collect();
-                    watched_directories.retain(|d: &PathBuf| !gone.contains(&canonical(d)));
+                    // Directories inside a removed one lose their watch too.
+                    let lost: Vec<PathBuf> = watched_directories
+                        .iter()
+                        .filter(|d| {
+                            let d = canonical(d);
+                            gone.iter().any(|g| d.starts_with(g))
+                        })
+                        .cloned()
+                        .collect();
+                    for directory in lost {
+                        let _ = debouncer.unwatch(&directory);
+                        watched_directories.remove(&directory);
+                    }
                 }
             }
             // Reading a file is not a change. The comparison reads every
             // source itself, so counting reads would start it again and again.
+            // Closing a file after writing it is a change, which a writer that
+            // maps the file into memory may report alone.
             let relevant = events
                 .iter()
-                .filter(|event| !matches!(event.kind, EventKind::Access(_)))
+                .filter(|event| match event.kind {
+                    EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
+                    EventKind::Access(_) => false,
+                    _ => true,
+                })
                 .flat_map(|event| &event.paths)
                 .map(|path| canonical(path))
                 .any(|path| {
