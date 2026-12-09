@@ -51,8 +51,8 @@ pub enum Resolution {
     /// No file was found in any place that graphicx looks.
     Missing,
     /// The file cannot be found for certain: the name or the settings use
-    /// macros, the engines would load different files, or a file needs a
-    /// conversion such as EPS to PDF.
+    /// macros, the engines would load different files, or the preamble
+    /// changes how an EPS file is converted.
     Unknown,
     /// Looking for or reading the file failed. The text says why. This is
     /// never taken to mean that the file is missing.
@@ -95,9 +95,16 @@ const XETEX_RULES: &[&str] = &[
     ".jpg", ".JPG", ".mps", ".MPS", ".pdf", ".PDF", ".png", ".PNG", ".ps", ".PS",
 ];
 
-/// These extensions need a conversion or a PostScript driver, so what the
-/// reader sees cannot be told from the file alone.
-const CONVERTED: &[&str] = &[".eps", ".EPS", ".ps", ".PS"];
+/// pdfTeX has no rule for these extensions, so only XeTeX could load them,
+/// and the engines never agree on them. They are listed so that such a file
+/// never counts, whatever the settings say.
+const UNCONVERTED: &[&str] = &[".EPS", ".ps", ".PS"];
+
+/// pdfTeX converts a file with this extension to PDF through epstopdf while
+/// it runs, and XeTeX hands it to Ghostscript through xdvipdfmx. The picture
+/// comes from the file alone, so its contents are compared like those of any
+/// other image, unless the preamble changes how EPS files are converted.
+const EPS: &str = ".eps";
 
 /// This is how one engine searches.
 struct Profile<'a> {
@@ -154,7 +161,7 @@ pub fn resolve(files: &dyn Files, occurrences: &[Occurrence], settings: &Setting
                 .iter()
                 .map(|profile| name.search(profile, directories, &probes))
                 .collect();
-            combine(&outcomes)
+            combine(&outcomes, settings.eps_conversion_changed)
         })
         .collect();
 
@@ -423,15 +430,19 @@ enum Outcome {
 }
 
 /// Combines the outcomes of the engines. A file counts only if every engine
-/// loads the same one, without a conversion.
-fn combine(outcomes: &[Outcome]) -> Outcome {
+/// loads the same one. An EPS file does not count if `eps_conversion_changed`
+/// is true (see [`Settings::eps_conversion_changed`]).
+fn combine(outcomes: &[Outcome], eps_conversion_changed: bool) -> Outcome {
     if let Some(Outcome::Error(message)) = outcomes.iter().find(|o| matches!(o, Outcome::Error(_)))
     {
         return Outcome::Error(message.clone());
     }
     match outcomes {
         [first, rest @ ..] if rest.iter().all(|o| o == first) => match first {
-            Outcome::Found { extension, .. } if CONVERTED.contains(&extension.as_str()) => {
+            Outcome::Found { extension, .. }
+                if UNCONVERTED.contains(&extension.as_str())
+                    || (extension == EPS && eps_conversion_changed) =>
+            {
                 Outcome::Unknown
             }
             other => other.clone(),
@@ -527,11 +538,70 @@ mod tests {
     }
 
     #[test]
-    fn eps_and_settings_that_cannot_be_followed_give_unknown() {
-        assert_eq!(
-            resolve_in(&[("fig.eps", "x")], "", "\\includegraphics{fig}"),
-            [Resolution::Unknown]
+    fn finds_eps_files_after_the_other_extensions() {
+        let only_eps = [("fig.eps", "eps")];
+        for body in ["\\includegraphics{fig}", "\\includegraphics{fig.eps}"] {
+            let found = resolve_in(&only_eps, "", body);
+            assert_eq!(path_of(&found[0]), Some("fig.eps"), "{body}");
+        }
+        // Both engines try .pdf before .eps, unless the extension is given.
+        let both = [("fig.eps", "eps"), ("fig.pdf", "pdf")];
+        let found = resolve_in(&both, "", "\\includegraphics{fig}");
+        assert_eq!(path_of(&found[0]), Some("fig.pdf"));
+        let found = resolve_in(&both, "", "\\includegraphics{fig.eps}");
+        assert_eq!(path_of(&found[0]), Some("fig.eps"));
+        // The PDF that epstopdf writes is not a candidate for `fig`.
+        let converted = [("fig.eps", "eps"), ("fig-eps-converted-to.pdf", "pdf")];
+        let found = resolve_in(&converted, "", "\\includegraphics{fig}");
+        assert_eq!(path_of(&found[0]), Some("fig.eps"));
+    }
+
+    #[test]
+    fn eps_with_another_conversion_and_ps_give_unknown() {
+        // pdfTeX has no rule for .ps or .EPS, so only XeTeX would load them.
+        for (file, body) in [
+            ("fig.ps", "\\includegraphics{fig}"),
+            ("fig.ps", "\\includegraphics{fig.ps}"),
+            ("fig.EPS", "\\includegraphics{fig}"),
+            ("fig.EPS", "\\includegraphics{fig.EPS}"),
+        ] {
+            assert_eq!(
+                resolve_in(&[(file, "x")], "", body),
+                [Resolution::Unknown],
+                "{file} {body}"
+            );
+        }
+        // These change how EPS files are converted, but not other images.
+        for preamble in [
+            "\\usepackage{pst-pdf}",
+            "\\usepackage[pdf]{auto-pst-pdf}",
+            "\\usepackage{graphicx,pdftricks}",
+            "\\DoNotLoadEpstopdf\n\\documentclass{article}",
+        ] {
+            let files = [("fig.eps", "eps"), ("other.png", "png")];
+            let found = resolve_in(
+                &files,
+                preamble,
+                "\\includegraphics{fig}\\includegraphics{other}",
+            );
+            assert_eq!(found[0], Resolution::Unknown, "{preamble}");
+            assert_eq!(path_of(&found[1]), Some("other.png"), "{preamble}");
+        }
+        // epstopdf with options can change the order of the extensions, so
+        // no image is compared. Without options it changes nothing.
+        let files = [("fig.png", "png")];
+        let with_options = resolve_in(
+            &files,
+            "\\usepackage[prepend]{epstopdf}",
+            "\\includegraphics{fig}",
         );
+        assert_eq!(with_options, [Resolution::Unknown]);
+        let plain = resolve_in(&files, "\\usepackage{epstopdf}", "\\includegraphics{fig}");
+        assert_eq!(path_of(&plain[0]), Some("fig.png"));
+    }
+
+    #[test]
+    fn settings_that_cannot_be_followed_give_unknown() {
         assert_eq!(
             resolve_in(
                 &[("fig.png", "x")],

@@ -35,6 +35,9 @@ pub fn occurrences(src: &str) -> Occurrences {
         "input@path",
         "Graphics",
         "epstopdf",
+        "Epstopdf",
+        "pst-pdf",
+        "pdftricks",
         "setkeys",
     ]
     .into_iter()
@@ -158,6 +161,8 @@ impl Scanner<'_> {
                 | "AppendGraphicsExtensions" => self.lookup_changed(),
                 // `\setkeys{Gin}{...}` sets keys for every image after it.
                 "setkeys" if self.sets_lookup_keys(command) => self.lookup_changed(),
+                "usepackage" | "RequirePackage" if self.in_preamble => self.package(command),
+                "DoNotLoadEpstopdf" => self.settings.eps_conversion_changed = true,
                 "includegraphics" if !self.in_preamble => self.record(nodes, index, command),
                 _ => {}
             }
@@ -174,6 +179,31 @@ impl Scanner<'_> {
             self.settings.supported = false;
         } else {
             self.changed_in_body = true;
+        }
+    }
+
+    /// Reads the packages that `command`, a `\usepackage` or a
+    /// `\RequirePackage`, loads. epstopdf with options can change the order
+    /// of the extensions or the conversion of every image. pst-pdf and
+    /// pdftricks change only how EPS files are converted.
+    fn package(&mut self, command: &Command) {
+        let Some(arg) = command
+            .args
+            .iter()
+            .find(|arg| arg.kind == ArgKind::Required)
+        else {
+            return;
+        };
+        let has_options = command.args.iter().any(|arg| arg.kind == ArgKind::Optional);
+        let names = arg_key(self.src, arg);
+        for name in names.split(',').map(str::trim) {
+            match name {
+                "epstopdf" | "epstopdf-base" if has_options => self.lookup_changed(),
+                "pst-pdf" | "auto-pst-pdf" | "pdftricks" | "pdftricks2" => {
+                    self.settings.eps_conversion_changed = true;
+                }
+                _ => {}
+            }
         }
     }
 
