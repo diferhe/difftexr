@@ -608,19 +608,24 @@ fn expired_budget_flushes_multiple_files_and_keeps_synctex_lines_valid() {
 }
 
 /// Applies `append` and `truncate` messages sent to the editor for one
-/// channel, checking that every offset is in bounds and on a UTF-8 boundary.
+/// channel, checking that every offset is in bounds and, in JSON mode, on a
+/// UTF-8 character boundary.
 #[derive(Debug, Default)]
 struct EditorStream {
-    text: String,
+    bytes: Vec<u8>,
 }
 
 impl EditorStream {
+    fn text(&self) -> &str {
+        std::str::from_utf8(&self.bytes).expect("valid UTF-8 editor stream")
+    }
+
     fn apply(&mut self, channel: &str, messages: &[Message]) {
         self.apply_format(channel, Format::Sexp, messages);
     }
 
     /// Serialises each outgoing message in `format`, parses it back as the
-    /// editor would, and applies it to `self.text`.
+    /// editor would, and applies it to `self.bytes`.
     fn apply_format(&mut self, channel: &str, format: Format, messages: &[Message]) {
         for message in messages {
             let Message::ToEditor(raw_value) = message else {
@@ -637,25 +642,33 @@ impl EditorStream {
                 continue;
             }
             match value.verb() {
-                Some("append") => {
-                    let added = args[1].as_str().expect("append text");
-                    self.text.push_str(added);
-                }
+                Some("append") => match format {
+                    Format::Sexp => {
+                        let added = args[1].as_bytes().expect("append bytes");
+                        self.bytes.extend_from_slice(added);
+                    }
+                    Format::Json => {
+                        let added = args[1].as_str().expect("JSON append text");
+                        self.bytes.extend_from_slice(added.as_bytes());
+                    }
+                },
                 Some("truncate") => {
                     let size = args[1].as_int().expect("truncate size");
                     let size = usize::try_from(size).expect("non-negative truncate size");
                     assert!(
-                        size <= self.text.len(),
+                        size <= self.bytes.len(),
                         "truncate {size} exceeds editor length {} ({:?})",
-                        self.text.len(),
-                        self.text
+                        self.bytes.len(),
+                        self.bytes
                     );
-                    assert!(
-                        self.text.is_char_boundary(size),
-                        "truncate {size} splits UTF-8 character in {:?}",
-                        self.text
-                    );
-                    self.text.truncate(size);
+                    if format == Format::Json {
+                        let text = std::str::from_utf8(&self.bytes).expect("JSON stream is UTF-8");
+                        assert!(
+                            text.is_char_boundary(size),
+                            "truncate {size} splits UTF-8 character in {text:?}"
+                        );
+                    }
+                    self.bytes.truncate(size);
                 }
                 other => panic!("unexpected stream verb {other:?}"),
             }
@@ -757,14 +770,17 @@ fn translates_file_line_errors_and_l_lines_across_path_forms() {
     let mut out_view = EditorStream::default();
     let out_msgs = session.handle_texpresso(append_msg("out", &raw_out, Format::Sexp));
     out_view.apply("out", &out_msgs);
-    assert_eq!(out_view.text, expected_out);
+    assert_eq!(out_view.text(), expected_out);
 
     // `log` is tracked independently of `out`.
     let raw_log = format!("./ch.tex:{marked_ch}: Package foo Error.\nl.{marked_ch} \\foo\n");
     let mut log_view = EditorStream::default();
     let log_msgs = session.handle_texpresso(append_msg("log", &raw_log, Format::Sexp));
     log_view.apply("log", &log_msgs);
-    assert_eq!(log_view.text, "./ch.tex:5: Package foo Error.\nl.5 \\foo\n");
+    assert_eq!(
+        log_view.text(),
+        "./ch.tex:5: Package foo Error.\nl.5 \\foo\n"
+    );
 }
 
 #[test]
@@ -789,7 +805,7 @@ fn leaves_untracked_files_and_uncertain_line_numbers_unchanged() {
     let mut view = EditorStream::default();
     let msgs = session.handle_texpresso(append_msg("out", &unknown, Format::Sexp));
     view.apply("out", &msgs);
-    assert_eq!(view.text, unknown);
+    assert_eq!(view.text(), unknown);
 
     // Inside `(./main.tex`, an error named for an untracked `.sty` or an
     // untracked `.tex` outside the project leaves both `file:line:` and its
@@ -819,12 +835,12 @@ fn leaves_untracked_files_and_uncertain_line_numbers_unchanged() {
          LaTeX Warning: Reference `sec:a' on page 42 undefined on input line 5.\n\
          )\n"
     );
-    view.text.clear();
+    view.bytes.clear();
     let reset = session.handle_texpresso(truncate_msg("out", 0, Format::Sexp));
     assert_eq!(reset, vec![Message::ToEditor(sexp("(truncate out 0)"))]);
     let msgs = session.handle_texpresso(append_msg("out", &mixed, Format::Sexp));
     view.apply("out", &msgs);
-    assert_eq!(view.text, expected);
+    assert_eq!(view.text(), expected);
 }
 
 #[test]
@@ -908,7 +924,7 @@ fn tracks_open_files_across_warnings_box_messages_and_echoed_parens() {
     let mut view = EditorStream::default();
     let msgs = session.handle_texpresso(append_msg("log", &raw, Format::Sexp));
     view.apply("log", &msgs);
-    assert_eq!(view.text, expected);
+    assert_eq!(view.text(), expected);
 }
 
 #[test]
@@ -954,7 +970,7 @@ fn maps_auxiliary_markup_lines_like_synctex() {
         let msgs = session.handle_texpresso(append_msg("out", &err, Format::Sexp));
         view.apply("out", &msgs);
         assert_eq!(
-            view.text,
+            view.text(),
             format!("./main.tex:{synctex_line}: Error on auxiliary line.\nl.{synctex_line} x\n")
         );
     }
@@ -1012,7 +1028,7 @@ fn handles_split_appends_and_truncates_consistently() {
     let mut ref_view = EditorStream::default();
     let one_shot = reference.handle_texpresso(append_msg("out", &full_raw, Format::Sexp));
     ref_view.apply("out", &one_shot);
-    assert_eq!(ref_view.text, expected);
+    assert_eq!(ref_view.text(), expected);
 
     // Every fixed chunk size (including 1 byte per append, which splits every
     // file name, colon, `l.` prefix and multi-digit number) must leave the
@@ -1026,7 +1042,7 @@ fn handles_split_appends_and_truncates_consistently() {
             let msgs = session.handle_texpresso(append_msg("out", text, Format::Sexp));
             view.apply("out", &msgs);
         }
-        assert_eq!(view.text, expected, "mismatch for chunk size {step}");
+        assert_eq!(view.text(), expected, "mismatch for chunk size {step}");
     }
 
     // Truncating at any point in texpresso's raw text (start of file, line
@@ -1060,25 +1076,45 @@ fn handles_split_appends_and_truncates_consistently() {
         fresh_view.apply("out", &msgs);
 
         assert_eq!(
-            view.text, fresh_view.text,
+            view.text(),
+            fresh_view.text(),
             "mismatch after truncating at raw byte {cut}"
         );
     }
 
-    // Truncating on a byte inside a multi-byte UTF-8 character keeps the
-    // editor's text on a valid character boundary without inserting U+FFFD.
-    let mut utf8_session = project.session(&old_files);
-    utf8_session.start();
-    let mut utf8_view = EditorStream::default();
-    let msgs = utf8_session.handle_texpresso(append_msg("out", "é😀", Format::Sexp));
-    utf8_view.apply("out", &msgs);
-    assert_eq!(utf8_view.text, "é😀");
-    let msgs = utf8_session.handle_texpresso(truncate_msg("out", 3, Format::Sexp));
-    utf8_view.apply("out", &msgs);
-    assert_eq!(utf8_view.text, "é");
-    let msgs = utf8_session.handle_texpresso(truncate_msg("out", 1, Format::Sexp));
-    utf8_view.apply("out", &msgs);
-    assert_eq!(utf8_view.text, "");
+    // In JSON mode, truncating on a byte inside a multi-byte UTF-8 character
+    // keeps the editor's text on a valid character boundary without inserting
+    // U+FFFD, whereas s-expression mode truncates at the exact raw byte offset.
+    let mut json_utf8 = Session::new(
+        &project.dir.join("main.tex"),
+        Box::new(MemoryFiles::from_slice(&old_files)),
+        Options::default(),
+        Format::Json,
+    );
+    json_utf8.start();
+    let mut json_view = EditorStream::default();
+    let msgs = json_utf8.handle_texpresso(append_msg("out", "é😀", Format::Json));
+    json_view.apply_format("out", Format::Json, &msgs);
+    assert_eq!(json_view.text(), "é😀");
+    let msgs = json_utf8.handle_texpresso(truncate_msg("out", 3, Format::Json));
+    json_view.apply_format("out", Format::Json, &msgs);
+    assert_eq!(json_view.text(), "é");
+    let msgs = json_utf8.handle_texpresso(truncate_msg("out", 1, Format::Json));
+    json_view.apply_format("out", Format::Json, &msgs);
+    assert_eq!(json_view.text(), "");
+
+    let mut sexp_utf8 = project.session(&old_files);
+    sexp_utf8.start();
+    let mut sexp_view = EditorStream::default();
+    let msgs = sexp_utf8.handle_texpresso(append_msg("out", "é😀", Format::Sexp));
+    sexp_view.apply("out", &msgs);
+    assert_eq!(sexp_view.text(), "é😀");
+    let msgs = sexp_utf8.handle_texpresso(truncate_msg("out", 3, Format::Sexp));
+    sexp_view.apply("out", &msgs);
+    assert_eq!(sexp_view.bytes, [0xc3, 0xa9, 0xf0]);
+    let msgs = sexp_utf8.handle_texpresso(truncate_msg("out", 1, Format::Sexp));
+    sexp_view.apply("out", &msgs);
+    assert_eq!(sexp_view.bytes, [0xc3]);
 }
 
 #[test]
@@ -1113,7 +1149,7 @@ fn translates_quoted_file_names_with_spaces_and_column_numbers() {
     let mut view = EditorStream::default();
     let msgs = session.handle_texpresso(append_msg("out", &raw, Format::Sexp));
     view.apply("out", &msgs);
-    assert_eq!(view.text, expected);
+    assert_eq!(view.text(), expected);
 }
 
 #[test]
@@ -1190,14 +1226,18 @@ fn counts_raw_bytes_across_split_utf8_and_non_utf8_appends() {
     // raw bytes, keeps `é`.
     let mut view = EditorStream::default();
     let first = session.handle_texpresso(sexp(r#"(append out "\303")"#));
+    assert_eq!(
+        first,
+        vec![Message::ToEditor(sexp(r#"(append out "\303")"#))]
+    );
     view.apply("out", &first);
     let second = session.handle_texpresso(sexp(r#"(append out "\251X\n")"#));
     view.apply("out", &second);
-    assert_eq!(view.text, "éX\n");
+    assert_eq!(view.text(), "éX\n");
     let trunc = session.handle_texpresso(sexp("(truncate out 2)"));
     view.apply("out", &trunc);
     assert_eq!(trunc, vec![Message::ToEditor(sexp("(truncate out 2)"))]);
-    assert_eq!(view.text, "é");
+    assert_eq!(view.text(), "é");
 
     // Multi-byte UTF-8 mixed with rewritten line numbers, split 1 byte at a
     // time through the s-expression wire parser and printer.
@@ -1223,7 +1263,7 @@ fn counts_raw_bytes_across_split_utf8_and_non_utf8_appends() {
             let replies = chunked.handle_texpresso(parsed);
             chunked_view.apply("out", &replies);
         }
-        assert_eq!(chunked_view.text, utf8_expected, "step {step}");
+        assert_eq!(chunked_view.text(), utf8_expected, "step {step}");
     }
 
     // Non-UTF-8 Latin-1 bytes (`\351` followed by ASCII) stay 1 byte rather
@@ -1289,12 +1329,12 @@ fn multiline_error_continuations_use_the_errors_file() {
     let mut view = EditorStream::default();
     let msgs = session.handle_texpresso(append_msg("out", &untracked_err, Format::Sexp));
     view.apply("out", &msgs);
-    assert_eq!(view.text, expected_untracked);
+    assert_eq!(view.text(), expected_untracked);
 
     // Conversely, a multi-line error for tracked `main.tex` rewrites `on input
     // line` on its continuation line even when `(./main.tex` was not seen.
     session.handle_texpresso(truncate_msg("out", 0, Format::Sexp));
-    view.text.clear();
+    view.bytes.clear();
     let tracked_err = format!(
         "./main.tex:{m_end}: LaTeX Error: \\begin{{itemize}}\n\
          continued on input line {m_begin}.\n\
@@ -1303,7 +1343,7 @@ fn multiline_error_continuations_use_the_errors_file() {
     let msgs = session.handle_texpresso(append_msg("out", &tracked_err, Format::Sexp));
     view.apply("out", &msgs);
     assert_eq!(
-        view.text,
+        view.text(),
         "./main.tex:8: LaTeX Error: \\begin{itemize}\n\
          continued on input line 5.\n\
          l.8 \\end{document}\n"
@@ -1335,7 +1375,7 @@ fn quoted_non_file_parentheses_stay_balanced() {
     let mut view = EditorStream::default();
     let msgs = session.handle_texpresso(append_msg("out", &raw, Format::Sexp));
     view.apply("out", &msgs);
-    assert_eq!(view.text, raw);
+    assert_eq!(view.text(), raw);
 }
 
 #[test]
@@ -1376,7 +1416,7 @@ fn streams_a_long_unfinished_line_in_linear_work() {
         "(./main.tex\n{} on input line 5.\n)\n",
         piece.repeat(repeats)
     );
-    assert_eq!(view.text, expected);
+    assert_eq!(view.text(), expected);
 }
 
 #[test]
@@ -1404,7 +1444,7 @@ fn json_streams_count_replacement_characters_after_mid_utf8_truncate() {
         let replies = session.handle_texpresso(json(line));
         view.apply_format("out", Format::Json, &replies);
     }
-    assert_eq!(view.text, "\u{fffd}A\nZ\n");
+    assert_eq!(view.text(), "\u{fffd}A\nZ\n");
 
     // The same invariant holds on an unfinished line without `\n`.
     let mut unfinished = EditorStream::default();
@@ -1420,7 +1460,7 @@ fn json_streams_count_replacement_characters_after_mid_utf8_truncate() {
         let replies = session.handle_texpresso(json(line));
         unfinished.apply_format("out", Format::Json, &replies);
     }
-    assert_eq!(unfinished.text, "\u{fffd}A");
+    assert_eq!(unfinished.text(), "\u{fffd}A");
 }
 
 #[test]
@@ -1546,7 +1586,8 @@ fn passes_non_utf8_file_names_through_unchanged() {
         vec![Message::ToEditor(expected_log)]
     );
 
-    // JSON preview messages with non-UTF-8 file names pass through unchanged.
+    // JSON preview messages with non-UTF-8 file names are neither tracked nor
+    // translated.
     let mut json_session = Session::new(
         &project.dir.join("main.tex"),
         Box::new(MemoryFiles::from_slice(&old_files)),
@@ -1624,11 +1665,11 @@ fn preserves_literal_non_utf8_bytes_in_streams_and_edits() {
         wire::parse_bytes(b"[\"append\", \"out\", \"caf\xe9X\\n\"]", Format::Json).unwrap();
     let replies = json_session.handle_texpresso(json_append);
     view.apply_format("out", Format::Json, &replies);
-    assert_eq!(view.text, "caf\u{fffd}X\n");
+    assert_eq!(view.text(), "caf\u{fffd}X\n");
     let json_trunc = wire::parse_bytes(b"[\"truncate\", \"out\", 5]", Format::Json).unwrap();
     let replies = json_session.handle_texpresso(json_trunc);
     view.apply_format("out", Format::Json, &replies);
-    assert_eq!(view.text, "caf\u{fffd}X");
+    assert_eq!(view.text(), "caf\u{fffd}X");
 
     // Literal invalid UTF-8 bytes in `open` and `change` keep raw byte offsets.
     let name = project.path("main.tex");
@@ -1650,4 +1691,51 @@ fn preserves_literal_non_utf8_bytes_in_streams_and_edits() {
     let flushed = session.flush();
     let text = opened(&flushed, &name).expect("updated open message");
     assert!(text.contains("caf\u{fffd} l\u{fffd} New."), "{text}");
+}
+
+#[test]
+fn sends_unfinished_trailing_bytes_immediately_in_sexp_and_holds_back_in_json() {
+    let project = Project::new(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    let mut sexp_session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    sexp_session.start();
+
+    // If texpresso sends `(append out "caf\351")` without a line break and
+    // closes stdout, s-expression mode forwards all four bytes at once.
+    assert_eq!(
+        sexp_session.handle_texpresso(sexp(r#"(append out "caf\351")"#)),
+        vec![Message::ToEditor(sexp(r#"(append out "caf\351")"#))]
+    );
+    assert_eq!(
+        sexp_session.handle_texpresso(sexp(r#"(append log "line\ncaf\351")"#)),
+        vec![Message::ToEditor(sexp(r#"(append log "line\ncaf\351")"#))]
+    );
+
+    // JSON mode still holds back an incomplete trailing UTF-8 character until
+    // its remaining bytes arrive.
+    let mut json_session = Session::new(
+        &project.dir.join("main.tex"),
+        Box::new(MemoryFiles::from_slice(&[
+            ("main.tex", MAIN),
+            ("ch.tex", "x\n"),
+        ])),
+        Options::default(),
+        Format::Json,
+    );
+    json_session.start();
+    let mut view = EditorStream::default();
+    let first = wire::parse_bytes(b"[\"append\", \"out\", \"caf\xc3\"]", Format::Json).unwrap();
+    let replies = json_session.handle_texpresso(first);
+    assert_eq!(
+        replies,
+        vec![Message::ToEditor(json(r#"["append", "out", "caf"]"#))]
+    );
+    view.apply_format("out", Format::Json, &replies);
+    let second = wire::parse_bytes(b"[\"append\", \"out\", \"\xa9\"]", Format::Json).unwrap();
+    let replies = json_session.handle_texpresso(second);
+    assert_eq!(
+        replies,
+        vec![Message::ToEditor(json(r#"["append", "out", "é"]"#))]
+    );
+    view.apply_format("out", Format::Json, &replies);
+    assert_eq!(view.text(), "café");
 }

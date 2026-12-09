@@ -8,10 +8,10 @@
 //! byte offsets in texpresso's raw bytes. [`ByteStream`] keeps the raw and
 //! translated end offsets of each completed line, together with the
 //! file-tracking state at that point. Bytes of an unfinished last line are sent
-//! raw as they arrive (holding back only an incomplete trailing UTF-8 character)
-//! so that each `append` does work proportional to the new bytes. Once `\n`
-//! arrives, the completed line is rewritten once and reconciled against the
-//! trailing bytes that were already sent to the editor.
+//! raw as they arrive (holding back an incomplete trailing UTF-8 character in
+//! JSON mode) so that each `append` does work proportional to the new bytes.
+//! Once `\n` arrives, the completed line is rewritten once and reconciled
+//! against the trailing bytes that were already sent to the editor.
 //!
 //! A `file:line:` message names its file directly. Messages without a file name
 //! on the same line, such as `l.42`, `on input line 42` and TeX's box warnings,
@@ -144,9 +144,9 @@ impl Streams {
 struct ByteStream {
     /// Raw bytes received from texpresso.
     raw: Vec<u8>,
-    /// How many bytes of `raw` are currently represented in `sent`. This trails
-    /// `raw.len()` by 1 to 3 bytes when `raw` ends in an incomplete UTF-8
-    /// character.
+    /// How many bytes of `raw` are currently represented in `sent`. In JSON
+    /// mode this trails `raw.len()` by 1 to 3 bytes when `raw` ends in an
+    /// incomplete UTF-8 character.
     sent_raw_end: usize,
     /// Bytes currently held by the editor, in the wire encoding of the session
     /// format.
@@ -180,7 +180,7 @@ impl ByteStream {
         // `self.sent_raw_end`.
         if !chunk.contains(&b'\n') {
             let raw_pos = self.done.last().map_or(0, |line| line.raw_end);
-            let ready_end = self.raw.len() - trailing_incomplete_utf8(&self.raw[raw_pos..]);
+            let ready_end = self.raw.len() - trailing_holdback(&self.raw[raw_pos..], format);
             if ready_end <= self.sent_raw_end {
                 return Vec::new();
             }
@@ -246,7 +246,7 @@ impl ByteStream {
         }
         let ready_end = if raw_pos < self.raw.len() {
             let unfinished = &self.raw[raw_pos..];
-            let ready = unfinished.len() - trailing_incomplete_utf8(unfinished);
+            let ready = unfinished.len() - trailing_holdback(unfinished, format);
             let encoded = wire_bytes_for_format(unfinished[..ready].to_vec(), format);
             new_tail.extend_from_slice(&encoded);
             raw_pos + ready
@@ -256,7 +256,7 @@ impl ByteStream {
         self.sent_raw_end = ready_end;
 
         let old_tail = &self.sent[base_sent..];
-        let local_common = common_byte_prefix(old_tail, &new_tail);
+        let local_common = common_byte_prefix(old_tail, &new_tail, format);
         let common = base_sent + local_common;
 
         let mut messages = Vec::new();
@@ -337,6 +337,16 @@ fn wire_bytes_for_format(bytes: Vec<u8>, format: Format) -> Vec<u8> {
     }
 }
 
+/// Returns how many bytes (0 to 3) at the end of `bytes` must wait for more
+/// input before being sent. S-expressions carry raw bytes directly, whereas
+/// JSON strings cannot represent half of a multi-byte UTF-8 character.
+fn trailing_holdback(bytes: &[u8], format: Format) -> usize {
+    match format {
+        Format::Sexp => 0,
+        Format::Json => trailing_incomplete_utf8(bytes),
+    }
+}
+
 /// Returns how many bytes (0 to 3) at the end of `bytes` form an incomplete
 /// UTF-8 character that a following `append` could still complete.
 fn trailing_incomplete_utf8(bytes: &[u8]) -> usize {
@@ -352,11 +362,11 @@ fn trailing_incomplete_utf8(bytes: &[u8]) -> usize {
     0
 }
 
-/// Returns the length in bytes of the longest common prefix of `a` and `b`
-/// that does not cut inside a multi-byte UTF-8 character in either slice.
-fn common_byte_prefix(a: &[u8], b: &[u8]) -> usize {
+/// Returns the length in bytes of the longest common prefix of `a` and `b`,
+/// without cutting inside a multi-byte UTF-8 character in JSON mode.
+fn common_byte_prefix(a: &[u8], b: &[u8], format: Format) -> usize {
     let len = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    let split = trailing_incomplete_utf8(&a[..len]).max(trailing_incomplete_utf8(&b[..len]));
+    let split = trailing_holdback(&a[..len], format).max(trailing_holdback(&b[..len], format));
     len - split
 }
 
