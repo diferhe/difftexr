@@ -511,7 +511,7 @@ impl Session {
             options.text_commands.extend_from_slice(root_text_commands);
             options
         };
-        let result = diff_with_budget(&old, &new, &options, budget);
+        let result = diff_with_budget(&old, &new, &options, None, budget);
         let lines = real_lines(&result, &new);
         let format = self.format;
         let tracked = self.files.get_mut(source).expect("checked above");

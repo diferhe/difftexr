@@ -1,0 +1,96 @@
+%DIF GRAPHICS PREAMBLE (difftexr)
+% A new or changed image gets a frame in the colour of added text. The frame
+% is drawn on top of the image, inside its edges, and takes no space, so the
+% layout stays as it would be without markup. The image and the frame make
+% one box, so that, for example, a superscript after the image still belongs
+% to the image.
+% Images with a width or a total height of 2pt or less get no frame.
+\makeatletter
+\newsavebox\DIF@graphicsbox
+\DeclareRobustCommand\DIFgraphicsnew[1]{%
+  \begingroup
+  \leavevmode
+  \sbox\DIF@graphicsbox{#1}%
+  \hbox{%
+    \usebox\DIF@graphicsbox
+    \ifdim\wd\DIF@graphicsbox>2pt
+      \ifdim\dimexpr\ht\DIF@graphicsbox+\dp\DIF@graphicsbox\relax>2pt
+        \llap{\smash{%
+          \begingroup
+          \color{DIF@addcolor}\fboxrule=1pt\fboxsep=-1pt
+          \fbox{\phantom{\usebox\DIF@graphicsbox}}%
+          \endgroup}}%
+      \fi
+    \fi}%
+  \endgroup}
+% \DIFgraphicsnext marks the image in the next \DIFaddFL. It stands on a
+% line of its own that ends in %DIFAUXCMD, which latexrevise removes, so the
+% image and the space after it stay on one line of the real source. Between
+% it and that \DIFaddFL come at most a begin marker (\DIFaddbegin or
+% \DIFaddbeginFL) and spaces. It is expandable on purpose: in a caption or a
+% section title, it takes its \DIFaddFL while the title is expanded, before
+% a \DIFaddFL that a document defines without protection expands away.
+\newcommand\DIFgraphicsnext{\DIF@graphicsnext}
+\long\def\DIF@graphicsnext#1\DIFaddFL#2{#1\DIFaddFL{\DIFgraphicsnew{#2}}}
+% \DIFgraphicsboth{OLD} works like \DIFgraphicsnext, and also shows the old
+% image OLD before the new one, crossed out in the colour of deleted text.
+% OLD is a call of \DIFgraphicsold, which loads the old image at the height
+% of the new one.
+% If the two images together are wider than the line, both are scaled down.
+\newcommand\DIFgraphicsboth[1]{\DIF@graphicsboth{#1}}
+\long\def\DIF@graphicsboth#1#2\DIFaddFL#3{#2\DIFaddFL{\DIFgraphicspair{#1}{#3}}}
+\newsavebox\DIF@oldbox
+\newsavebox\DIF@pairbox
+\newdimen\DIF@oldheight
+% \DIFgraphicsold[OPTIONS]{FILE} loads the old image with OPTIONS, at the
+% total height that \DIFgraphicspair sets. The total height includes the
+% depth, so that a rotated image works too.
+\DeclareRobustCommand\DIFgraphicsold[2][]{%
+  \includegraphics[#1,totalheight=\DIF@oldheight,keepaspectratio]{#2}}
+\DeclareRobustCommand\DIFgraphicspair[2]{%
+  \begingroup
+  \leavevmode
+  \sbox\DIF@graphicsbox{#2}%
+  \DIF@oldheight=\dimexpr\ht\DIF@graphicsbox+\dp\DIF@graphicsbox\relax
+  \ifdim\DIF@oldheight<1em \DIF@oldheight=1em \fi
+  \sbox\DIF@oldbox{#1}%
+  \sbox\DIF@pairbox{%
+    \DIF@crossed
+    \hspace{0.5em}%
+    \DIFgraphicsnew{\usebox\DIF@graphicsbox}}%
+  % A pair wider than the line is scaled down to it, unless the line has no
+  % width, as in some boxes, where scaling would divide by zero.
+  \ifdim\wd\DIF@pairbox>\linewidth \ifdim\linewidth>0pt
+    \resizebox{\linewidth}{!}{\usebox\DIF@pairbox}%
+  \else
+    \usebox\DIF@pairbox
+  \fi\else
+    \usebox\DIF@pairbox
+  \fi
+  \endgroup}
+% Sets the old image with a frame and a cross over it in the colour of
+% deleted text, without changing its size. The cross is drawn in a square as
+% wide as the image and then stretched to its height, so that vertical lines
+% keep their width.
+\newcommand\DIF@crossed{%
+  \usebox\DIF@oldbox
+  \ifdim\wd\DIF@oldbox>2pt
+    \ifdim\dimexpr\ht\DIF@oldbox+\dp\DIF@oldbox\relax>2pt
+      \llap{\smash{\raisebox{-\dp\DIF@oldbox}{%
+        \resizebox{\wd\DIF@oldbox}{\dimexpr\ht\DIF@oldbox+\dp\DIF@oldbox\relax}{%
+          \begingroup
+          \setlength\unitlength{\wd\DIF@oldbox}%
+          \color{DIF@delcolor}\linethickness{1pt}%
+          \begin{picture}(1,1)
+            \put(0,0){\framebox(1,1){}}
+            \put(0,0){\line(1,1){1}}
+            \put(0,1){\line(1,-1){1}}
+          \end{picture}%
+          \endgroup}}}}%
+    \fi
+  \fi}
+% In PDF bookmarks, an image stays what it is without difftexr.
+\AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
+  \let\DIFgraphicsnext\@empty\let\DIFgraphicsnew\@firstofone
+  \let\DIFgraphicsboth\@gobble\let\DIFgraphicspair\@secondoftwo}}{}}
+\makeatother

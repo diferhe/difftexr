@@ -301,6 +301,7 @@ fn expired_budget_keeps_lists_and_tables_valid() {
         &old_doc,
         &new_doc,
         &options,
+        None,
         crate::align::Budget::expired(),
     );
     assert!(doc_res.text.contains("%DIFDELCMD < \\begin{itemize}"));
@@ -379,4 +380,372 @@ fn marks_links_of_preamble_commands_in_front_matter() {
         .find(|l| l.starts_with("\\title{") && l.ends_with("%DIFAUXCMD"))
         .expect("the title should be repeated");
     assert!(repeat.contains("\\DIFlinksnext\\DIF"), "{repeat}");
+}
+
+// --- Images ----------------------------------------------------------------------
+
+mod images {
+    use crate::graphics::{Graphics, resolve_text};
+    use crate::project::MemoryFiles;
+    use crate::{GraphicsMarkup, Options, diff, diff_with_graphics};
+
+    fn document(body: &str) -> String {
+        format!(
+            "\\documentclass{{article}}\n\\usepackage{{graphicx}}\n\\begin{{document}}\n{body}\n\\end{{document}}\n"
+        )
+    }
+
+    /// Compares two bodies whose images load `old_files` and `new_files`.
+    fn compare(
+        old: &str,
+        new: &str,
+        old_files: &[(&str, &str)],
+        new_files: &[(&str, &str)],
+        markup: GraphicsMarkup,
+    ) -> (String, String, crate::Diff) {
+        let (old, new) = (document(old), document(new));
+        let graphics = Graphics {
+            old: resolve_text(&old, &MemoryFiles::from_slice(old_files), None).resolutions,
+            new: resolve_text(&new, &MemoryFiles::from_slice(new_files), None).resolutions,
+            old_images_dir: Some("difftexr-graphics".to_owned()),
+        };
+        let options = Options {
+            graphics_markup: markup,
+            ..Options::default()
+        };
+        let result = diff_with_graphics(&old, &new, &options, &graphics);
+        (old, new, result)
+    }
+
+    fn assert_anchors(new: &str, result: &crate::Diff) {
+        for anchor in &result.anchors {
+            assert_eq!(
+                result.text[anchor.output..anchor.output + anchor.len],
+                new[anchor.source..anchor.source + anchor.len],
+                "{anchor:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_changed_file_on_an_unchanged_line_is_framed() {
+        let body = "Before \\includegraphics[width=3cm]{fig} after.";
+        let (_, new, result) = compare(
+            body,
+            body,
+            &[("fig.png", "old")],
+            &[("fig.png", "new")],
+            GraphicsMarkup::NewOnly,
+        );
+        assert!(result.uses_graphics);
+        assert!(
+            result.text.contains("\\DIFgraphicsnew"),
+            "the extension defines it"
+        );
+        let expected = "Before \\DIFdelbegin %DIFDELCMD < \\includegraphics[width=3cm]{fig} %%%\n\
+                        \\DIFdelend \\DIFaddbegin %\n\\DIFgraphicsnext%DIFAUXCMD\n\
+                        \\DIFaddFL{\\includegraphics[width=3cm]{fig}}\\DIFaddFL{ }\\DIFaddend after.";
+        assert!(result.text.contains(expected), "{}", result.text);
+        assert_anchors(&new, &result);
+    }
+
+    #[test]
+    fn unchanged_files_and_text_only_comparisons_give_todays_output() {
+        let body = "Before \\includegraphics{fig} after.";
+        let plain = diff(&document(body), &document(body), &Options::default());
+        for (old_files, markup) in [
+            (&[("fig.png", "same")][..], GraphicsMarkup::NewOnly),
+            (&[("fig.png", "old")][..], GraphicsMarkup::None),
+        ] {
+            let (_, _, result) = compare(body, body, old_files, &[("fig.png", "same")], markup);
+            assert_eq!(result.text, plain.text);
+            assert!(!result.uses_graphics);
+        }
+        // `diff` never frames, even an added image.
+        let added = diff(
+            &document("One."),
+            &document("One. \\includegraphics{fig} two."),
+            &Options::default(),
+        );
+        assert!(!added.uses_graphics);
+        assert!(!added.text.contains("DIFgraphics"));
+    }
+
+    #[test]
+    fn a_renamed_file_is_not_framed_but_a_renamed_and_edited_one_is() {
+        let (old, new) = ("A \\includegraphics{a} b.", "A \\includegraphics{b} b.");
+        let (_, _, renamed) = compare(
+            old,
+            new,
+            &[("a.png", "x")],
+            &[("b.png", "x")],
+            GraphicsMarkup::NewOnly,
+        );
+        assert!(
+            !renamed.text.contains("\\DIFgraphicsnext"),
+            "{}",
+            renamed.text
+        );
+        let (_, new_text, edited) = compare(
+            old,
+            new,
+            &[("a.png", "x")],
+            &[("b.png", "y")],
+            GraphicsMarkup::NewOnly,
+        );
+        assert!(edited.text.contains("\\DIFgraphicsnext"), "{}", edited.text);
+        assert_anchors(&new_text, &edited);
+        // A changed option shows, whatever the files are.
+        let (_, _, options) = compare(
+            "A \\includegraphics[width=1cm]{a} b.",
+            "A \\includegraphics[width=2cm]{a} b.",
+            &[("a.png", "x")],
+            &[("a.png", "x")],
+            GraphicsMarkup::NewOnly,
+        );
+        assert!(
+            options.text.contains("\\DIFgraphicsnext"),
+            "{}",
+            options.text
+        );
+    }
+
+    #[test]
+    fn an_added_image_is_framed_outside_difadd() {
+        let (_, new, result) = compare(
+            "One.",
+            "One.\n\nText with \\includegraphics{fig} and \\textbf{\\includegraphics{fig}} inline.",
+            &[],
+            &[("fig.png", "x")],
+            GraphicsMarkup::NewOnly,
+        );
+        let body = &result.text[result.text.find("\\begin{document}").unwrap()..];
+        assert_eq!(body.matches("\\DIFgraphicsnext").count(), 2, "{body}");
+        // No prefix line stands inside \DIFadd{...}, where ulem works.
+        for (i, _) in body.match_indices("\\DIFgraphicsnext") {
+            let before = &body[..i];
+            let inside = before
+                .rfind("\\DIFadd{")
+                .is_some_and(|o| !before[o..].contains('}'));
+            assert!(!inside, "{body}");
+        }
+        assert_anchors(&new, &result);
+    }
+
+    #[test]
+    fn nested_incomplete_and_repeated_images_get_no_broken_markup() {
+        let files = (
+            &[("a.png", "old"), ("b.png", "old"), ("fig.png", "old")][..],
+            &[("a.png", "new"), ("b.png", "new"), ("fig.png", "new")][..],
+        );
+        for body in [
+            "X \\includegraphics[width={\\widthof{\\includegraphics{a}}}]{b} y.",
+            "X \\includegraphics[0,0][10,10]{fig} y.",
+            "\\multido{}{2}{\\includegraphics{fig}} y.",
+        ] {
+            let (_, new, result) = compare(body, body, files.0, files.1, GraphicsMarkup::NewOnly);
+            assert_anchors(&new, &result);
+            let body_text = &result.text[result.text.find("\\begin{document}").unwrap()..];
+            if body.contains("[0,0]") || body.contains("multido") {
+                assert!(!body_text.contains("DIFgraphics"), "{body_text}");
+            } else {
+                assert_eq!(
+                    body_text.matches("\\DIFgraphicsnext").count(),
+                    1,
+                    "{body_text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_added_copy_of_an_existing_image_is_framed_where_it_is_added() {
+        let files = [("fig.png", "same")];
+        for new in [
+            "Added \\includegraphics{fig} first.\n\nA \\includegraphics{fig} end.",
+            "A \\includegraphics{fig} end.\n\nAdded \\includegraphics{fig} last.",
+        ] {
+            let (_, new_text, result) = compare(
+                "A \\includegraphics{fig} end.",
+                new,
+                &files,
+                &files,
+                GraphicsMarkup::NewOnly,
+            );
+            let body = &result.text[result.text.find("\\begin{document}").unwrap()..];
+            assert_eq!(body.matches("\\DIFgraphicsnext").count(), 1, "{body}");
+            let framed = body.find("\\DIFgraphicsnext").unwrap();
+            assert!(body[..framed].contains("Added"), "{body}");
+            assert_anchors(&new_text, &result);
+        }
+    }
+
+    #[test]
+    fn renames_and_unknown_copies_do_not_hide_frames() {
+        // A copy in a loop, whose file is unknown, does not hide the change
+        // of an ordinary copy.
+        let body = "{\\multido{}{2}{\\includegraphics{fig}}}\n\nA \\includegraphics{fig} b.";
+        let (_, _, result) = compare(
+            body,
+            body,
+            &[("fig.png", "old")],
+            &[("fig.png", "new")],
+            GraphicsMarkup::NewOnly,
+        );
+        let text = &result.text[result.text.find("\\begin{document}").unwrap()..];
+        assert_eq!(text.matches("\\DIFgraphicsnext").count(), 1, "{text}");
+
+        // An unchanged image with the same contents does not use up the
+        // rename of another one.
+        let same = [("a.png", "x"), ("b.png", "x"), ("c.png", "x")];
+        let (_, _, result) = compare(
+            "A \\includegraphics{a}\n\nB \\includegraphics{b}",
+            "A \\includegraphics{a}\n\nB \\includegraphics{c}",
+            &same,
+            &same,
+            GraphicsMarkup::NewOnly,
+        );
+        let text = &result.text[result.text.find("\\begin{document}").unwrap()..];
+        assert!(!text.contains("\\DIFgraphicsnext"), "{text}");
+
+        // A deleted image elsewhere does not hide the frame of an added copy
+        // of an image that stays.
+        let (_, _, result) = compare(
+            "A \\includegraphics{a}\n\nB \\includegraphics{b}",
+            "New \\includegraphics{a}\n\nA \\includegraphics{a}",
+            &same,
+            &same,
+            GraphicsMarkup::NewOnly,
+        );
+        let text = &result.text[result.text.find("\\begin{document}").unwrap()..];
+        assert_eq!(text.matches("\\DIFgraphicsnext").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn both_shows_a_copy_of_the_old_image() {
+        let body = "A \\includegraphics[width=2cm,page=2,trim=1 2 3 4,clip]{fig} b.";
+        let (_, new, result) = compare(
+            body,
+            body,
+            &[("fig.png", "old")],
+            &[("fig.png", "new")],
+            GraphicsMarkup::Both,
+        );
+        assert_eq!(result.old_images.len(), 1);
+        let image = &result.old_images[0];
+        assert_eq!(image.source, std::path::PathBuf::from("fig.png"));
+        assert!(image.name.ends_with(".png"));
+        let line = format!(
+            "\\DIFgraphicsboth{{\\DIFgraphicsold[page=2,trim=1 2 3 4,clip]{{difftexr-graphics/{}}}}}%DIFAUXCMD\n",
+            image.name
+        );
+        assert!(result.text.contains(&line), "{}", result.text);
+        assert_anchors(&new, &result);
+        // An added image has no old file to show.
+        let (_, _, added) = compare(
+            "A.",
+            "A \\includegraphics{fig}.",
+            &[],
+            &[("fig.png", "new")],
+            GraphicsMarkup::Both,
+        );
+        assert!(added.old_images.is_empty());
+        assert!(
+            added.text.contains("\\DIFgraphicsnext%DIFAUXCMD"),
+            "{}",
+            added.text
+        );
+    }
+
+    #[test]
+    fn images_in_mathematics_are_not_framed() {
+        let body = "$x \\includegraphics{fig}$";
+        let (_, _, result) = compare(
+            body,
+            body,
+            &[("fig.png", "old")],
+            &[("fig.png", "new")],
+            GraphicsMarkup::NewOnly,
+        );
+        assert!(!result.uses_graphics, "{}", result.text);
+    }
+
+    #[test]
+    fn a_changed_file_is_framed_whenever_the_text_comparison_sees_no_change() {
+        for (old, new) in [
+            (
+                "\\includegraphics[trim={1 2 3 4 }]{fig}",
+                "\\includegraphics[trim={1 2 3 4}]{fig}",
+            ),
+            (
+                "\\includegraphics[width=1cm,\n  angle=90]{fig}",
+                "\\includegraphics[width=1cm, angle=90]{fig}",
+            ),
+            (
+                "\\includegraphics[width=2cm]{fig}",
+                "\\includegraphics[width=2cm % size\n]{fig}",
+            ),
+        ] {
+            let (_, _, result) = compare(
+                old,
+                new,
+                &[("fig.png", "old")],
+                &[("fig.png", "new")],
+                GraphicsMarkup::NewOnly,
+            );
+            assert!(
+                result.text.contains("\\DIFgraphicsnext%"),
+                "{old}: {}",
+                result.text
+            );
+        }
+    }
+
+    #[test]
+    fn images_whose_names_differ_only_in_spaces_are_not_framed_when_unchanged() {
+        let body = "\\includegraphics{a b} and \\includegraphics{a  b}";
+        let files = [("a b.png", "A"), ("a  b.png", "B")];
+        let (_, _, result) = compare(body, body, &files, &files, GraphicsMarkup::NewOnly);
+        assert!(
+            !result.text.contains("\\DIFgraphicsnext%"),
+            "{}",
+            result.text
+        );
+    }
+
+    #[test]
+    fn an_unchanged_image_in_rewritten_text_is_not_framed() {
+        let files = [("fig.png", "same"), ("other.png", "same too")];
+        for (old, new) in [
+            (
+                "\\fbox{\\includegraphics{fig}}",
+                "\\framebox{\\includegraphics{fig}}",
+            ),
+            (
+                "One sentence about it. \\includegraphics{fig} And more.",
+                "A wholly different paragraph now. \\includegraphics{fig} Even more.",
+            ),
+        ] {
+            let (_, _, result) = compare(old, new, &files, &files, GraphicsMarkup::NewOnly);
+            assert!(
+                !result.text.contains("\\DIFgraphicsnext%"),
+                "{}",
+                result.text
+            );
+        }
+        // A copy that the old version did not have is framed.
+        let (_, _, result) = compare(
+            "\\includegraphics{fig}",
+            "\\includegraphics{fig} New text \\includegraphics{fig}",
+            &files,
+            &files,
+            GraphicsMarkup::NewOnly,
+        );
+        assert_eq!(
+            result.text.matches("\\DIFgraphicsnext%").count(),
+            1,
+            "{}",
+            result.text
+        );
+    }
 }

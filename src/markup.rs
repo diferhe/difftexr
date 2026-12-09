@@ -78,6 +78,11 @@ pub struct Writer {
     checked: usize,
     /// Whether the last line of `buf`, up to `checked`, contains a comment.
     comment_on_line: bool,
+    /// Whether an added region is open, between `\DIFaddbegin` and
+    /// `\DIFaddend`.
+    added: bool,
+    /// How many `\DIFadd{` and `\DIFdel{` are open.
+    wrappers: usize,
     /// The commands that the document defines, which may make links (see
     /// [`Writer::open_added`]).
     document_commands: std::collections::HashSet<String>,
@@ -142,10 +147,22 @@ impl Writer {
 
     pub fn begin_added(&mut self, cx: Context) {
         self.marker("DIFaddbegin", cx);
+        self.added = true;
     }
 
     pub fn end_added(&mut self, cx: Context) {
         self.marker("DIFaddend", cx);
+        self.added = false;
+    }
+
+    /// Returns true if an added region is open.
+    pub fn in_added(&self) -> bool {
+        self.added
+    }
+
+    /// Returns how many bytes have been written so far.
+    pub fn written(&self) -> usize {
+        self.buf.len()
     }
 
     pub fn begin_deleted(&mut self, cx: Context) {
@@ -191,6 +208,12 @@ impl Writer {
 
     pub fn close(&mut self) {
         self.buf.push('}');
+        self.wrappers = self.wrappers.saturating_sub(1);
+    }
+
+    /// Returns true if a `\DIFadd{` or `\DIFdel{` is open.
+    pub fn in_wrapper(&self) -> bool {
+        self.wrappers > 0
     }
 
     /// Writes `command` on a line of its own that ends in `%DIFAUXCMD`.
@@ -242,6 +265,7 @@ impl Writer {
 
     fn open(&mut self, name: &str, cx: Context) {
         self.write_command(name, '{', cx);
+        self.wrappers += 1;
     }
 
     fn write_command(&mut self, name: &str, suffix: char, cx: Context) {
@@ -295,7 +319,12 @@ fn has_comment(line: &str) -> bool {
 /// The first and last lines of the preamble extension. `latexrevise` looks
 /// for exactly these lines to remove the extension.
 const EXTENSION_BEGIN: &str = "%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
-const EXTENSION_END: &str = "%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
+pub(crate) const EXTENSION_END: &str = "%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
+
+/// These are the commands that frame a changed image. They are in a TeX file
+/// of their own, so that `scripts/check-graphics-protocol.sh` can test them before
+/// difftexr writes any markup that uses them.
+pub(crate) const GRAPHICS: &str = include_str!("graphics.tex");
 
 /// The command that comes before a markup command whose text may have links
 /// (see [`Writer::open_added`]).
@@ -427,6 +456,8 @@ impl std::str::FromStr for Colour {
 
 /// Returns the definitions of the markup commands for `style` and `math`,
 /// with added text in the colour `add` and deleted text in the colour `del`.
+/// With `graphics`, they include the commands that frame changed images
+/// (see `graphics.tex`).
 ///
 /// The commands are defined with `\providecommand` and
 /// `\ProvideDocumentCommand`, so definitions that the document already has
@@ -438,6 +469,7 @@ pub fn preamble_extension(
     citation_keys: bool,
     add: &Colour,
     del: &Colour,
+    graphics: bool,
 ) -> String {
     let colours = add.definition("DIF@addcolor") + &del.definition("DIF@delcolor");
     let (add, del) = (
@@ -600,6 +632,9 @@ pub fn preamble_extension(
         "  \\let\\DIFdelbeginFL\\@empty\\let\\DIFdelendFL\\@empty}}{}}\n",
         "\\makeatother\n",
     ));
+    if graphics {
+        text.push_str(GRAPHICS);
+    }
     text.push_str(EXTENSION_END);
     text
 }
@@ -743,7 +778,7 @@ mod tests {
         let del = Colour::parse("red!70!black").unwrap();
         for style in [Style::Underline, Style::Cfont] {
             for math in [MathMarkup::Whole, MathMarkup::Fine] {
-                let text = preamble_extension(style, math, false, &add, &del);
+                let text = preamble_extension(style, math, false, &add, &del, false);
                 assert!(
                     !text.contains("{blue}") && !text.contains("{red}"),
                     "{text}"
@@ -808,6 +843,35 @@ mod tests {
             assert_eq!(
                 given_up[anchor.output..anchor.output + anchor.len],
                 new[anchor.source..anchor.source + anchor.len]
+            );
+        }
+    }
+
+    #[test]
+    fn graphics_commands_are_added_only_when_asked_for() {
+        for style in [Style::Underline, Style::Cfont] {
+            let without = preamble_extension(
+                style,
+                MathMarkup::Whole,
+                false,
+                &Colour::blue(),
+                &Colour::red(),
+                false,
+            );
+            let with = preamble_extension(
+                style,
+                MathMarkup::Whole,
+                false,
+                &Colour::blue(),
+                &Colour::red(),
+                true,
+            );
+            assert!(!without.contains("DIFgraphics"));
+            assert!(with.contains("\\newcommand\\DIFgraphicsnext"));
+            // The commands come last, inside the lines that mark the extension.
+            assert_eq!(
+                with,
+                without.replace(EXTENSION_END, &format!("{GRAPHICS}{EXTENSION_END}"))
             );
         }
     }
