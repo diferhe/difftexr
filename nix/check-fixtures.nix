@@ -1,9 +1,11 @@
 # Runs difftexr on every fixture and compiles the result with pdflatex,
 # checks the TeX commands that frame changed images, and checks that SyncTeX
-# leads from the result back to the original files.
+# leads from the result back to the original files. Ghostscript converts the
+# EPS images of the fixtures.
 {
   callPackage,
   difftexr,
+  ghostscript,
   perl,
   poppler-utils,
   runCommand,
@@ -16,6 +18,7 @@ runCommand "difftexr-check-fixtures"
   {
     nativeBuildInputs = [
       difftexr
+      ghostscript
       perl
       poppler-utils
       texlive

@@ -93,6 +93,11 @@ check() {
     && (cd "$new_dir" && xelatex -interaction=nonstopmode -halt-on-error "$(basename "$new")" > /dev/null); then
     xelatex=true
   fi
+  # A fixture with a requires-xelatex file is a check of xelatex itself, so
+  # it fails instead of skipping xelatex.
+  if [[ -f "$dir/requires-xelatex" ]] && ! $xelatex; then
+    fail "$name: the new version does not compile with xelatex, or xelatex is missing"
+  fi
   for math in whole fine; do
     for style in underline cfont; do
       out="$new_dir/diff-$style-$math.tex"

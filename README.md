@@ -254,17 +254,23 @@ files that `\includegraphics` loads in each version, by their contents. With
   that the search looked for.
 - With `--graphics-markup both`, an image whose file changed is shown next to
   its old version, which is scaled to the height of the new one and crossed
-  out in red. If the two are wider than the line, both are scaled down. The
-  old image is copied into `difftexr-graphics/` next to the output file, so
-  compile the output from its own directory. The copies are named by their
-  contents and never deleted by difftexr. You can delete the directory when
-  nothing is compiling, and difftexr writes the copies again the next time it
-  runs. A very small image is shown at least 1em high next to its old
-  version. Of the old options, only `page`, `trim`, `viewport`, `clip` and
-  `angle` are used, and only if their values use no macros. An image whose
-  name or options changed is framed but shown without its old version.
-  Options that differ only in spaces, line breaks and comments count as the
-  same. Without `--output`, `both` works like `new-only`.
+  out in the colour of deleted text. If the two are wider than the line, both
+  are scaled down. The old image is copied into `difftexr-graphics/` next to
+  the output file, so compile the output from its own directory. The copies
+  are named by their contents and never deleted by difftexr. You can delete
+  the directory when nothing is compiling, and difftexr writes the copies
+  again the next time it runs. A very small image is shown at least 1em high
+  next to its old version. Of the old options, only `page`, `trim`,
+  `viewport`, `clip` and `angle` are used, and only if their values use no
+  macros. An image whose name or options changed is framed but shown without
+  its old version. Options that differ only in spaces, line breaks and
+  comments count as the same. Without `--output`, `both` works like
+  `new-only`.
+- EPS images are compared like the others. To show an old EPS image, pdfTeX
+  converts its copy with epstopdf while the output compiles, which needs
+  Ghostscript and shell escape (TeX Live allows this conversion by default).
+  A document whose own EPS images compile only from PDFs that were converted
+  earlier may therefore compile, while its output does not.
 
 difftexr looks for a file the way graphicx does: for each extension in turn,
 in the main file's directory and then in each `\graphicspath` directory. It
@@ -277,7 +283,10 @@ line changed, is still framed if markup can go around it. The cases are:
 
 - its name or the graphics settings use macros, or the settings change in
   the body, in a group or in a hook such as `\AtBeginDocument`,
-- the file is EPS or PS, which pdfTeX converts while it runs,
+- the file is PS, or EPS with the extension `.EPS`, which pdfTeX cannot load,
+- the preamble changes how EPS files are converted, with `\epstopdfsetup`,
+  epstopdf with options, `\DoNotLoadEpstopdf`, pst-pdf or pdftricks (the
+  last three only affect EPS images),
 - the file would be found through TeX's own search path (`TEXINPUTS`), or
   through a symbolic link or a submodule in git,
 - the image is in a `\subfile` from another directory, inlined with
@@ -323,10 +332,11 @@ Each directory in `tests/fixtures/` holds an `old.tex` and a `new.tex`, or an
 snapshot test stores the output in `tests/snapshots/`. Review changes with
 `cargo insta review`. The check script also reads these optional files in a
 fixture directory: `options`, with extra difftexr options on one line,
-`visible.txt`, with words that must be found in the compiled output, and
+`visible.txt`, with words that must be found in the compiled output,
 `colours.txt`, with colours that must or must not be found in the rendered
 pages of the output, one per line, such as `absent 00ff00` or
-`present ec008c`.
+`present ec008c`, and `requires-xelatex`, which makes the fixture fail if the
+new version does not compile with xelatex instead of skipping xelatex.
 
 ### Benchmark
 

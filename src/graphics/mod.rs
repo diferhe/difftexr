@@ -69,6 +69,10 @@ pub struct Settings {
     /// because it uses a macro or stands in a group or a hook. Then no file
     /// can be found with certainty.
     pub supported: bool,
+    /// This is true if the preamble changes how EPS files are converted, for
+    /// example with pst-pdf or `\DoNotLoadEpstopdf`. Then the file of an EPS
+    /// image is not compared.
+    pub eps_conversion_changed: bool,
 }
 
 /// This describes one `\includegraphics` in the source.

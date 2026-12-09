@@ -1,0 +1,6 @@
+present 12c4a7 the frames of the changed images, in the colour of added text
+present c41290 the frames and crosses of the old images, in the colour of deleted text
+present 0066ff the new version of the changed EPS image
+present ff6600 the old version of the changed EPS image, shown next to the new one
+present 00cc66 the EPS image that did not change
+present 9900ff the old EPS version of the image that is now PNG

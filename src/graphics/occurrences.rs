@@ -11,6 +11,7 @@
 
 use crate::commands::{self, EnvClass};
 use crate::diff::keys::arg_key;
+use crate::lex::{self, TokenKind};
 use crate::parse::{self, ArgKind, Command, Node, NodeKind};
 
 use super::regions::{self, Regions};
@@ -28,13 +29,19 @@ pub fn occurrences(src: &str) -> Occurrences {
     // Most documents have no images, so the search returns at once for them.
     // A root document may still hold the settings for the images of the
     // files that it includes.
-    let mentions = |word| src.contains(word);
+    // A comment may split a word, as in `pst-%` and `pdf` on the next line,
+    // so the words are looked for in the text without comments.
+    let text = without_comments(src);
+    let mentions = |word| text.contains(word);
     if ![
         "includegraphics",
         "graphicspath",
         "input@path",
         "Graphics",
         "epstopdf",
+        "Epstopdf",
+        "pst-pdf",
+        "pdftricks",
         "setkeys",
     ]
     .into_iter()
@@ -158,6 +165,10 @@ impl Scanner<'_> {
                 | "AppendGraphicsExtensions" => self.lookup_changed(),
                 // `\setkeys{Gin}{...}` sets keys for every image after it.
                 "setkeys" if self.sets_lookup_keys(command) => self.lookup_changed(),
+                "usepackage" | "RequirePackage" | "PassOptionsToPackage" if self.in_preamble => {
+                    self.package(command)
+                }
+                "DoNotLoadEpstopdf" => self.settings.eps_conversion_changed = true,
                 "includegraphics" if !self.in_preamble => self.record(nodes, index, command),
                 _ => {}
             }
@@ -174,6 +185,47 @@ impl Scanner<'_> {
             self.settings.supported = false;
         } else {
             self.changed_in_body = true;
+        }
+    }
+
+    /// Reads the packages that `command`, a `\usepackage`, a
+    /// `\RequirePackage` or a `\PassOptionsToPackage`, names. epstopdf with
+    /// options can change the order of the extensions or the conversion of
+    /// every image. pst-pdf and pdftricks change only how EPS files are
+    /// converted.
+    fn package(&mut self, command: &Command) {
+        let mut required = command
+            .args
+            .iter()
+            .enumerate()
+            .filter(|(_, arg)| arg.kind == ArgKind::Required);
+        let (has_options, arg) = if command.name == "PassOptionsToPackage" {
+            let (Some((_, options)), Some((_, names))) = (required.next(), required.next()) else {
+                return;
+            };
+            (!arg_key(self.src, options).trim().is_empty(), names)
+        } else {
+            let Some((position, names)) = required.next() else {
+                return;
+            };
+            // Only an optional argument before the names holds options. The
+            // one after them is the date of the version that is needed.
+            let has_options = command.args[..position]
+                .iter()
+                .any(|arg| arg.kind == ArgKind::Optional);
+            (has_options, names)
+        };
+        // Passing options does not load the package.
+        let loads = command.name != "PassOptionsToPackage";
+        let names = arg_key(self.src, arg);
+        for name in names.split(',').map(str::trim) {
+            match name {
+                "epstopdf" | "epstopdf-base" if has_options => self.lookup_changed(),
+                "pst-pdf" | "auto-pst-pdf" | "pdftricks" | "pdftricks2" if loads => {
+                    self.settings.eps_conversion_changed = true;
+                }
+                _ => {}
+            }
         }
     }
 
@@ -286,6 +338,32 @@ impl Scanner<'_> {
             supported,
         });
     }
+}
+
+/// Returns `src` without its comments, the way TeX reads it: a comment
+/// removes the rest of its line, the line break and the spaces at the start
+/// of the next line. A `%` inside `\verb` or a verbatim environment is no
+/// comment.
+fn without_comments(src: &str) -> std::borrow::Cow<'_, str> {
+    if !src.contains('%') {
+        return src.into();
+    }
+    let mut text = String::with_capacity(src.len());
+    let mut after_comment = false;
+    for token in lex::tokenize(src) {
+        let token_text = &src[token.span.clone()];
+        match token.kind {
+            TokenKind::Comment => after_comment = true,
+            // The spaces after a comment hold its line break and the spaces
+            // at the start of the next line.
+            TokenKind::Space if after_comment => after_comment = false,
+            _ => {
+                after_comment = false;
+                text.push_str(token_text);
+            }
+        }
+    }
+    text.into()
 }
 
 /// Returns true if `options`, in the normal form of [`normalised_options`],

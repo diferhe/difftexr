@@ -1,0 +1,15 @@
+\documentclass{article}
+\usepackage{graphicx}
+\begin{document}
+Only the image files change. The first figure is an EPS image whose
+contents change, the second one stays the same, and the third one was EPS
+and is now PNG.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=2cm]{fig}
+  \includegraphics[width=2cm]{same.eps}
+  \includegraphics[width=2cm]{plot}
+  \caption{The measurements.}
+\end{figure}
+\end{document}
