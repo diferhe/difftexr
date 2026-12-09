@@ -161,7 +161,7 @@ jobs:
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.first.outputs.page_url || steps.second.outputs.page_url }}
     steps:
       - uses: actions/checkout@v5
       - uses: cachix/install-nix-action@v31
@@ -173,8 +173,24 @@ jobs:
           nix run .#bench-report -- html "$RUNNER_TEMP/history/latest.json" "$RUNNER_TEMP/history/history.json" > site/index.html
           cp "$RUNNER_TEMP/history/latest.json" site/results.json
           cp "$RUNNER_TEMP/history/history.json" site/history.json
+      # The artifact is named after the attempt, so that a rerun of this job
+      # does not find the artifact of an earlier attempt as well.
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site/
-      - id: deploy
+          name: github-pages-${{ github.run_attempt }}
+      # Right after the upload, the list of the run's artifacts that
+      # deploy-pages reads may not include it yet. If the first deploy fails,
+      # the second one tries again after that list has caught up.
+      - id: first
         uses: actions/deploy-pages@v5
+        continue-on-error: true
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
+      - if: steps.first.outcome == 'failure'
+        run: sleep 30
+      - id: second
+        if: steps.first.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
