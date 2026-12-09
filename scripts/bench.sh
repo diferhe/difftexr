@@ -9,7 +9,9 @@
 # every other figure. Each case runs difftexr with one feature switched on and
 # then compiles its output once, in rounds in which every case takes a turn.
 # The baseline compares images as text only, so that each case shows what
-# its feature adds.
+# its feature adds. Each round also compiles the new version of every
+# document without a diff, so that the table shows how much longer the
+# output of difftexr takes to compile than the document it comes from.
 #
 # Usage: bench.sh [-n PARAGRAPHS] [-r ROUNDS] [-o RESULTS.md] [-k WORKDIR] [-i IMAGES]
 #
@@ -186,9 +188,28 @@ difftexr_command() {
   esac
 }
 
-# Prints the command that compiles the output of case $1 in directory $2.
+# Prints the command that compiles the file $1.tex in directory $2.
 compile_command() {
-  printf 'cd %q && pdflatex -interaction=nonstopmode -halt-on-error out-%s.tex' "$2" "$1"
+  printf 'cd %q && pdflatex -interaction=nonstopmode -halt-on-error %q.tex' "$2" "$1"
+}
+
+# The documents whose new version is compiled without a diff. The git case
+# compares main.tex, so it needs no document of its own.
+sources=(main generic split)
+
+# Prints the document that holds the new version for the case document $1.
+source_of() {
+  if [[ $1 == git ]]; then echo main; else echo "$1"; fi
+}
+
+# Runs the command $1 in the round that is not timed, and otherwise times
+# it into file $2. A failing command stops the benchmark.
+run() {
+  if ((round == 0)); then
+    bash -c "$1" > /dev/null 2>&1 || { echo "bench.sh: this failed: $1" >&2; exit 1; }
+  else
+    timed "$1" "$2"
+  fi
 }
 
 # Runs the command $1 and appends how long it took, in milliseconds, to
@@ -221,14 +242,13 @@ for ((round = 0; round <= runs; round++)); do
         if [[ $options == *"--graphics-markup both"* ]]; then rm -rf "$dir/difftexr-graphics"; fi
         command=$(difftexr_command "$document" "$options" "$dir/out-$name.tex")
       else
-        command=$(compile_command "$name" "$dir")
+        command=$(compile_command "out-$name" "$dir")
       fi
-      if ((round == 0)); then
-        bash -c "$command" > /dev/null 2>&1 || { echo "bench.sh: this failed: $command" >&2; exit 1; }
-      else
-        timed "$command" "$work/times/$name-$tool"
-      fi
+      run "$command" "$work/times/$name-$tool"
     done
+  done
+  for document in "${sources[@]}"; do
+    run "$(compile_command "$document" "$work/new")" "$work/times/source-$document"
   done
 done
 
@@ -249,7 +269,7 @@ change() {
 }
 
 table() {
-  local name description document options median fastest base base_d base_p row
+  local name description document options median fastest base base_d base_p row source
   read -r _ base_d < <(timing "$work/times/baseline-difftexr")
   read -r _ base_p < <(timing "$work/times/baseline-pdflatex")
   echo "# difftexr benchmark"
@@ -266,8 +286,12 @@ table() {
   echo "what a feature costs. The change compares the fastest runs with the"
   echo "baseline. Each round runs every case once."
   echo
-  echo "| Case | What it adds | difftexr (ms) | Change | pdflatex (ms) | Change |"
-  echo "|---|---|---:|---:|---:|---:|"
+  echo "The source column gives the time that pdflatex takes for the new version"
+  echo "of the document, without a diff. The last column compares the output of"
+  echo "difftexr with it, so it shows what the markup adds to the compilation."
+  echo
+  echo "| Case | What it adds | difftexr (ms) | Change | pdflatex (ms) | Change | Source pdflatex (ms) | Diff vs source |"
+  echo "|---|---|---:|---:|---:|---:|---:|---:|"
   for case in "${cases[@]}"; do
     IFS='|' read -r name description document options <<< "$case"
     row="| $name | $description"
@@ -277,6 +301,10 @@ table() {
       row+=$(awk -v m="$median" -v f="$fastest" 'BEGIN { printf " | %.1f (%.1f)", f, m }')
       if [[ $name == baseline ]]; then row+=" | –"; else row+=" | $(change "$fastest" "$base")"; fi
     done
+    # $fastest still holds the fastest compilation of the output.
+    read -r median source < <(timing "$work/times/source-$(source_of "$document")")
+    row+=$(awk -v m="$median" -v f="$source" 'BEGIN { printf " | %.1f (%.1f)", f, m }')
+    row+=" | $(change "$fastest" "$source")"
     echo "$row |"
   done
 }
