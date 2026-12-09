@@ -28,7 +28,11 @@ pub fn occurrences(src: &str) -> Occurrences {
     // Most documents have no images, so the search returns at once for them.
     // A root document may still hold the settings for the images of the
     // files that it includes.
-    let mentions = |word| src.contains(word);
+    // A comment may split a word, as in `pst-%` and `pdf` on the next line,
+    // so the words are also looked for in the text without comments. A `%`
+    // inside `\verb` is no comment, so the text itself counts too.
+    let text = without_comments(src);
+    let mentions = |word| src.contains(word) || text.contains(word);
     if ![
         "includegraphics",
         "graphicspath",
@@ -161,7 +165,9 @@ impl Scanner<'_> {
                 | "AppendGraphicsExtensions" => self.lookup_changed(),
                 // `\setkeys{Gin}{...}` sets keys for every image after it.
                 "setkeys" if self.sets_lookup_keys(command) => self.lookup_changed(),
-                "usepackage" | "RequirePackage" if self.in_preamble => self.package(command),
+                "usepackage" | "RequirePackage" | "PassOptionsToPackage" if self.in_preamble => {
+                    self.package(command)
+                }
                 "DoNotLoadEpstopdf" => self.settings.eps_conversion_changed = true,
                 "includegraphics" if !self.in_preamble => self.record(nodes, index, command),
                 _ => {}
@@ -182,19 +188,33 @@ impl Scanner<'_> {
         }
     }
 
-    /// Reads the packages that `command`, a `\usepackage` or a
-    /// `\RequirePackage`, loads. epstopdf with options can change the order
-    /// of the extensions or the conversion of every image. pst-pdf and
-    /// pdftricks change only how EPS files are converted.
+    /// Reads the packages that `command`, a `\usepackage`, a
+    /// `\RequirePackage` or a `\PassOptionsToPackage`, names. epstopdf with
+    /// options can change the order of the extensions or the conversion of
+    /// every image. pst-pdf and pdftricks change only how EPS files are
+    /// converted.
     fn package(&mut self, command: &Command) {
-        let Some(arg) = command
+        let mut required = command
             .args
             .iter()
-            .find(|arg| arg.kind == ArgKind::Required)
-        else {
-            return;
+            .enumerate()
+            .filter(|(_, arg)| arg.kind == ArgKind::Required);
+        let (has_options, arg) = if command.name == "PassOptionsToPackage" {
+            let (Some((_, options)), Some((_, names))) = (required.next(), required.next()) else {
+                return;
+            };
+            (!arg_key(self.src, options).trim().is_empty(), names)
+        } else {
+            let Some((position, names)) = required.next() else {
+                return;
+            };
+            // Only an optional argument before the names holds options. The
+            // one after them is the date of the version that is needed.
+            let has_options = command.args[..position]
+                .iter()
+                .any(|arg| arg.kind == ArgKind::Optional);
+            (has_options, names)
         };
-        let has_options = command.args.iter().any(|arg| arg.kind == ArgKind::Optional);
         let names = arg_key(self.src, arg);
         for name in names.split(',').map(str::trim) {
             match name {
@@ -316,6 +336,30 @@ impl Scanner<'_> {
             supported,
         });
     }
+}
+
+/// Returns `src` without its comments, the way TeX reads it: a `%` that is
+/// not escaped removes the rest of its line, the line break and the spaces
+/// at the start of the next line.
+fn without_comments(src: &str) -> std::borrow::Cow<'_, str> {
+    if !src.contains('%') {
+        return src.into();
+    }
+    let mut text = String::with_capacity(src.len());
+    let mut backslashes = 0;
+    let mut chars = src.chars();
+    while let Some(c) = chars.next() {
+        if c == '%' && backslashes % 2 == 0 {
+            let rest = chars.as_str();
+            let after_line = rest.find('\n').map_or(rest.len(), |end| end + 1);
+            chars = rest[after_line..].trim_start_matches([' ', '\t']).chars();
+            backslashes = 0;
+            continue;
+        }
+        backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+        text.push(c);
+    }
+    text.into()
 }
 
 /// Returns true if `options`, in the normal form of [`normalised_options`],

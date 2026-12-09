@@ -590,14 +590,34 @@ mod tests {
         // epstopdf with options can change the order of the extensions, so
         // no image is compared. Without options it changes nothing.
         let files = [("fig.png", "png")];
-        let with_options = resolve_in(
-            &files,
+        for preamble in [
             "\\usepackage[prepend]{epstopdf}",
-            "\\includegraphics{fig}",
-        );
-        assert_eq!(with_options, [Resolution::Unknown]);
-        let plain = resolve_in(&files, "\\usepackage{epstopdf}", "\\includegraphics{fig}");
-        assert_eq!(path_of(&plain[0]), Some("fig.png"));
+            "\\PassOptionsToPackage{prepend}{epstopdf}\n\\usepackage{epstopdf}",
+            "\\PassOptionsToPackage{prepend}{graphicx,epstopdf-base}",
+        ] {
+            let found = resolve_in(&files, preamble, "\\includegraphics{fig}");
+            assert_eq!(found, [Resolution::Unknown], "{preamble}");
+        }
+        // The optional argument after the name is the date of the version.
+        for preamble in [
+            "\\usepackage{epstopdf}",
+            "\\usepackage{epstopdf}[2020/01/24]",
+            "\\PassOptionsToPackage{}{epstopdf}",
+        ] {
+            let found = resolve_in(&files, preamble, "\\includegraphics{fig}");
+            assert_eq!(path_of(&found[0]), Some("fig.png"), "{preamble}");
+        }
+    }
+
+    #[test]
+    fn a_comment_does_not_hide_a_package_from_a_root_without_images() {
+        // The images are in an included file, so the root only gives the
+        // settings.
+        let root =
+            "\\usepackage{pst-%\n  pdf}\n\\begin{document}\n\\input{chapter}\n\\end{document}\n";
+        assert!(occurrences(root).settings.eps_conversion_changed);
+        let escaped = "\\usepackage{graphicx}\\% pst-pdf\n\\begin{document}\n\\end{document}\n";
+        assert!(!occurrences(escaped).settings.eps_conversion_changed);
     }
 
     #[test]
