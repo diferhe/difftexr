@@ -1460,3 +1460,194 @@ fn applies_non_utf8_edits_from_the_editor_in_raw_bytes() {
     let text = opened(&flushed, &name).expect("updated open message after change-range");
     assert!(text.contains("L\u{fffd}"), "{text}");
 }
+
+#[test]
+fn passes_non_utf8_file_names_through_unchanged() {
+    let new_main = MAIN.replace("Old words.\n", "Old words.\n\nAn added paragraph.\n");
+    // Put a real `caf\u{fffd}.tex` file in the project so that any lossy
+    // decoding of `caf\351.tex` or `caf\377.tex` would match it.
+    let project = Project::new(&[
+        ("main.tex", &new_main),
+        ("ch.tex", "x\n"),
+        ("caf\u{fffd}.tex", "First.\n\nAdded in replacement file.\n"),
+    ]);
+    let old_files = [
+        ("main.tex", MAIN),
+        ("ch.tex", "x\n"),
+        ("caf\u{fffd}.tex", "First.\n"),
+    ];
+    let mut session = project.session(&old_files);
+    let mut started = session.start();
+    session.handle_texpresso(sexp("(input-file 2 \"caf\u{fffd}.tex\")"));
+    started.extend(session.flush());
+
+    let marked_main = opened(&started, &project.path("main.tex"))
+        .unwrap()
+        .lines()
+        .position(|l| l.contains("added paragraph"))
+        .unwrap()
+        + 1;
+    let marked_repl = opened(&started, &project.path("caf\u{fffd}.tex"))
+        .unwrap()
+        .lines()
+        .position(|l| l.contains("Added in replacement file."))
+        .unwrap()
+        + 1;
+
+    for raw in [
+        r#"(open "caf\351.tex" "hello")"#,
+        r#"(open "caf\377.tex" "world")"#,
+        r#"(open-base64 "caf\351.tex" "aGVsbG8=")"#,
+        r#"(change "caf\351.tex" 0 0 "x")"#,
+        r#"(change-lines "caf\351.tex" 0 1 "x\n")"#,
+        r#"(change-range "caf\351.tex" 0 0 0 1 "x")"#,
+        r#"(close "caf\351.tex")"#,
+        r#"(synctex-forward "caf\351.tex" 3)"#,
+    ] {
+        let msg = sexp(raw);
+        assert_eq!(
+            session.handle_editor(msg.clone()),
+            vec![Message::ToTexpresso(msg)],
+            "editor message {raw} was intercepted"
+        );
+        assert!(session.flush().is_empty());
+    }
+
+    let literal_open = wire::parse_bytes(b"(open \"caf\xe9.tex\" \"raw\")", Format::Sexp).unwrap();
+    assert_eq!(
+        session.handle_editor(literal_open.clone()),
+        vec![Message::ToTexpresso(literal_open)]
+    );
+    assert!(session.flush().is_empty());
+
+    for raw in [
+        r#"(input-file 3 "caf\351.tex")"#,
+        r#"(synctex "caf\351.tex" 20 4)"#,
+    ] {
+        let msg = sexp(raw);
+        assert_eq!(
+            session.handle_texpresso(msg.clone()),
+            vec![Message::ToEditor(msg)],
+            "texpresso message {raw} was rewritten"
+        );
+        assert!(session.flush().is_empty());
+    }
+
+    // In TeX's output, non-UTF-8 file names are treated as untracked files
+    // even when `caf\u{fffd}.tex` is tracked on disk.
+    let log_chunk = sexp(&format!(
+        r#"(append out "(./main.tex\n(./caf\351.tex\n./caf\351.tex:{marked_repl}: Error.\nl.{marked_repl} \\bad\nLaTeX Warning: on input line {marked_main}.\n)\nLaTeX Warning: Back in main on input line {marked_main}.\n)\n")"#
+    ));
+    let expected_log = sexp(&format!(
+        r#"(append out "(./main.tex\n(./caf\351.tex\n./caf\351.tex:{marked_repl}: Error.\nl.{marked_repl} \\bad\nLaTeX Warning: on input line {marked_main}.\n)\nLaTeX Warning: Back in main on input line 5.\n)\n")"#
+    ));
+    assert_eq!(
+        session.handle_texpresso(log_chunk),
+        vec![Message::ToEditor(expected_log)]
+    );
+
+    // JSON preview messages with non-UTF-8 file names pass through unchanged.
+    let mut json_session = Session::new(
+        &project.dir.join("main.tex"),
+        Box::new(MemoryFiles::from_slice(&old_files)),
+        Options::default(),
+        Format::Json,
+    );
+    json_session.start();
+    json_session.handle_texpresso(json("[\"input-file\", 2, \"caf\u{fffd}.tex\"]"));
+    json_session.flush();
+
+    for raw in [
+        &b"[\"preview-search\", 1, \"caf\xe9.tex\", 3]"[..],
+        &b"[\"preview-search-precise\", 1, \"caf\xe9.tex\", 3, 7, 0]"[..],
+        &b"[\"preview-prepare\", 1, \"caf\xe9.tex\", 4, 1, 0]"[..],
+    ] {
+        let msg = wire::parse_bytes(raw, Format::Json).unwrap();
+        assert_eq!(
+            json_session.handle_editor(msg.clone()),
+            vec![Message::ToTexpresso(msg)]
+        );
+    }
+
+    let inverse = wire::parse_bytes(
+        b"[\"preview-inverse-result\", 1, 1, 0, 1, {\"file\": \"caf\xe9.tex\", \"line\": 20, \"column\": 4, \"word\": \"x\"}]",
+        Format::Json,
+    )
+    .unwrap();
+    assert_eq!(
+        json_session.handle_texpresso(inverse.clone()),
+        vec![Message::ToEditor(inverse)]
+    );
+
+    let header = wire::parse_bytes(
+        b"[\"preview-image\", {\"annotations\": {\"figures\": [{\"file\": \"caf\xe9.tex\", \"line\": 10, \"endLine\": 20}]}}]",
+        Format::Json,
+    )
+    .unwrap();
+    assert_eq!(json_session.image_header(header.clone()), header);
+}
+
+#[test]
+fn preserves_literal_non_utf8_bytes_in_streams_and_edits() {
+    let project = Project::new(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    session.start();
+
+    // Literal `caf E9 X \n` (6 raw bytes) followed by `(truncate out 5)` keeps
+    // `caf E9 X` without losing `X`.
+    let append = wire::parse_bytes(b"(append out \"caf\xe9X\\n\")", Format::Sexp).unwrap();
+    assert_eq!(
+        session.handle_texpresso(append),
+        vec![Message::ToEditor(sexp(r#"(append out "caf\351X\n")"#))]
+    );
+    let trunc = wire::parse_bytes(b"(truncate out 5)", Format::Sexp).unwrap();
+    assert_eq!(
+        session.handle_texpresso(trunc),
+        vec![Message::ToEditor(sexp("(truncate out 5)"))]
+    );
+
+    // In JSON mode, `0xe9` becomes a 3-byte replacement character on output,
+    // while `truncate 5` still cuts right before `\n` (at 7 UTF-8 bytes),
+    // keeping `X`.
+    let mut json_session = Session::new(
+        &project.dir.join("main.tex"),
+        Box::new(MemoryFiles::from_slice(&[
+            ("main.tex", MAIN),
+            ("ch.tex", "x\n"),
+        ])),
+        Options::default(),
+        Format::Json,
+    );
+    json_session.start();
+    let mut view = EditorStream::default();
+    let json_append =
+        wire::parse_bytes(b"[\"append\", \"out\", \"caf\xe9X\\n\"]", Format::Json).unwrap();
+    let replies = json_session.handle_texpresso(json_append);
+    view.apply_format("out", Format::Json, &replies);
+    assert_eq!(view.text, "caf\u{fffd}X\n");
+    let json_trunc = wire::parse_bytes(b"[\"truncate\", \"out\", 5]", Format::Json).unwrap();
+    let replies = json_session.handle_texpresso(json_trunc);
+    view.apply_format("out", Format::Json, &replies);
+    assert_eq!(view.text, "caf\u{fffd}X");
+
+    // Literal invalid UTF-8 bytes in `open` and `change` keep raw byte offsets.
+    let name = project.path("main.tex");
+    let mut raw_open = Vec::new();
+    raw_open.extend_from_slice(b"(open \"");
+    raw_open.extend_from_slice(name.as_bytes());
+    raw_open.extend_from_slice(
+        b"\" \"\\\\documentclass{article}\\n\\\\begin{document}\\ncaf\xe9 Old.\\n\\\\end{document}\\n\")",
+    );
+    session.handle_editor(wire::parse_bytes(&raw_open, Format::Sexp).unwrap());
+    assert!(!session.flush().is_empty());
+
+    let old_offset = "\\documentclass{article}\n\\begin{document}\n".len() + 5;
+    let mut raw_change = Vec::new();
+    raw_change.extend_from_slice(format!("(change \"{name}\" {old_offset} 4 \"l").as_bytes());
+    raw_change.push(0xe9);
+    raw_change.extend_from_slice(b" New.\")");
+    session.handle_editor(wire::parse_bytes(&raw_change, Format::Sexp).unwrap());
+    let flushed = session.flush();
+    let text = opened(&flushed, &name).expect("updated open message");
+    assert!(text.contains("caf\u{fffd} l\u{fffd} New."), "{text}");
+}

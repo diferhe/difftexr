@@ -43,8 +43,9 @@ use wire::{Format, Value};
 enum Message {
     ToTexpresso(Value),
     ToEditor(Value),
-    /// A line that is passed on to texpresso exactly as it came.
-    RawToTexpresso(String),
+    /// A line that is passed on to texpresso exactly as it came, without its
+    /// line break.
+    RawToTexpresso(Vec<u8>),
     /// Bytes that are passed on to the editor exactly as they came, such as
     /// an image of the headless preview.
     RawToEditor(Vec<u8>),
@@ -152,10 +153,10 @@ impl Session {
             _ => {}
         }
         let args = message.args();
-        let named = args.first().and_then(Value::as_lossy_str).and_then(|name| {
-            self.source_of(&name)
-                .map(|source| (name.into_owned(), source))
-        });
+        let named = args
+            .first()
+            .and_then(Value::as_str)
+            .and_then(|name| self.source_of(name).map(|source| (name.to_owned(), source)));
         let Some((name, source)) = named else {
             return self.pass_editor_message(&verb, message);
         };
@@ -231,8 +232,8 @@ impl Session {
         // `items[0]` is the verb, so argument `i` is `items[i + 1]`.
         let resolved = items
             .get(path + 1)
-            .and_then(Value::as_lossy_str)
-            .and_then(|name| self.tracked_for_editor(&name));
+            .and_then(Value::as_str)
+            .and_then(|name| self.tracked_for_editor(name));
         let line = items.get(path + 2).and_then(Value::as_int);
         if let (Some((tracked, target)), Some(line)) = (resolved, line) {
             let marked = tracked.marked_line(line.max(1) as usize) as i64;
@@ -262,8 +263,8 @@ impl Session {
         // `items[0]` is the verb, so argument `i` is `items[i + 1]`.
         let resolved = items
             .get(2)
-            .and_then(Value::as_lossy_str)
-            .and_then(|name| self.tracked_for_editor(&name));
+            .and_then(Value::as_str)
+            .and_then(|name| self.tracked_for_editor(name));
         let offset = items.get(3).and_then(Value::as_int);
         if let (Some((tracked, target)), Some(offset)) = (resolved, offset) {
             let real = tracked
@@ -319,10 +320,10 @@ impl Session {
         };
         figures.retain_mut(|figure| {
             let translated = (|| {
-                let name = figure.member("file")?.as_lossy_str()?;
+                let name = figure.member("file")?.as_str()?;
                 let line = figure.member("line")?.as_int()?;
                 let end = figure.member("endLine")?.as_int()?;
-                let (tracked, name) = self.tracked_for_texpresso(&name)?;
+                let (tracked, name) = self.tracked_for_texpresso(name)?;
                 let line = tracked.real_line(line.max(1) as usize);
                 let end = tracked.real_line((end - 1).max(1) as usize) + 1;
                 Some((name, line, end))
@@ -354,9 +355,9 @@ impl Session {
             Some("synctex") => {
                 let translated = args
                     .first()
-                    .and_then(Value::as_lossy_str)
+                    .and_then(Value::as_str)
                     .zip(args.get(1).and_then(Value::as_int))
-                    .and_then(|(name, line)| self.translate_to_editor(&name, line));
+                    .and_then(|(name, line)| self.translate_to_editor(name, line));
                 match translated {
                     Some((name, real_line)) => {
                         // The column refers to the marked-up line, so it is
@@ -386,9 +387,9 @@ impl Session {
                     return vec![Message::ToEditor(message)];
                 };
                 let translated = items.get(5).and_then(|location| {
-                    let name = location.member("file")?.as_lossy_str()?;
+                    let name = location.member("file")?.as_str()?;
                     let line = location.member("line")?.as_int()?;
-                    self.translate_to_editor(&name, line)
+                    self.translate_to_editor(name, line)
                 });
                 if let (Some((name, line)), Some(location)) = (translated, items.get_mut(5)) {
                     if let Some(file) = location.member_mut("file") {
@@ -405,21 +406,19 @@ impl Session {
             }
             // texpresso read a source file, so that name needs markup too.
             Some("input-file") => {
-                if let Some(name) = args.get(1).and_then(Value::as_lossy_str) {
-                    let name = name.into_owned();
-                    if let Some(source) = self.source_of(&name)
-                        && self.root_dir.join(&source).is_file()
-                    {
-                        let wire_name = self.wire_name(Path::new(&name));
-                        let known = self
-                            .files
-                            .get(&source)
-                            .is_some_and(|t| t.names.contains(&wire_name));
-                        let tracked = self.track(source.clone(), wire_name.clone());
-                        tracked.latest_name = Some(wire_name);
-                        if !known {
-                            self.dirty.insert(source);
-                        }
+                if let Some(name) = args.get(1).and_then(Value::as_str)
+                    && let Some(source) = self.source_of(name)
+                    && self.root_dir.join(&source).is_file()
+                {
+                    let wire_name = self.wire_name(Path::new(name));
+                    let known = self
+                        .files
+                        .get(&source)
+                        .is_some_and(|t| t.names.contains(&wire_name));
+                    let tracked = self.track(source.clone(), wire_name.clone());
+                    tracked.latest_name = Some(wire_name);
+                    if !known {
+                        self.dirty.insert(source);
                     }
                 }
                 vec![Message::ToEditor(message)]

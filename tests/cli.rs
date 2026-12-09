@@ -443,6 +443,97 @@ fn texpresso_proxy_marks_up_files_and_translates_synctex() {
     assert_ne!(forward, format!("(synctex-forward \"{main_path}\" 5)"));
 }
 
+#[test]
+fn texpresso_proxy_preserves_literal_non_utf8_bytes_and_untracked_names() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+
+    const RAW_FAKE_TEXPRESSO: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$FAKE_LOG"
+  case "$line" in
+    "(synctex-forward "*)
+      printf '(append out "caf\351X\\n")\n(truncate out 5)\n' ;;
+  esac
+done
+"#;
+
+    let dir = TempDir::new();
+    let main = "\\documentclass{article}\n\\begin{document}\nOld.\n\\end{document}\n";
+    dir.write("main.tex", main);
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "one"]);
+    dir.write("raw-texpresso", RAW_FAKE_TEXPRESSO);
+    let fake = dir.0.join("raw-texpresso");
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let log = dir.0.join("log");
+
+    let mut proxy = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .args([
+            "texpresso",
+            "--texpresso",
+            fake.to_str().unwrap(),
+            "--",
+            "main.tex",
+        ])
+        .env("FAKE_LOG", &log)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let main_path = fs::canonicalize(dir.0.join("main.tex")).unwrap();
+    let main_path = main_path.to_str().unwrap();
+    let mut input = proxy.stdin.take().unwrap();
+
+    // Non-UTF-8 file names pass through distinct and untracked.
+    input
+        .write_all(b"(open \"caf\xe9.tex\" \"hello\")\n")
+        .unwrap();
+    input
+        .write_all(b"(open \"caf\xff.tex\" \"world\")\n")
+        .unwrap();
+
+    // Literal non-UTF-8 bytes in edits keep exact byte offsets.
+    writeln!(
+        input,
+        "(open \"{main_path}\" \"\\\\documentclass{{article}}\\n\\\\begin{{document}}\\nOld.\\n\\\\end{{document}}\\n\")"
+    )
+    .unwrap();
+    let body_offset = "\\documentclass{article}\n\\begin{document}\n".len();
+    input
+        .write_all(format!("(change \"{main_path}\" {body_offset} 0 \"caf").as_bytes())
+        .unwrap();
+    input.write_all(b"\xe9 \")\n").unwrap();
+    writeln!(
+        input,
+        "(change \"{main_path}\" {} 4 \"New.\")",
+        body_offset + 5
+    )
+    .unwrap();
+    writeln!(input, "(synctex-forward \"{main_path}\" 3)").unwrap();
+    input.flush().unwrap();
+
+    let mut reader = BufReader::new(proxy.stdout.take().unwrap());
+    let mut append_reply = String::new();
+    reader.read_line(&mut append_reply).unwrap();
+    let mut trunc_reply = String::new();
+    reader.read_line(&mut trunc_reply).unwrap();
+    drop(input);
+    proxy.wait().unwrap();
+
+    assert_eq!(append_reply.trim_end(), r#"(append out "caf\351X\n")"#);
+    assert_eq!(trunc_reply.trim_end(), "(truncate out 5)");
+
+    let sent = fs::read_to_string(&log).unwrap();
+    assert!(sent.contains(r#"(open "caf\351.tex" "hello")"#), "{sent}");
+    assert!(sent.contains(r#"(open "caf\377.tex" "world")"#), "{sent}");
+    assert!(!sent.contains("caf\u{fffd}.tex"), "{sent}");
+    assert!(sent.contains("\\\\DIFadd{caf\u{fffd} New}"), "{sent}");
+}
+
 /// A stand-in for texpresso that logs every message and, like texpresso
 /// with its window open, keeps running after its input closes.
 const STUBBORN_TEXPRESSO: &str = r#"#!/bin/sh

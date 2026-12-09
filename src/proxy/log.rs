@@ -606,8 +606,9 @@ fn try_file_line(body: &[u8], state: &mut StreamState, lookup: &impl Lookup) -> 
             Some(inner) => (inner, true),
             None => (raw_file, false),
         };
-        let clean_str = String::from_utf8_lossy(clean_file);
-        if let Some(source) = lookup.tracked_source(&clean_str) {
+        if let Ok(clean_str) = std::str::from_utf8(clean_file)
+            && let Some(source) = lookup.tracked_source(clean_str)
+        {
             state.pending_error = Some(Some(source.clone()));
             let number = &body[after1..colon2];
             let mapped = parse_usize(number).and_then(|marked| lookup.real_line(&source, marked));
@@ -896,8 +897,9 @@ fn classify_paren_file(name: &[u8], lookup: &impl Lookup) -> Paren {
     if name.is_empty() {
         return Paren::Other;
     }
-    let name_str = String::from_utf8_lossy(name);
-    if let Some(source) = lookup.tracked_source(&name_str) {
+    if let Ok(name_str) = std::str::from_utf8(name)
+        && let Some(source) = lookup.tracked_source(name_str)
+    {
         return Paren::File(Some(source));
     }
     if looks_like_tex_file(name) {
