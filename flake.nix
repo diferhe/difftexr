@@ -34,18 +34,30 @@
       );
 
       # `nix run .#bench` measures how long difftexr and pdflatex take with
-      # each feature (see scripts/bench.sh).
-      apps = forAllSystems (pkgs: {
-        bench = {
-          type = "app";
-          program = pkgs.lib.getExe (
-            pkgs.callPackage ./nix/bench.nix {
-              difftexr = self.packages.${pkgs.stdenv.hostPlatform.system}.difftexr;
-              commit = self.shortRev or self.dirtyShortRev or "unknown";
-            }
-          );
-        };
-      });
+      # each feature (see scripts/bench.sh), and `nix run .#bench-report`
+      # turns its results into reports (see scripts/bench-report.sh).
+      apps = forAllSystems (
+        pkgs:
+        let
+          bench-report = pkgs.callPackage ./nix/bench-report.nix { };
+        in
+        {
+          bench = {
+            type = "app";
+            program = pkgs.lib.getExe (
+              pkgs.callPackage ./nix/bench.nix {
+                inherit bench-report;
+                difftexr = self.packages.${pkgs.stdenv.hostPlatform.system}.difftexr;
+                commit = self.rev or self.dirtyRev or "unknown";
+              }
+            );
+          };
+          bench-report = {
+            type = "app";
+            program = pkgs.lib.getExe bench-report;
+          };
+        }
+      );
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
@@ -55,6 +67,8 @@
             pkgs.clippy
             # epstopdf and xdvipdfmx convert EPS images with Ghostscript.
             pkgs.ghostscript
+            # scripts/bench.sh and scripts/bench-report.sh write and read JSON.
+            pkgs.jq
             pkgs.nixfmt
             pkgs.poppler-utils
             pkgs.rust-analyzer

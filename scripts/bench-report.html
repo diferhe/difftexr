@@ -1,0 +1,455 @@
+<!doctype html>
+<!--
+  The page of the benchmark report. scripts/bench-report.sh replaces the
+  marker in the script element below with the results of a run, and on the
+  Pages site also with the history of main. The page loads nothing else, so
+  it also works when it is opened from a downloaded file.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>difftexr benchmark</title>
+<style>
+:root {
+  --bg: #f7f8fa;
+  --surface: #ffffff;
+  --fg: #14171c;
+  --fg-2: #4a515c;
+  --muted: #7b828d;
+  --rule: #dde1e7;
+  --bar: #2a78d6;
+  --bar-base: #9aa3af;
+  --bar-src: #a9c8ef;
+  --tick: #14171c;
+  --slower: #b4441f;
+  --faster: #1d7a46;
+  --font-text: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-data: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121418; --surface: #1a1d22; --fg: #eef0f3; --fg-2: #b9bfc8; --muted: #8b929c;
+    --rule: #2e333b; --bar: #3987e5; --bar-base: #6b7380; --bar-src: #36557d; --tick: #eef0f3;
+    --slower: #f08a62; --faster: #5cc48a; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121418; --surface: #1a1d22; --fg: #eef0f3; --fg-2: #b9bfc8; --muted: #8b929c;
+  --rule: #2e333b; --bar: #3987e5; --bar-base: #6b7380; --bar-src: #36557d; --tick: #eef0f3;
+  --slower: #f08a62; --faster: #5cc48a; color-scheme: dark;
+}
+body { background: var(--bg); color: var(--fg); font-family: var(--font-text); font-size: 15px; line-height: 1.55; margin: 0; }
+.page { max-width: 980px; margin: 0 auto; padding: 32px 16px 56px; display: grid; gap: 28px; }
+h1 { font-size: 28px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+h2 { font-size: 17px; font-weight: 600; margin: 0; }
+p { margin: 0; max-width: 68ch; color: var(--fg-2); }
+a { color: var(--bar); }
+code { font-family: var(--font-data); font-size: 0.9em; }
+.facts { display: flex; flex-wrap: wrap; gap: 6px 22px; font-family: var(--font-data); font-size: 12.5px; color: var(--muted); }
+.facts b { color: var(--fg-2); font-weight: 500; margin-right: 6px; }
+.panel { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 20px; display: grid; gap: 12px; min-width: 0; }
+.key { display: flex; gap: 18px; flex-wrap: wrap; font-size: 12.5px; color: var(--fg-2); }
+.key span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 14px; height: 10px; border-radius: 2px; background: var(--bar); display: inline-block; }
+.sw.base { background: var(--bar-base); }
+.sw.src { background: var(--bar-src); }
+.sw.tick { width: 2px; height: 12px; background: var(--tick); border-radius: 0; }
+.sw.line { height: 2px; }
+.chart { overflow-x: auto; }
+svg { display: block; width: 100%; height: auto; min-width: 560px; }
+svg text { font-family: var(--font-data); font-size: 12px; fill: var(--fg-2); }
+svg .name { font-family: var(--font-text); fill: var(--fg); font-size: 12.5px; }
+svg .grid { stroke: var(--rule); stroke-width: 1; }
+svg .slower { fill: var(--slower); }
+svg .faster { fill: var(--faster); }
+.hit { fill: transparent; }
+.row:hover .hit, .row:focus .hit { fill: var(--rule); fill-opacity: 0.35; }
+.row:focus { outline: none; }
+.row:focus-visible .hit { stroke: var(--bar); stroke-width: 1.5; }
+.tip { position: fixed; pointer-events: none; background: var(--fg); color: var(--bg); font-family: var(--font-data);
+  font-size: 12px; padding: 6px 9px; border-radius: 6px; white-space: pre; z-index: 5; }
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+th, td { padding: 8px 10px; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
+th { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 500; }
+td.num, th.num { text-align: right; font-family: var(--font-data); font-variant-numeric: tabular-nums; white-space: nowrap; }
+td code { white-space: nowrap; }
+td.verdict { color: var(--muted); }
+td .opts { color: var(--muted); font-family: var(--font-data); font-size: 12px; }
+td .med { color: var(--muted); }
+td.slower { color: var(--slower); font-weight: 500; }
+td.faster { color: var(--faster); font-weight: 500; }
+.note { font-size: 13px; color: var(--muted); }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header style="display:grid;gap:10px">
+    <h1 id="title">difftexr benchmark</h1>
+    <p id="intro"></p>
+    <p id="compare-intro" hidden></p>
+    <div class="facts" id="facts"></div>
+  </header>
+
+  <section class="panel" aria-labelledby="h-difftexr">
+    <h2 id="h-difftexr">difftexr: time to compare</h2>
+    <div class="key" id="key-difftexr"></div>
+    <div class="chart" id="chart-difftexr"></div>
+  </section>
+
+  <section class="panel" aria-labelledby="h-pdflatex">
+    <h2 id="h-pdflatex">pdflatex: time to compile the output</h2>
+    <div class="key" id="key-pdflatex"></div>
+    <div class="chart" id="chart-pdflatex"></div>
+    <p class="note" id="note-pdflatex"></p>
+  </section>
+
+  <section class="panel" aria-labelledby="h-table">
+    <h2 id="h-table">All cases</h2>
+    <p class="note">Each time is that of the fastest run, with the median in brackets.
+      The fastest run depends least on other work on the machine. The change
+      compares the fastest runs with the baseline. The source column is the new
+      version of the document compiled without a diff, and the last column
+      compares the diff with it. Changes of a few per cent are noise.</p>
+    <div class="table-wrap"><table id="table"></table></div>
+  </section>
+
+  <section class="panel" aria-labelledby="h-compare" id="compare" hidden>
+    <h2 id="h-compare">This pull request against its base</h2>
+    <p class="note">A case counts as slower or faster when the median of the
+      ratios from each round moves by more than 5 %, and enough rounds point
+      the same way for a sign test at the 5 % level. <span id="rounds-needed"></span>
+      Uncertain means a large change on which the rounds do not agree. This is
+      a rule of thumb, not a precise test.</p>
+    <div class="table-wrap"><table id="compare-table"></table></div>
+  </section>
+
+  <section class="panel" aria-labelledby="h-history" id="history" hidden>
+    <h2 id="h-history">Over time</h2>
+    <p class="note">Each point is one commit on main, measured on the runner
+      that GitHub assigned to it. Runners differ in speed, so the lines show
+      trends, not exact numbers. The second chart divides the compile time of
+      each diff by that of its source, which removes much of the difference
+      between runners. A gap marks a change in the set of cases.</p>
+    <h3 class="note" style="margin:8px 0 0">Baseline difftexr time (fastest run)</h3>
+    <div class="chart" id="chart-history-difftexr"></div>
+    <h3 class="note" style="margin:8px 0 0">How much longer a diff takes to compile than its source (median over the cases)</h3>
+    <div class="chart" id="chart-history-markup"></div>
+  </section>
+</div>
+<div class="tip" id="tip" hidden></div>
+
+<script>
+const DATA = /*BENCH-DATA*/;
+
+const NS = "http://www.w3.org/2000/svg";
+const tip = document.getElementById("tip");
+const $ = id => document.getElementById(id);
+const el = (tag, attrs = {}, text) => {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  return e;
+};
+const html = (tag, text, cls) => {
+  const e = document.createElement(tag);
+  if (text != null) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+};
+const pct = (v, b) => {
+  const p = Math.round((v - b) / b * 100);
+  return (p > 0 ? "+" : p < 0 ? "−" : "±") + Math.abs(p) + " %";
+};
+const ratioPct = r => pct(r, 1);
+const fmt = v => v >= 1000 ? (v / 1000).toFixed(2) + " s" : v.toFixed(v >= 100 ? 0 : 1) + " ms";
+const short = sha => sha && /^[0-9a-f]{12,}/.test(sha) ? sha.slice(0, 7) : sha;
+
+function showTip(e, g, text) {
+  tip.textContent = text;
+  tip.hidden = false;
+  const box = g.getBoundingClientRect();
+  const px = e.clientX ?? box.left + 20, py = e.clientY ?? box.top;
+  tip.style.left = Math.max(8, Math.min(px + 14, innerWidth - tip.offsetWidth - 8)) + "px";
+  tip.style.top = Math.max(8, py - 40) + "px";
+}
+function hover(g, text) {
+  g.setAttribute("aria-label", text.replace(/\n/g, ", "));
+  g.addEventListener("pointermove", e => showTip(e, g, text));
+  g.addEventListener("focus", e => showTip(e, g, text));
+  g.addEventListener("pointerleave", () => tip.hidden = true);
+  g.addEventListener("blur", () => tip.hidden = true);
+}
+function niceStep(max) {
+  const raw = max / 5, mag = 10 ** Math.floor(Math.log10(raw));
+  return [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => raw <= s);
+}
+function key(id, items) {
+  for (const [cls, label] of items) {
+    const span = html("span");
+    span.append(html("i", null, "sw " + cls), label);
+    $(id).append(span);
+  }
+}
+
+// --- The run -----------------------------------------------------------------
+
+const results = DATA.results;
+const meta = results.meta;
+const comparing = results.cases.some(c => c.base);
+const cases = results.cases.map(c => ({ ...c, source: results.sources[c.source] }));
+const baseline = cases[0];
+
+$("intro").textContent =
+  `How long difftexr takes to compare two versions of a document with ${meta.paragraphs} ` +
+  `paragraphs and ${meta.figures} figures, and how long pdflatex takes to compile the result. ` +
+  `Each case switches on one feature of the command line. The baseline compares images as ` +
+  `text only. Each round also compiles the new version without a diff, so you can see what ` +
+  `the markup adds.`;
+if (comparing) {
+  $("compare-intro").hidden = false;
+  $("compare-intro").textContent =
+    `This run compares a pull request with its base. Both versions of difftexr ran in the same ` +
+    `rounds on the same machine. The charts show the pull request, with the base as a thin grey bar.`;
+}
+
+const facts = [
+  ["commit", short(meta.commit)],
+  ...(comparing ? [["base", short(meta.base_commit) ?? "unknown"]] : []),
+  ["date", meta.date.replace("T", " ").replace(/:\d\dZ$/, " UTC")],
+  ["difftexr", meta.version],
+  ["pdfTeX", meta.pdftex.replace(/^pdfTeX\s*/, "")],
+  ["machine", `${meta.system}, ${meta.processors} processors` + (meta.cpu ? `, ${meta.cpu}` : "")],
+  ["rounds", `${meta.rounds} timed, after one warm-up round`],
+];
+for (const [k, v] of facts) {
+  const span = html("span");
+  span.append(html("b", k), v);
+  $("facts").append(span);
+}
+if (DATA.runUrl) {
+  const span = html("span"), a = html("a", "workflow run");
+  a.href = DATA.runUrl;
+  span.append(a);
+  $("facts").append(span);
+}
+
+// A horizontal bar chart with one row per case. `bars` gives the bars of a
+// row from top to bottom, and `right` and `text` its label and tooltip.
+function barChart(id, { value, median, bars, right, text, unit }) {
+  const rowH = 14 * bars(baseline).length + 14, labelW = 128, valueW = 92, top = 8, axisH = 24, W = 900;
+  const plotW = W - labelW - valueW - 12;
+  const max = Math.max(...cases.flatMap(c => [median(c), ...bars(c).map(b => b.v)]).filter(Number.isFinite));
+  const step = niceStep(max), domain = Math.ceil(max / step) * step;
+  const x = v => labelW + v / domain * plotW;
+  const H = top + cases.length * rowH + axisH;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${id}: times per case` });
+  for (let t = 0; t <= domain + 1e-9; t += step) {
+    svg.append(el("line", { class: "grid", x1: x(t), x2: x(t), y1: top, y2: top + cases.length * rowH }));
+    const label = unit === "s" ? (t / 1000).toFixed(t % 1000 ? 1 : 0) + " s" : +t.toFixed(1) + " ms";
+    svg.append(el("text", { x: x(t), y: H - 6, "text-anchor": "middle" }, label));
+  }
+  cases.forEach((c, i) => {
+    const y = top + i * rowH, g = el("g", { class: "row", tabindex: 0 });
+    g.append(el("rect", { class: "hit", x: 0, y, width: W, height: rowH, rx: 4 }));
+    g.append(el("text", { class: "name", x: labelW - 10, y: y + rowH / 2 + 4, "text-anchor": "end" }, c.name));
+    let by = y + 7;
+    for (const b of bars(c)) {
+      if (b.v != null) {
+        const w = Math.max(5, x(b.v) - labelW), top = by + (12 - b.h) / 2, h = b.h;
+        g.append(el("path", { d: `M${labelW},${top} h${w - 3} a3,3 0 0 1 3,3 v${h - 6} a3,3 0 0 1 -3,3 h${-(w - 3)} z`, fill: b.fill }));
+        if (b.main) {
+          g.append(el("line", { x1: x(median(c)), x2: x(median(c)), y1: top - 2, y2: top + h + 2, stroke: "var(--tick)", "stroke-width": 2 }));
+        }
+      }
+      by += 14;
+    }
+    const [label, cls] = right(c, i);
+    g.append(el("text", { x: W - 4, y: y + rowH / 2 + 4, "text-anchor": "end", class: cls ?? "" }, label));
+    hover(g, text(c, i));
+    svg.append(g);
+  });
+  $(id).append(svg);
+}
+
+const verdictClass = v => v === "slower" ? "slower" : v === "faster" ? "faster" : null;
+const compareLabel = cmp => cmp ? [ratioPct(cmp.ratio), verdictClass(cmp.verdict)] : ["new", null];
+const compareText = (cmp, b) => cmp
+  ? `base ${fmt(b.fastest)}, ${ratioPct(cmp.ratio)} (median of the rounds): ${cmp.verdict}`
+  : "the base cannot run this case";
+
+barChart("chart-difftexr", {
+  value: c => c.difftexr.fastest,
+  median: c => c.difftexr.median,
+  bars: c => [
+    { v: c.difftexr.fastest, h: 12, fill: !comparing && c === baseline ? "var(--bar-base)" : "var(--bar)", main: true },
+    ...(comparing ? [{ v: c.base?.difftexr?.fastest, h: 5, fill: "var(--bar-base)" }] : []),
+  ],
+  right: (c, i) => comparing ? compareLabel(c.compare?.difftexr)
+    : [i === 0 ? fmt(c.difftexr.fastest) : pct(c.difftexr.fastest, baseline.difftexr.fastest)],
+  text: (c, i) => `${c.name}: fastest ${fmt(c.difftexr.fastest)}, median ${fmt(c.difftexr.median)}` +
+    (i ? `\n${pct(c.difftexr.fastest, baseline.difftexr.fastest)} against the baseline` : "") +
+    (comparing ? "\n" + compareText(c.compare?.difftexr, c.base?.difftexr) : ""),
+});
+key("key-difftexr", comparing
+  ? [["", "pull request, fastest run"], ["tick", "median run"], ["base", "base, fastest run"]]
+  : [["base", "baseline"], ["", "fastest run"], ["tick", "median run"]]);
+
+barChart("chart-pdflatex", {
+  value: c => c.pdflatex.fastest,
+  median: c => c.pdflatex.median,
+  unit: "s",
+  bars: c => [
+    { v: c.source.fastest, h: 12, fill: "var(--bar-src)" },
+    { v: c.pdflatex.fastest, h: 12, fill: "var(--bar)", main: true },
+    ...(comparing ? [{ v: c.base?.pdflatex?.fastest, h: 5, fill: "var(--bar-base)" }] : []),
+  ],
+  right: c => comparing ? compareLabel(c.compare?.pdflatex) : [pct(c.pdflatex.fastest, c.source.fastest)],
+  text: (c, i) => `${c.name}: diff ${fmt(c.pdflatex.fastest)} (median ${fmt(c.pdflatex.median)})` +
+    `\nsource ${fmt(c.source.fastest)}, ${pct(c.pdflatex.fastest, c.source.fastest)} against the source` +
+    (i ? `\n${pct(c.pdflatex.fastest, baseline.pdflatex.fastest)} against the baseline diff` : "") +
+    (comparing ? "\n" + compareText(c.compare?.pdflatex, c.base?.pdflatex) : ""),
+});
+key("key-pdflatex", comparing
+  ? [["src", "source document, no diff"], ["", "diff of the pull request"], ["tick", "median run"], ["base", "diff of the base"]]
+  : [["src", "source document, no diff"], ["", "diff"], ["tick", "median run"]]);
+
+{
+  const shares = cases.map(c => c.pdflatex.fastest / c.source.fastest - 1).sort((a, b) => a - b);
+  const median = shares[Math.floor(shares.length / 2)];
+  const p = v => Math.round(v * 100) + " %";
+  $("note-pdflatex").textContent =
+    `Bars show the fastest run. The upper bar is the source document compiled without a diff, ` +
+    `and the lower bar is the diff. ` +
+    (comparing
+      ? `The percentage on the right compares the pull request with its base. `
+      : `The percentage on the right is how much longer the diff takes to compile. `) +
+    `Across the cases, the markup adds between ${p(shares[0])} and ${p(shares.at(-1))} ` +
+    `to the compile time, ${p(median)} in the middle case.`;
+}
+
+// The table of all cases.
+{
+  const table = $("table"), head = html("thead"), tr = html("tr");
+  for (const [label, num] of [["Case"], ["What it adds"], ["difftexr", 1], ["Change", 1], ["pdflatex", 1],
+                              ["Change", 1], ["Source pdflatex", 1], ["Diff vs source", 1]]) {
+    tr.append(html("th", label, num ? "num" : null));
+  }
+  head.append(tr);
+  table.append(head);
+  const body = html("tbody");
+  const time = (s, digits) => {
+    const td = html("td", s.fastest.toFixed(digits) + " ", "num");
+    td.append(html("span", `(${s.median.toFixed(digits)})`, "med"), " ms");
+    return td;
+  };
+  cases.forEach((c, i) => {
+    const row = html("tr");
+    const name = html("td");
+    name.append(html("code", c.name));
+    const what = html("td", c.description);
+    if (c.options) what.append(html("div", c.options, "opts"));
+    row.append(name, what,
+      time(c.difftexr, 1), html("td", i ? pct(c.difftexr.fastest, baseline.difftexr.fastest) : "–", "num"),
+      time(c.pdflatex, 0), html("td", i ? pct(c.pdflatex.fastest, baseline.pdflatex.fastest) : "–", "num"),
+      time(c.source, 0), html("td", pct(c.pdflatex.fastest, c.source.fastest), "num"));
+    body.append(row);
+  });
+  table.append(body);
+}
+
+// The comparison with the base.
+if (comparing) {
+  $("compare").hidden = false;
+  $("rounds-needed").textContent = results.needed > meta.rounds
+    ? `With ${meta.rounds} rounds, no case can pass the sign test, so only uncertain changes are shown.`
+    : `With ${meta.rounds} rounds, at least ${results.needed} of them must agree.`;
+  const table = $("compare-table"), head = html("thead"), tr = html("tr");
+  for (const [label, num] of [["Case"], ["difftexr base", 1], ["pull request", 1], ["Change", 1], ["", 0],
+                              ["pdflatex base", 1], ["pull request", 1], ["Change", 1], ["", 0]]) {
+    tr.append(html("th", label, num ? "num" : null));
+  }
+  head.append(tr);
+  table.append(head);
+  const body = html("tbody");
+  for (const c of cases) {
+    const row = html("tr");
+    const name = html("td");
+    name.append(html("code", c.name));
+    row.append(name);
+    for (const tool of ["difftexr", "pdflatex"]) {
+      const cmp = c.compare?.[tool];
+      if (!cmp) {
+        row.append(html("td", "–", "num"), html("td", fmt(c[tool].fastest), "num"), html("td", "new", "num"), html("td", "the base cannot run it"));
+        continue;
+      }
+      row.append(html("td", fmt(c.base[tool].fastest), "num"), html("td", fmt(c[tool].fastest), "num"),
+        html("td", ratioPct(cmp.ratio), "num"), html("td", cmp.verdict, verdictClass(cmp.verdict) ?? "verdict"));
+    }
+    body.append(row);
+  }
+  table.append(body);
+}
+
+// --- The history -------------------------------------------------------------
+
+// A line chart over the entries of the history, oldest on the left. The line
+// breaks where the set of cases changes.
+function lineChart(id, entries, value, label) {
+  const W = 900, H = 220, left = 64, right = 16, top = 12, bottom = 28;
+  const values = entries.map(value);
+  const max = Math.max(...values.filter(v => v != null)) * 1.1;
+  const step = niceStep(max), domain = Math.ceil(max / step) * step;
+  const x = i => left + (entries.length === 1 ? 0.5 : i / (entries.length - 1)) * (W - left - right);
+  const y = v => top + (1 - v / domain) * (H - top - bottom);
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": id });
+  for (let t = 0; t <= domain + 1e-9; t += step) {
+    svg.append(el("line", { class: "grid", x1: left, x2: W - right, y1: y(t), y2: y(t) }));
+    svg.append(el("text", { x: left - 8, y: y(t) + 4, "text-anchor": "end" }, label(t)));
+  }
+  let d = "";
+  entries.forEach((e, i) => {
+    if (values[i] == null) return;
+    const joined = i > 0 && values[i - 1] != null && entries[i - 1].suite === e.suite;
+    d += `${joined ? "L" : "M"}${x(i)},${y(values[i])} `;
+  });
+  svg.append(el("path", { d, fill: "none", stroke: "var(--bar)", "stroke-width": 2, "stroke-linejoin": "round" }));
+  const cross = el("line", { x1: 0, x2: 0, y1: top, y2: H - bottom, stroke: "var(--muted)", "stroke-width": 1, visibility: "hidden" });
+  const dot = el("circle", { r: 4.5, fill: "var(--bar)", stroke: "var(--surface)", "stroke-width": 2, visibility: "hidden" });
+  svg.append(cross, dot);
+  entries.forEach((e, i) => {
+    if (values[i] == null) return;
+    const slot = (W - left - right) / Math.max(1, entries.length - 1);
+    const g = el("g", { class: "row", tabindex: 0 });
+    g.append(el("rect", { class: "hit", x: x(i) - slot / 2, y: top, width: Math.max(slot, 8), height: H - top - bottom }));
+    const text = `${short(e.commit)}  ${e.date.slice(0, 10)}\n${label(values[i])}` + (e.cpu ? `\n${e.cpu}` : "");
+    hover(g, text);
+    const on = () => {
+      for (const n of [cross, dot]) n.setAttribute("visibility", "visible");
+      cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i));
+      dot.setAttribute("cx", x(i)); dot.setAttribute("cy", y(values[i]));
+    };
+    const off = () => { for (const n of [cross, dot]) n.setAttribute("visibility", "hidden"); };
+    g.addEventListener("pointerenter", on);
+    g.addEventListener("focus", on);
+    g.addEventListener("pointerleave", off);
+    g.addEventListener("blur", off);
+    svg.append(g);
+  });
+  const first = entries[0], last = entries.at(-1);
+  svg.append(el("text", { x: left, y: H - 6 }, first.date.slice(0, 10)));
+  svg.append(el("text", { x: W - right, y: H - 6, "text-anchor": "end" }, last.date.slice(0, 10)));
+  $(id).append(svg);
+}
+
+if (DATA.history && DATA.history.entries.length) {
+  $("history").hidden = false;
+  const entries = [...DATA.history.entries].reverse();
+  lineChart("chart-history-difftexr", entries, e => e.difftexr, v => +v.toFixed(1) + " ms");
+  lineChart("chart-history-markup", entries, e => e.markup, v => "+" + Math.round(v * 100) + " %");
+}
+</script>
+</body>
+</html>

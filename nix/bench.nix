@@ -4,11 +4,16 @@
 # `nix run .#bench -- -o bench.md`.
 {
   bash,
+  gnugrep,
+  gnused,
+  bench-report,
   callPackage,
   coreutils,
   difftexr,
   gawk,
   git,
+  jq,
+  lib,
   writeShellApplication,
   commit ? "unknown",
 }:
@@ -17,14 +22,18 @@ writeShellApplication {
   name = "difftexr-bench";
   runtimeInputs = [
     bash
+    gnugrep
+    gnused
     coreutils
     difftexr
     gawk
     git
+    jq
     (callPackage ./texlive.nix { })
   ];
   text = ''
     export BENCH_COMMIT=''${BENCH_COMMIT:-${commit}}
+    export BENCH_REPORT=${lib.getExe bench-report}
     exec bash ${../scripts/bench.sh} -i ${../tests/graphics-protocol} "$@"
   '';
 }

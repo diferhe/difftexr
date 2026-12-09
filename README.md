@@ -348,10 +348,30 @@ for each case, such as `--style cfont`, `--graphics-markup both` or `--git`.
 Each case is compared with a baseline that compares images as text only, and
 its diff output with the new version of the document compiled without a
 diff. The cases take turns in rounds. The table shows the fastest run of
-each, with the median in brackets, because other work on the machine can
-only slow a run down. `-n` sets the number of paragraphs (300 by default) and `-r` the number
-of rounds (7 by default). In the development shell, run
-`DIFFTEXR=target/release/difftexr bash scripts/bench.sh` instead.
+each, with the median in brackets, because the fastest run depends least on
+other work on the machine. `-n` sets the number of paragraphs (300 by
+default) and `-r` the number of rounds (7 by default). In the development
+shell, run `DIFFTEXR=target/release/difftexr bash scripts/bench.sh` instead.
+
+`-j results.json` writes the results as JSON, and `nix run .#bench-report`
+turns them into the table (`markdown`), the page with the charts (`html`) or
+the comment for a pull request (`comment`). `-b` gives a second difftexr
+binary, which runs in the same rounds, so that two versions can be compared
+on one machine at the same time. A case that the second binary does not
+support, because it does not know one of the options, is left out of the
+comparison.
+
+The Benchmark workflow runs on every pull request and every push to main.
+Each run puts the table in its summary and uploads the page as an artifact.
+On a pull request, it compares difftexr from the pull request with its base
+in 9 rounds, and writes one comment that later runs edit. It compares the
+two binaries round by round. A case counts as slower or faster if the median
+of the ratios moves by more than 5 % and at least 8 of the 9 rounds agree,
+which is a sign test at the 5 % level. A large change on which the rounds do
+not agree is shown as uncertain. This is a rule of thumb, because the
+runners of GitHub are noisy. On main, the workflow adds the run to the
+`bench-history` branch and publishes the page, with the history of the last
+100 commits, at <https://diferhe.github.io/difftexr/>.
 
 ## License
 
