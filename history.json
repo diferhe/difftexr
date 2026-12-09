@@ -1,6 +1,14 @@
 {
   "entries": [
     {
+      "commit": "5df902f5302002dcf39357c98a0452ea299ea872",
+      "date": "2026-12-09T17:20:23Z",
+      "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+      "suite": "3c0245567e2f",
+      "difftexr": 14.608,
+      "markup": 0.8523237196006077
+    },
+    {
       "commit": "e213ae955909242cc688bef65acf1099c916f0b6",
       "date": "2026-12-09T15:53:04Z",
       "cpu": "AMD EPYC 9V74 80-Core Processor",
