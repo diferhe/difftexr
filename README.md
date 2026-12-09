@@ -269,8 +269,8 @@ files that `\includegraphics` loads in each version, by their contents. With
 - EPS images are compared like the others. To show an old EPS image, pdfTeX
   converts its copy with epstopdf while the output compiles, which needs
   Ghostscript and shell escape (TeX Live allows this conversion by default).
-  A document whose own EPS images compile only from PDFs that were converted
-  earlier may therefore compile, while its output does not.
+  If the EPS images of a document compile only because they were converted to
+  PDF earlier, the document may compile while its output does not.
 
 difftexr looks for a file the way graphicx does: for each extension in turn,
 in the main file's directory and then in each `\graphicspath` directory. It

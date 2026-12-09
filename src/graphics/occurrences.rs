@@ -208,7 +208,7 @@ impl Scanner<'_> {
             let Some((position, names)) = required.next() else {
                 return;
             };
-            // Only an optional argument before the names holds options. The
+            // Only an optional argument before the names contains options. The
             // one after them is the date of the version that is needed.
             let has_options = command.args[..position]
                 .iter()
@@ -342,8 +342,8 @@ impl Scanner<'_> {
 
 /// Returns `src` without its comments, the way TeX reads it: a comment
 /// removes the rest of its line, the line break and the spaces at the start
-/// of the next line. A `%` inside `\verb` or a verbatim environment is no
-/// comment.
+/// of the next line. A `%` inside `\verb` or a verbatim environment does not
+/// start a comment.
 fn without_comments(src: &str) -> std::borrow::Cow<'_, str> {
     if !src.contains('%') {
         return src.into();
@@ -354,7 +354,7 @@ fn without_comments(src: &str) -> std::borrow::Cow<'_, str> {
         let token_text = &src[token.span.clone()];
         match token.kind {
             TokenKind::Comment => after_comment = true,
-            // The spaces after a comment hold its line break and the spaces
+            // The spaces after a comment contain its line break and the spaces
             // at the start of the next line.
             TokenKind::Space if after_comment => after_comment = false,
             _ => {
