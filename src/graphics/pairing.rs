@@ -23,16 +23,17 @@
 //!
 //! - **Shared text.** The old image is the one with the same signature.
 //! - **Added text.** The images of both versions are lined up in the order
-//!   in which they stand, by their signature. Between two images that line
-//!   up, the old images whose signature the new version does not have are
-//!   paired in order with the new images whose signature the old version
-//!   does not have, and a framed new image shows its old image. So a figure
-//!   whose file was replaced by one with another name and other contents is
-//!   shown next to the old figure, whether or not its caption changed too.
-//!   An old and a new image with the same contents and the same options for
-//!   showing an old image (see [`old_options`]) look the same, so they are
-//!   left out of the pairing, as are renames and images inside the options
-//!   of another image.
+//!   in which they stand, and images with the same signature line up with
+//!   each other. Between two images that line up, the old images with a
+//!   signature that the new version lacks are paired in order with the new
+//!   images with a signature that the old version lacks. A framed new image
+//!   then shows the old image that it is paired with. So a figure whose file
+//!   was replaced by one with another name and other contents is shown next
+//!   to the old figure, whether or not its caption changed too. An old and a
+//!   new image look the same if they have the same contents and the same
+//!   options for showing an old image (see [`old_options`]). Such pairs are
+//!   left out of the pairing, and so are renames and images inside the
+//!   options of another image.
 //!
 //! An image gets no mark if markup cannot be written around it (see
 //! [`Occurrence::markable`]).
@@ -276,16 +277,17 @@ struct Images<'a> {
     renaming: &'a HashSet<usize>,
 }
 
-/// Gives each new image that is framed where it is added the old image that
-/// it replaces, if there is one (see the module documentation). The images
-/// are lined up within `budget`.
+/// Finds the old image that each new image replaces, for the new images
+/// that are framed where they are added (see the module documentation). The
+/// images are lined up within `budget`.
 ///
 /// Images inside the options of another one are written with that one, so
 /// the pairing leaves them out everywhere. Of the other images, only those
 /// whose signature the other version does not have take part. A new image
 /// with an old signature usually stands in shared text, where it is shown
-/// next to the old image with that signature. An old image whose signature
-/// is gone is gone in every copy. Renames do not take part either.
+/// next to the old image with that signature. If the signature of an old
+/// image is gone, every copy of that image is gone. Renames do not take part
+/// either.
 fn pair_replacements(
     images: &Images,
     graphics: &Graphics,
@@ -321,7 +323,7 @@ fn pair_replacements(
             .filter(|n| !images.renaming.contains(&n.command_span.start))
             .filter(|n| !old_signatures.contains(&n.signature));
         // An old and a new image that look the same are not shown as a
-        // replacement, so each such new image takes one such old image out.
+        // replacement, so such pairs are taken out first.
         let mut by_look: HashMap<(Digest, String), Vec<usize>> = HashMap::new();
         for &i in olds.iter().rev() {
             if let Some(v) = old_version(i) {
@@ -339,9 +341,9 @@ fn pair_replacements(
                 None => rest.push(n.command_span.start),
             }
         }
-        // Every new image that is left takes its place in the order, so that
-        // one without a frame does not shift the pairs after it. Only a
-        // framed one shows its old image.
+        // Every remaining new image keeps its place in the order, even one
+        // without a frame, so that the pairs after it do not shift. Only a
+        // framed image shows its old image.
         let olds = olds.into_iter().filter(|i| !taken.contains(i));
         for (i, start) in olds.zip(rest) {
             if let Some(mark) = marks.get_mut(&start).filter(|m| m.when_added) {

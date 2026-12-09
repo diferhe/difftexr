@@ -657,8 +657,8 @@ mod images {
         );
     }
 
-    /// Returns the old files that the output shows, in order, as the names
-    /// of the old images in `files` whose copies they are.
+    /// Returns the paths in `files` of the old images that the output shows,
+    /// in the order in which they appear.
     fn shown_old_files(result: &crate::Diff, files: &[(&str, &str)]) -> Vec<String> {
         let name = |copy: &str| {
             let image = result.old_images.iter().find(|i| i.name == copy).unwrap();
@@ -749,8 +749,8 @@ mod images {
             GraphicsMarkup::Both,
         );
         assert_eq!(shown_old_files(&result, &old_files), ["w.png"]);
-        // A rename keeps its old image, so another new image is not paired
-        // with that one, also when an unchanged image stands between them.
+        // A rename uses its old image, so no other new image is paired with
+        // that old image, even when an unchanged image stands between them.
         for new in [
             "\\includegraphics{renamed} \\includegraphics{c} \\includegraphics{keep}",
             "\\includegraphics{c} \\includegraphics{keep} \\includegraphics{renamed}",
@@ -829,8 +829,8 @@ mod images {
             GraphicsMarkup::Both,
         );
         assert_eq!(shown_old_files(&result, &old_files), ["a.png", "b.png"]);
-        // An old image in the options of `outer` keeps `c` from being framed,
-        // but `c` still takes its place in the order, so `d` replaces `b`.
+        // Old `outer` has a `c` inside its options, so the new `c` is not
+        // framed. It still keeps its place in the order, so `d` replaces `b`.
         let old_files = [("outer.png", "o"), ("c.png", "c"), ("b.png", "b")];
         let (_, _, result) = compare(
             "\\includegraphics[width={\\widthof{\\includegraphics{c}}}]{outer} \\includegraphics{b}",
@@ -840,8 +840,8 @@ mod images {
             GraphicsMarkup::Both,
         );
         assert_eq!(shown_old_files(&result, &old_files), ["b.png"]);
-        // A new image in the options of another one does not keep `renamed`
-        // from renaming `a`, so `d` replaces `b`.
+        // The `a` inside the options of `c` does not count, so `renamed` is
+        // still a rename of `a`, and `d` replaces `b`.
         let old_files = [("a.png", "a"), ("keep.png", "keep"), ("b.png", "b")];
         let (_, _, result) = compare(
             "\\includegraphics{a} \\includegraphics{keep} \\includegraphics{b}",
