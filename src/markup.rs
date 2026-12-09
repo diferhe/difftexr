@@ -382,8 +382,8 @@ impl Colour {
 ///
 /// This is a part of xcolor's syntax. A name is made of ASCII letters and
 /// digits, `.` and `-`, and does not start with `-`, which xcolor would read
-/// as the complement. A percentage is made of ASCII digits, possibly with a decimal
-/// point that has digits on both sides, and is at most 100.
+/// as the complement. A percentage is made of ASCII digits, possibly with a
+/// decimal point that has digits on both sides, and is at most 100.
 fn is_colour_expression(text: &str) -> bool {
     let is_name = |part: &str| {
         part.bytes()
@@ -487,7 +487,7 @@ pub fn preamble_extension(
     // colour of other links unless the document sets `citecolor`, which
     // defines the colour `hyp/color/cite`. Only then is `citecolor` set here
     // as well: the first use of the key also changes how all later citations
-    // are coloured, and that change would outlast the group.
+    // are coloured, and that change would last beyond the group.
     //
     // Setting the link colours takes time at every change, so it is skipped
     // where hyperref does not colour links: if it is not loaded, or loaded
@@ -498,9 +498,9 @@ pub fn preamble_extension(
     // each kind of link, which `\hypersetup` can change anywhere in the
     // document, so these flags are read at every change. Reading them takes
     // far less time than setting the colours. The flags are read inside the
-    // arguments of `\@ifundefined`, because TeX would not recognise
-    // `\ifHy@colorlinks` as a conditional while skipping the text of a false
-    // one if hyperref were not loaded.
+    // arguments of `\@ifundefined`. Without hyperref, `\ifHy@colorlinks` is
+    // undefined, and TeX would not count it as a conditional while it skips
+    // the false branch of another one, so its `\fi` would end the wrong one.
     //
     // Most changes have no links. difftexr writes `\DIFlinksnext` before a
     // markup command whose text may have links (see `Writer::open_added`),

@@ -243,8 +243,8 @@ pub fn has_side_effects(name: &str) -> bool {
 /// Returns true if `text` may typeset a hyperlink, such as a reference, a
 /// citation, a URL or a footnote mark.
 ///
-/// The answer errs towards true: only text without commands, or with
-/// commands that are known not to make links, gives false. `defined` holds
+/// When in doubt, the function returns true. It returns false only for text
+/// without commands, or with commands that are known not to make links. `defined` holds
 /// the commands that the document defines. They may make links, such as
 /// `\newcommand\figref[1]{Figure~\ref{#1}}`, even if their names are known,
 /// because the document may have redefined them. `defined` can also hold an

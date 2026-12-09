@@ -12,9 +12,9 @@
 #      the text of the compiled output, so that the change can be seen, and
 #      no citation or reference in it is undefined,
 #   4. the colours in the fixture's colours.txt, if it has one, are right in
-#      the rendered pages of the output: no colour listed as absent can be
-#      found there, although each of them can be found in those of old.tex
-#      or new.tex, and each colour listed as present can be found there. This
+#      the rendered pages of the output. Each colour listed as present must
+#      be found there. Each colour listed as absent must not be found there,
+#      but must be found in the rendered pages of old.tex or new.tex. This
 #      shows, for example, that links in changed text take the colour of the
 #      markup and that other links keep their own,
 #   5. latexrevise turns each output back into new.tex (accepting all
@@ -26,8 +26,9 @@
 # Fixtures without \begin{document} are fragments, so only the comparison
 # in step 5 runs for them.
 #
-# Needs pdflatex, latexrevise, perl, pdftotext and pdftoppm on the PATH. The difftexr binary is
-# taken from $DIFFTEXR if set, and from the PATH otherwise.
+# Needs pdflatex, latexrevise, perl, pdftotext and pdftoppm on the PATH. The
+# difftexr binary is taken from $DIFFTEXR if set, and from the PATH
+# otherwise.
 # Fixtures are checked in parallel. Set $JOBS to limit how many at a time.
 # A fixture directory may hold an options file with extra difftexr options,
 # such as `--citation-markup keys`, on one line.

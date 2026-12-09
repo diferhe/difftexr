@@ -91,7 +91,8 @@ Options:
 The markup options also read `DIFFTEXR_STYLE`,
 `DIFFTEXR_CITATION_MARKUP`, `DIFFTEXR_MATH_MARKUP`,
 `DIFFTEXR_TEXT_COMMANDS`, `DIFFTEXR_ADD_COLOR` and `DIFFTEXR_DEL_COLOR` from
-the environment when they are not given on the command line. `--time-limit` reads `DIFFTEXR_TIME_LIMIT` in the same way.
+the environment when they are not given on the command line. `--time-limit`
+reads `DIFFTEXR_TIME_LIMIT` in the same way.
 
 If `new.tex` has no `\begin{document}`, difftexr treats it as a fragment and
 prints a warning. The document that includes the output must then define

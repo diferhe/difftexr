@@ -90,7 +90,7 @@ impl Differ<'_> {
             }
             // Citations are links, so their colour is always set (see
             // `Writer::open_added`). The display copy is on a line that
-            // latexrevise removes, so `\DIFlinksnext` can stand in it.
+            // latexrevise removes, so `\DIFlinksnext` can go on that line.
             if !old_range.is_empty() {
                 let keys = cite(&old_keys[old_range]);
                 display.push_str(&format!("{LINKS_NEXT}\\DIFdelFL{{{keys}}}"));
