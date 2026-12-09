@@ -101,7 +101,7 @@ const XETEX_RULES: &[&str] = &[
 const UNCONVERTED: &[&str] = &[".EPS", ".ps", ".PS"];
 
 /// pdfTeX converts a file with this extension to PDF through epstopdf while
-/// it runs, and XeTeX hands it to Ghostscript through xdvipdfmx. The picture
+/// it runs, and XeTeX passes it to Ghostscript through xdvipdfmx. The picture
 /// comes from the file alone, so its contents are compared like those of any
 /// other image, unless the preamble changes how EPS files are converted.
 const EPS: &str = ".eps";
@@ -611,8 +611,8 @@ mod tests {
 
     #[test]
     fn a_comment_does_not_hide_a_package_from_a_root_without_images() {
-        // The images are in an included file, so the root only gives the
-        // settings.
+        // The images are in an included file, so only the settings come
+        // from the root.
         let root =
             "\\usepackage{pst-%\n  pdf}\n\\begin{document}\n\\input{chapter}\n\\end{document}\n";
         assert!(occurrences(root).settings.eps_conversion_changed);
