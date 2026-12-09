@@ -1,0 +1,412 @@
+{
+  "meta": {
+    "commit": "e213ae955909242cc688bef65acf1099c916f0b6",
+    "base_commit": null,
+    "date": "2026-12-09T15:53:04Z",
+    "version": "difftexr 0.1.0",
+    "base_version": null,
+    "pdftex": "pdfTeX 3.141592653-2.6-1.40.27 (TeX Live 2025/nixos.org)",
+    "system": "Linux x86_64",
+    "cpu": "AMD EPYC 9V74 80-Core Processor",
+    "processors": 4,
+    "paragraphs": 300,
+    "figures": 30,
+    "rounds": 7,
+    "suite": "3c0245567e2f"
+  },
+  "sources": {
+    "main": {
+      "times": [
+        325.616,
+        325.679,
+        326.219,
+        324.376,
+        323.841,
+        323.743,
+        325.359
+      ],
+      "fastest": 323.743,
+      "median": 325.359
+    },
+    "generic": {
+      "times": [
+        2138.648,
+        2145.689,
+        2154.270,
+        2135.597,
+        2141.944,
+        2145.157,
+        2134.703
+      ],
+      "fastest": 2134.703,
+      "median": 2141.944
+    },
+    "split": {
+      "times": [
+        327.297,
+        328.422,
+        331.825,
+        334.781,
+        327.960,
+        328.897,
+        326.200
+      ],
+      "fastest": 326.200,
+      "median": 328.422
+    }
+  },
+  "cases": [
+    {
+      "name": "baseline",
+      "description": "images compared as text",
+      "options": "--graphics-markup none",
+      "source": "main",
+      "difftexr": {
+        "times": [
+          17.471,
+          17.455,
+          17.293,
+          17.294,
+          17.896,
+          18.144,
+          17.505
+        ],
+        "fastest": 17.293,
+        "median": 17.471
+      },
+      "pdflatex": {
+        "times": [
+          590.044,
+          592.092,
+          594.122,
+          587.886,
+          589.145,
+          593.659,
+          593.929
+        ],
+        "fastest": 587.886,
+        "median": 592.092
+      }
+    },
+    {
+      "name": "graphics",
+      "description": "images framed when their file changes (the default)",
+      "options": "",
+      "source": "main",
+      "difftexr": {
+        "times": [
+          29.904,
+          30.255,
+          30.509,
+          30.121,
+          30.318,
+          30.860,
+          30.160
+        ],
+        "fastest": 29.904,
+        "median": 30.255
+      },
+      "pdflatex": {
+        "times": [
+          588.879,
+          611.044,
+          593.231,
+          590.424,
+          595.155,
+          597.092,
+          591.743
+        ],
+        "fastest": 588.879,
+        "median": 593.231
+      }
+    },
+    {
+      "name": "graphics-both",
+      "description": "old images shown next to new ones",
+      "options": "--graphics-markup both",
+      "source": "main",
+      "difftexr": {
+        "times": [
+          30.585,
+          31.998,
+          29.947,
+          30.538,
+          30.046,
+          30.395,
+          30.560
+        ],
+        "fastest": 29.947,
+        "median": 30.538
+      },
+      "pdflatex": {
+        "times": [
+          594.713,
+          595.785,
+          589.155,
+          592.539,
+          592.890,
+          588.092,
+          595.637
+        ],
+        "fastest": 588.092,
+        "median": 592.890
+      }
+    },
+    {
+      "name": "cfont",
+      "description": "colour and font markup instead of underlines",
+      "options": "--graphics-markup none --style cfont",
+      "source": "main",
+      "difftexr": {
+        "times": [
+          17.148,
+          17.312,
+          18.145,
+          18.031,
+          18.105,
+          17.244,
+          18.022
+        ],
+        "fastest": 17.148,
+        "median": 18.022
+      },
+      "pdflatex": {
+        "times": [
+          467.796,
+          467.331,
+          473.501,
+          469.291,
+          469.767,
+          466.163,
+          466.938
+        ],
+        "fastest": 466.163,
+        "median": 467.796
+      }
+    },
+    {
+      "name": "fine-math",
+      "description": "changed terms marked inside equations",
+      "options": "--graphics-markup none --math-markup fine",
+      "source": "main",
+      "difftexr": {
+        "times": [
+          17.786,
+          17.433,
+          17.950,
+          18.635,
+          17.456,
+          17.676,
+          17.334
+        ],
+        "fastest": 17.334,
+        "median": 17.676
+      },
+      "pdflatex": {
+        "times": [
+          595.020,
+          597.655,
+          597.577,
+          594.643,
+          594.317,
+          598.137,
+          597.293
+        ],
+        "fastest": 594.317,
+        "median": 597.293
+      }
+    },
+    {
+      "name": "citation-keys",
+      "description": "citations marked key by key",
+      "options": "--graphics-markup none --citation-markup keys",
+      "source": "main",
+      "difftexr": {
+        "times": [
+          17.392,
+          17.473,
+          17.511,
+          17.783,
+          18.302,
+          18.365,
+          17.397
+        ],
+        "fastest": 17.392,
+        "median": 17.511
+      },
+      "pdflatex": {
+        "times": [
+          592.378,
+          590.240,
+          592.574,
+          589.793,
+          589.079,
+          586.562,
+          590.770
+        ],
+        "fastest": 586.562,
+        "median": 590.240
+      }
+    },
+    {
+      "name": "citation-off",
+      "description": "citations compared as plain text",
+      "options": "--graphics-markup none --citation-markup off",
+      "source": "main",
+      "difftexr": {
+        "times": [
+          17.141,
+          17.996,
+          17.728,
+          17.994,
+          18.080,
+          17.851,
+          17.441
+        ],
+        "fastest": 17.141,
+        "median": 17.851
+      },
+      "pdflatex": {
+        "times": [
+          579.319,
+          580.927,
+          582.273,
+          584.013,
+          579.320,
+          581.328,
+          582.417
+        ],
+        "fastest": 579.319,
+        "median": 581.328
+      }
+    },
+    {
+      "name": "colours",
+      "description": "custom colours of added and deleted text",
+      "options": "--graphics-markup none --add-color HTML:1f77b4 --del-color red!70!black",
+      "source": "main",
+      "difftexr": {
+        "times": [
+          17.236,
+          18.055,
+          17.527,
+          17.588,
+          17.984,
+          17.751,
+          17.396
+        ],
+        "fastest": 17.236,
+        "median": 17.588
+      },
+      "pdflatex": {
+        "times": [
+          596.333,
+          595.765,
+          598.766,
+          598.689,
+          595.320,
+          617.466,
+          595.161
+        ],
+        "fastest": 595.161,
+        "median": 596.333
+      }
+    },
+    {
+      "name": "generic-driver",
+      "description": "hyperref's generic driver (\\DocumentMetadata)",
+      "options": "--graphics-markup none",
+      "source": "generic",
+      "difftexr": {
+        "times": [
+          17.202,
+          18.014,
+          17.708,
+          18.173,
+          17.285,
+          17.369,
+          17.827
+        ],
+        "fastest": 17.202,
+        "median": 17.708
+      },
+      "pdflatex": {
+        "times": [
+          3726.977,
+          3758.279,
+          3773.912,
+          3756.993,
+          3734.380,
+          3742.167,
+          3731.030
+        ],
+        "fastest": 3726.977,
+        "median": 3742.167
+      }
+    },
+    {
+      "name": "flatten",
+      "description": "chapters inlined from included files",
+      "options": "--graphics-markup none --flatten",
+      "source": "split",
+      "difftexr": {
+        "times": [
+          19.122,
+          19.115,
+          19.118,
+          19.276,
+          19.314,
+          18.982,
+          19.058
+        ],
+        "fastest": 18.982,
+        "median": 19.118
+      },
+      "pdflatex": {
+        "times": [
+          590.983,
+          591.306,
+          592.247,
+          596.957,
+          592.017,
+          590.765,
+          588.825
+        ],
+        "fastest": 588.825,
+        "median": 591.306
+      }
+    },
+    {
+      "name": "git",
+      "description": "old version read from git",
+      "options": "--graphics-markup none",
+      "source": "main",
+      "difftexr": {
+        "times": [
+          30.625,
+          31.449,
+          31.579,
+          32.090,
+          31.050,
+          32.986,
+          30.954
+        ],
+        "fastest": 30.625,
+        "median": 31.449
+      },
+      "pdflatex": {
+        "times": [
+          581.178,
+          578.346,
+          584.383,
+          578.843,
+          578.842,
+          581.874,
+          587.636
+        ],
+        "fastest": 578.346,
+        "median": 581.178
+      }
+    }
+  ]
+}
