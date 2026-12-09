@@ -28,6 +28,9 @@ pub(super) fn node_key(src: &str, node: &Node) -> String {
 fn push_seq_key(src: &str, nodes: &[Node], key: &mut String) {
     let start = key.len();
     let mut after_comment = false;
+    // This is true if the key ends with a control word such as `\w`, which
+    // a following letter would otherwise seem to continue.
+    let mut after_control_word = false;
     for node in nodes {
         match node.kind {
             NodeKind::Comment => {}
@@ -46,8 +49,24 @@ fn push_seq_key(src: &str, nodes: &[Node], key: &mut String) {
                 if key.len() > start && !key.ends_with('\n') {
                     key.push(separator);
                 }
+                after_control_word = false;
             }
-            _ => push_node_key(src, node, key),
+            _ => {
+                // After a comment, a word can follow a control word with
+                // nothing between them, as in `\w%` followed by `cm` on the
+                // next line. TeX reads these as two tokens, so the key keeps
+                // them apart with a space, as in `\w cm`.
+                let before = key.len();
+                push_node_key(src, node, key);
+                if after_control_word
+                    && key[before..].starts_with(|c: char| c.is_ascii_alphabetic())
+                {
+                    key.insert(before, ' ');
+                }
+                after_control_word = matches!(&node.kind, NodeKind::Command(command)
+                    if command.args.is_empty()
+                        && src[command.head.clone()].ends_with(|c: char| c.is_ascii_alphabetic()));
+            }
         }
         after_comment = node.kind == NodeKind::Comment;
     }
@@ -282,7 +301,7 @@ pub(super) fn holds_text(spec: &commands::Spec, src: &str, arg: &crate::parse::A
     spec.is_text_arg(arg.slot) && !key_value
 }
 
-pub(super) fn arg_key(src: &str, arg: &crate::parse::Arg) -> String {
+pub(crate) fn arg_key(src: &str, arg: &crate::parse::Arg) -> String {
     match arg.kind {
         ArgKind::Verbatim => src[arg.span.clone()].to_owned(),
         _ => seq_key(src, &arg.body),

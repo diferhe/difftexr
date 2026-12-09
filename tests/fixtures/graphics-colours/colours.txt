@@ -1,0 +1,2 @@
+present 12c4a7 the frame of the changed image, in the colour of added text
+present c41290 the frame and cross of the old image, in the colour of deleted text

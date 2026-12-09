@@ -12,13 +12,14 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, ValueEnum};
 use difftexr::project::{self, Disk, Files, Flattened, GitRevision, directory_of};
-use difftexr::proxy;
 use difftexr::synctex::{self, LineMap};
+use difftexr::{graphics, proxy};
 use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use notify_debouncer_full::new_debouncer;
-use notify_debouncer_full::notify::RecursiveMode;
+use notify_debouncer_full::notify::event::{AccessKind, AccessMode, ModifyKind};
+use notify_debouncer_full::notify::{EventKind, RecursiveMode};
 
 /// Compare two versions of a LaTeX document and write a document that shows
 /// the changes.
@@ -102,6 +103,10 @@ struct MarkupArgs {
         default_value_t = MathArg::Whole
     )]
     math_markup: MathArg,
+    /// How images are marked, from the contents of their files. The default is
+    /// new-only, and none for texpresso, which does not watch image files yet.
+    #[arg(long, value_enum, env = "DIFFTEXR_GRAPHICS_MARKUP")]
+    graphics_markup: Option<GraphicsArg>,
     /// A macro of the document whose argument is text, such as `red` for
     /// `\red{...}`, so that changes inside it are marked. Repeat it, or
     /// separate names with commas. Simple macros such as
@@ -135,7 +140,13 @@ struct MarkupArgs {
 }
 
 impl MarkupArgs {
-    fn to_options(&self, no_citation_markup: bool, time_limit: Duration) -> difftexr::Options {
+    /// Returns the options. `graphics` is the image markup when none is given.
+    fn to_options(
+        &self,
+        no_citation_markup: bool,
+        time_limit: Duration,
+        graphics: difftexr::GraphicsMarkup,
+    ) -> difftexr::Options {
         difftexr::Options {
             style: self.style.into(),
             citation_markup: if no_citation_markup {
@@ -150,6 +161,7 @@ impl MarkupArgs {
                 .map(|n| difftexr::TextCommand::new(n))
                 .collect(),
             time_limit: (!time_limit.is_zero()).then_some(time_limit),
+            graphics_markup: self.graphics_markup.map_or(graphics, Into::into),
             add_colour: self.add_colour.clone(),
             del_colour: self.del_colour.clone(),
         }
@@ -261,6 +273,18 @@ cli_enum!(CitationArg => difftexr::CitationMarkup {
     Off,
 });
 
+cli_enum!(GraphicsArg => difftexr::GraphicsMarkup {
+    /// Frame a new image, or one whose file changed, in the colour of added
+    /// text. An image whose file was only renamed gets no frame.
+    NewOnly,
+    /// Also show the old image, crossed out, next to a new one whose file
+    /// changed. This needs --output, because the old images are copied next
+    /// to the output.
+    Both,
+    /// Do not look at image files. Images are compared as text.
+    None,
+});
+
 cli_enum!(MathArg => difftexr::MathMarkup {
     /// Show a changed equation whole: the old one deleted, the new one added.
     Whole,
@@ -363,6 +387,44 @@ impl Files for OldRoot {
         } else {
             self.rest.read(path)
         }
+    }
+
+    fn open_binary(&self, path: &Path) -> Result<Box<dyn io::Read + '_>, project::FileError> {
+        if path == self.root {
+            Ok(Box::new(io::Cursor::new(self.text.as_bytes())))
+        } else {
+            self.rest.open_binary(path)
+        }
+    }
+
+    fn digests(&self, paths: &[&Path]) -> Vec<Result<[u8; 32], String>> {
+        let rest: Vec<&Path> = paths.iter().copied().filter(|p| *p != self.root).collect();
+        let mut found = self.rest.digests(&rest).into_iter();
+        paths
+            .iter()
+            .map(|path| {
+                if *path == self.root {
+                    project::hash_reader(&mut self.text.as_bytes()).map_err(|e| e.to_string())
+                } else {
+                    found.next().unwrap_or_else(|| Err("no file".to_owned()))
+                }
+            })
+            .collect()
+    }
+
+    fn probe(&self, paths: &[&Path]) -> Vec<project::Probe> {
+        let rest: Vec<&Path> = paths.iter().copied().filter(|p| *p != self.root).collect();
+        let mut found = self.rest.probe(&rest).into_iter();
+        paths
+            .iter()
+            .map(|path| {
+                if *path == self.root {
+                    project::Probe::File
+                } else {
+                    found.next().unwrap_or(project::Probe::Missing)
+                }
+            })
+            .collect()
     }
 }
 
@@ -499,9 +561,19 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 }
                 None => Box::new(git_files?),
             };
+            if markup
+                .graphics_markup
+                .is_some_and(|g| !matches!(g, GraphicsArg::None))
+            {
+                eprintln!(
+                    "difftexr: note: texpresso compares images as text, because it does not \
+                     watch image files yet"
+                );
+            }
             let options = markup.to_options(
                 false,
                 resolve_time_limit(*time_limit, TEXPRESSO_TIME_LIMIT)?,
+                difftexr::GraphicsMarkup::None,
             );
             let code = proxy::run(texpresso, args, old, options)?;
             return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
@@ -511,10 +583,19 @@ fn run(cli: &Cli) -> Result<ExitCode> {
     // The options, the time limit among them, are settled once, before the
     // first comparison. An invalid DIFFTEXR_TIME_LIMIT then stops difftexr
     // at the start, also with --watch, instead of failing every comparison.
-    let options = cli.markup.to_options(
+    let mut options = cli.markup.to_options(
         cli.no_citation_markup,
         resolve_time_limit(cli.time_limit, CLI_TIME_LIMIT)?,
+        difftexr::GraphicsMarkup::NewOnly,
     );
+    if options.graphics_markup == difftexr::GraphicsMarkup::Both && cli.output.is_none() {
+        // The copies of old images need a directory next to the output.
+        eprintln!(
+            "difftexr: warning: --graphics-markup both needs --output, so images \
+             are marked as with new-only"
+        );
+        options.graphics_markup = difftexr::GraphicsMarkup::NewOnly;
+    }
     let (old, new) = match (&cli.git, cli.files.as_slice()) {
         (None, [old, new]) => (Version::on_disk(old), Version::on_disk(new)),
         (Some(revision), [main]) => {
@@ -565,7 +646,47 @@ fn compare(
 ) -> Result<Comparison> {
     let old_document = old.load(cli.flatten)?;
     let new_document = new.load(cli.flatten)?;
-    let result = difftexr::diff(&old_document.text, &new_document.text, options);
+    // Images are compared by the contents of their files. The files of each
+    // version come from where that version comes from, the disk or git.
+    // Every path that was looked at is a source for --watch, also one where
+    // no file was found.
+    let mut image_sources = Vec::new();
+    let result = if options.graphics_markup == difftexr::GraphicsMarkup::None {
+        difftexr::diff(&old_document.text, &new_document.text, options)
+    } else {
+        let mut old_files = graphics::resolve_text(&old_document.text, old.files.as_ref(), None);
+        let mut new_files = graphics::resolve_text(&new_document.text, new.files.as_ref(), None);
+        // The images of a subfile in another directory are looked up from
+        // there, which the search from the main file's directory does not do.
+        for (files, document) in [
+            (&mut old_files, &old_document),
+            (&mut new_files, &new_document),
+        ] {
+            for (start, resolution) in &mut files.resolutions {
+                if document.is_relocated(*start) {
+                    *resolution = graphics::Resolution::Unknown;
+                }
+            }
+        }
+        image_sources.extend(old.disk_paths(&old_files.dependencies));
+        image_sources.extend(new.disk_paths(&new_files.dependencies));
+        let graphics = graphics::Graphics {
+            old: old_files.resolutions,
+            new: new_files.resolutions,
+            old_images_dir: (options.graphics_markup == difftexr::GraphicsMarkup::Both)
+                .then(|| OLD_IMAGES_DIR.to_owned()),
+        };
+        difftexr::diff_with_graphics(&old_document.text, &new_document.text, options, &graphics)
+    };
+    // The copies of old images are written before the output that shows them.
+    if let Some(output) = &cli.output
+        && !result.old_images.is_empty()
+    {
+        let dir = directory_of(output).join(OLD_IMAGES_DIR);
+        for image in &result.old_images {
+            write_old_image(old.files.as_ref(), image, &dir)?;
+        }
+    }
     if result.is_fragment {
         eprintln!(
             "difftexr: warning: {} has no \\begin{{document}}; the document that \
@@ -575,6 +696,7 @@ fn compare(
     }
     let mut sources = old.disk_paths(&old_document.files);
     sources.extend(new.disk_paths(&new_document.files));
+    sources.extend(image_sources);
     let new_files = new.disk_paths(&new_document.files);
     let line_map = match (&cli.output, new_files.is_empty()) {
         (Some(output), false) => Some(LineMap::new(
@@ -713,7 +835,7 @@ fn watch(
         .iter()
         .flat_map(|v| v.disk_paths([&v.main]))
         .collect();
-    let mut sources: HashSet<PathBuf> = main_files.iter().map(|p| canonical(p)).collect();
+    let mut sources: HashSet<PathBuf> = main_files.iter().flat_map(|p| watched_forms(p)).collect();
     let mut last_written: Option<(String, Option<LineMap>)> = None;
 
     loop {
@@ -724,7 +846,7 @@ fn watch(
                     .sources
                     .iter()
                     .chain(&main_files)
-                    .map(|p| canonical(p))
+                    .flat_map(|p| watched_forms(p))
                     .collect();
                 Some(comparison)
             }
@@ -736,13 +858,24 @@ fn watch(
         // Register watches before writing the output, so changes made as soon
         // as the output appears cannot be missed.
         let mut has_unwatched = false;
-        for file in &sources {
-            let directory = file
-                .parent()
-                .map_or_else(|| PathBuf::from("."), Path::to_owned);
+        let mut newly_watched = false;
+        // A directory that is gone has lost its watch.
+        watched_directories.retain(|d: &PathBuf| d.is_dir());
+        // A file in a directory that does not exist yet, such as an image
+        // that the search looked for, is watched through the nearest
+        // directory that exists, where the missing one will appear. The
+        // symbolic links on the way to a file are sources too, so the
+        // directories that hold them are watched as well.
+        let directories: HashSet<PathBuf> = sources
+            .iter()
+            .filter_map(|file| file.parent())
+            .map(existing_ancestor)
+            .collect();
+        for directory in directories {
             if !watched_directories.contains(&directory) {
                 match debouncer.watch(&directory, RecursiveMode::NonRecursive) {
                     Ok(()) => {
+                        newly_watched = true;
                         reported_watch_errors.remove(&directory);
                         watched_directories.insert(directory);
                     }
@@ -770,6 +903,13 @@ fn watch(
                 );
                 last_written = Some((comparison.text, comparison.line_map));
             }
+        }
+
+        // A directory that is watched only now may have changed between the
+        // comparison and its watch, for example when it was created with a
+        // file in it. Comparing once more closes that gap.
+        if newly_watched {
+            continue;
         }
 
         // Wait until one of the files that the comparison read changes. When a
@@ -802,10 +942,46 @@ fn watch(
                     continue;
                 }
             };
+            // A watched directory that was removed or renamed loses its watch.
+            // It is registered again if it comes back.
+            for event in &events {
+                if matches!(
+                    event.kind,
+                    EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+                ) {
+                    let gone: Vec<PathBuf> = event.paths.iter().map(|p| canonical(p)).collect();
+                    // Directories inside a removed one lose their watch too.
+                    let lost: Vec<PathBuf> = watched_directories
+                        .iter()
+                        .filter(|d| {
+                            let d = canonical(d);
+                            gone.iter().any(|g| d.starts_with(g))
+                        })
+                        .cloned()
+                        .collect();
+                    for directory in lost {
+                        let _ = debouncer.unwatch(&directory);
+                        watched_directories.remove(&directory);
+                    }
+                }
+            }
+            // Reading a file is not a change. The comparison reads every
+            // source itself, so counting reads would start it again and again.
+            // Closing a file after writing it is a change. It may be the only
+            // event for a file that a program changes through a memory map.
             let relevant = events
                 .iter()
+                .filter(|event| match event.kind {
+                    EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
+                    EventKind::Access(_) => false,
+                    _ => true,
+                })
                 .flat_map(|event| &event.paths)
-                .any(|path| sources.contains(&canonical(path)));
+                .flat_map(|path| both_forms(path))
+                .any(|path| {
+                    // A new directory on the way to a source counts too.
+                    sources.contains(&path) || sources.iter().any(|s| s.starts_with(&path))
+                });
             if relevant {
                 break;
             }
@@ -813,20 +989,184 @@ fn watch(
     }
 }
 
+/// Returns the paths that are watched for `path`: the forms of
+/// [`both_forms`], and each symbolic link on the way to the file, so that a
+/// link that points to another link is noticed when either changes.
+fn watched_forms(path: &Path) -> Vec<PathBuf> {
+    let mut forms = both_forms(path).to_vec();
+    forms.extend(links_on_the_way(path));
+    forms
+}
+
+/// Returns the symbolic links that are followed to reach `path`, in order,
+/// each in its canonical directory. A link may lead to another one, and a
+/// link to a directory may lead to a path with further links in it. At most
+/// 40 links are followed, as the system does. The path that the last link
+/// leads to comes last.
+fn links_on_the_way(path: &Path) -> Vec<PathBuf> {
+    let is_link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+    let mut links = Vec::new();
+    let mut current = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    'hops: for _ in 0..40 {
+        let components: Vec<_> = current.components().collect();
+        let mut prefix = PathBuf::new();
+        for (i, component) in components.iter().enumerate() {
+            prefix.push(component);
+            if !is_link(&prefix) {
+                continue;
+            }
+            let (Ok(target), Some(parent), Some(name)) =
+                (fs::read_link(&prefix), prefix.parent(), prefix.file_name())
+            else {
+                break 'hops;
+            };
+            links.push(canonical(parent).join(name));
+            let mut next = parent.join(target);
+            next.extend(&components[i + 1..]);
+            current = next;
+            continue 'hops;
+        }
+        break;
+    }
+    // The file that the last link leads to may not exist yet. It is kept,
+    // so that its directory is watched and its creation is noticed.
+    if !links.is_empty() {
+        links.push(canonical(&current));
+    }
+    links
+}
+
+/// Returns `path` in two forms: canonical, with symbolic links followed,
+/// and absolute but with symbolic links kept. A change to the file that a
+/// link points to shows in the first form. A link that is pointed
+/// elsewhere, removed or replaced shows in the second, since events name the
+/// link itself.
+fn both_forms(path: &Path) -> [PathBuf; 2] {
+    let lexical = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    [canonical(path), lexical]
+}
+
 /// Returns the canonical form of `path`, or `path` itself if it does not
 /// exist (for example while an editor replaces the file).
 fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| {
-        // A file that is being replaced may be missing for a moment, but its
-        // directory still exists.
-        match (
-            path.parent().and_then(|d| fs::canonicalize(d).ok()),
-            path.file_name(),
-        ) {
-            (Some(directory), Some(name)) => directory.join(name),
-            _ => path.to_owned(),
+        // A file that is being replaced may be missing for a moment, and an
+        // image that the search looked for may not exist at all. The nearest
+        // directory that exists is made canonical, and the rest is kept.
+        let mut existing = path.to_owned();
+        let mut rest = Vec::new();
+        while fs::canonicalize(&existing).is_err() {
+            let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) else {
+                return path.to_owned();
+            };
+            rest.push(name.to_owned());
+            // The parent of a relative name such as `new` is the current
+            // directory.
+            existing = if parent.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                parent.to_owned()
+            };
         }
+        let mut result = fs::canonicalize(&existing).unwrap_or(existing);
+        result.extend(rest.iter().rev());
+        result
     })
+}
+
+/// Returns `directory`, or its nearest ancestor that exists.
+fn existing_ancestor(directory: &Path) -> PathBuf {
+    let mut current = directory.to_owned();
+    while !current.is_dir() {
+        match current.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => current = parent.to_owned(),
+            _ => return PathBuf::from("."),
+        }
+    }
+    current
+}
+
+/// The directory next to the output that copies of old images go to, with
+/// `--graphics-markup both`.
+const OLD_IMAGES_DIR: &str = "difftexr-graphics";
+
+/// Writes the copy of an old image into `dir`, unless a copy with the right
+/// contents is there already. The copy is named by its contents. The bytes
+/// are hashed while they are copied, and a copy whose hash differs from the
+/// one that the comparison saw is not kept, so the output never shows a
+/// file other than the one that was compared.
+fn write_old_image(files: &dyn Files, image: &graphics::OldImage, dir: &Path) -> Result<()> {
+    let digest = image.digest.to_string();
+    if fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        bail!(
+            "{} is a symbolic link, so no images are written into it",
+            dir.display()
+        );
+    }
+    let target = dir.join(&image.name);
+    // A copy is reused only if it is a regular file with the right contents.
+    if let Ok(metadata) = fs::symlink_metadata(&target) {
+        if metadata.is_file()
+            && fs::File::open(&target)
+                .ok()
+                .and_then(|mut f| project::hash_reader(&mut f).ok())
+                .is_some_and(|hash| hex(&hash) == digest)
+        {
+            return Ok(());
+        }
+        if !metadata.is_file() {
+            bail!("{} is not a regular file", target.display());
+        }
+    }
+    fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    // The name is unique to this call, and only a file that this call
+    // created is removed after a failure.
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temporary = dir.join(format!(
+        ".{}.{}.{}.difftexr-tmp",
+        image.name,
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .with_context(|| format!("cannot create {}", temporary.display()))?;
+    let copy = |file: &mut fs::File| -> Result<()> {
+        let mut reader = files
+            .open_binary(&image.source)
+            .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", image.source.display()))?;
+        let mut hasher = blake3::Hasher::new();
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            let n = reader.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buffer[..n]);
+            file.write_all(&buffer[..n])?;
+        }
+        file.sync_all()?;
+        if hasher.finalize().to_hex().as_str() != digest {
+            bail!(
+                "{} changed while it was copied; try again",
+                image.source.display()
+            );
+        }
+        fs::rename(&temporary, &target)?;
+        Ok(())
+    };
+    copy(&mut file)
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        })
+        .with_context(|| format!("cannot write {}", target.display()))
+}
+
+/// Returns `bytes` as lower-case hexadecimal.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]
@@ -912,7 +1252,13 @@ mod tests {
         let unlimited =
             Cli::try_parse_from(["difftexr", "--time-limit", "0", "old.tex", "new.tex"]).unwrap();
         let limit = resolve_time_limit(unlimited.time_limit, CLI_TIME_LIMIT).unwrap();
-        assert_eq!(unlimited.markup.to_options(false, limit).time_limit, None);
+        assert_eq!(
+            unlimited
+                .markup
+                .to_options(false, limit, difftexr::GraphicsMarkup::NewOnly)
+                .time_limit,
+            None
+        );
         assert_eq!(CLI_TIME_LIMIT, Duration::from_secs(10));
         assert_eq!(TEXPRESSO_TIME_LIMIT, Duration::from_secs(2));
     }

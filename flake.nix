@@ -39,6 +39,8 @@
           packages = [
             pkgs.cargo-insta
             pkgs.clippy
+            # epstopdf and xdvipdfmx convert EPS images with Ghostscript.
+            pkgs.ghostscript
             pkgs.nixfmt
             pkgs.poppler-utils
             pkgs.rust-analyzer

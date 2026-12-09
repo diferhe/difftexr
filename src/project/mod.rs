@@ -6,8 +6,12 @@
 //! `\subfile` with the contents of the files they name, so that a document
 //! split over several files can be compared as one.
 
+mod binary;
+
+pub use binary::{ChildReader, FileError, Probe, hash_reader};
+
 use std::collections::{HashMap, HashSet};
-use std::io;
+use std::io::{self, Read};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -20,7 +24,34 @@ use crate::parse::{self, Arg, ArgKind, Node, NodeKind};
 /// relative to the directory of the main file, which is also where LaTeX
 /// looks for included files.
 pub trait Files {
+    /// Reads a text file.
     fn read(&self, path: &Path) -> io::Result<String>;
+
+    /// Opens a file as bytes, such as an image, and streams it.
+    fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError>;
+
+    /// Says for each path whether a file is there, as for [`Files::read`].
+    /// This opens each file in turn. A source that can answer for many paths
+    /// at once should do so instead.
+    fn probe(&self, paths: &[&Path]) -> Vec<Probe> {
+        paths
+            .iter()
+            .map(|path| Probe::from(self.open_binary(path)))
+            .collect()
+    }
+
+    /// Hashes each file with BLAKE3, as [`hash_reader`] does. This opens each
+    /// file in turn. A source that can read many files at once should do so
+    /// instead.
+    fn digests(&self, paths: &[&Path]) -> Vec<Result<[u8; 32], String>> {
+        paths
+            .iter()
+            .map(|path| {
+                let mut reader = self.open_binary(path).map_err(|e| e.to_string())?;
+                hash_reader(&mut reader).map_err(|e| e.to_string())
+            })
+            .collect()
+    }
 }
 
 /// Files on the disk, relative to a directory.
@@ -44,6 +75,37 @@ impl Files for Disk {
                 format!("{} is not valid UTF-8", path.display()),
             )
         })
+    }
+
+    fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError> {
+        let full = self.root.join(path);
+        // The type is checked before opening, because opening a named pipe
+        // can wait forever, and reading a device may never reach an end.
+        match std::fs::metadata(&full) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => {
+                return Err(FileError::Unsupported(format!(
+                    "{} is not a regular file",
+                    path.display()
+                )));
+            }
+            // A path through a file, such as `fig.pdf/x`, does not exist
+            // either.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Err(FileError::NotFound);
+            }
+            Err(error) => return Err(FileError::Read(error)),
+        }
+        match std::fs::File::open(&full) {
+            Ok(file) => Ok(Box::new(file)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(FileError::NotFound),
+            Err(error) => Err(FileError::Read(error)),
+        }
     }
 }
 
@@ -193,6 +255,189 @@ impl Files for GitRevision {
         }
         result
     }
+
+    fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError> {
+        let id = self.blobs(&[path]).remove(0)?;
+        Ok(Box::new(binary::open_blob(&self.top, &id)?))
+    }
+
+    fn probe(&self, paths: &[&Path]) -> Vec<Probe> {
+        self.blobs(paths).into_iter().map(Probe::from).collect()
+    }
+
+    fn digests(&self, paths: &[&Path]) -> Vec<Result<[u8; 32], String>> {
+        let blobs = self.blobs(paths);
+        let ids: Vec<String> = blobs
+            .iter()
+            .filter_map(|b| b.as_ref().ok().cloned())
+            .collect();
+        // All blobs come from one run of git.
+        let mut hashed = match binary::hash_blobs(&self.top, &ids) {
+            Ok(digests) => Ok(digests.into_iter()),
+            Err(error) => Err(error.to_string()),
+        };
+        blobs
+            .into_iter()
+            .map(|blob| match (blob, &mut hashed) {
+                (Err(error), _) => Err(error.to_string()),
+                (Ok(_), Ok(digests)) => digests
+                    .next()
+                    .ok_or_else(|| "git printed too few blobs".to_owned()),
+                (Ok(_), Err(message)) => Err(message.clone()),
+            })
+            .collect()
+    }
+}
+
+impl GitRevision {
+    /// Finds the blob of each path in the commit, asking git about all of
+    /// them at once.
+    fn blobs(&self, paths: &[&Path]) -> Vec<Result<String, FileError>> {
+        let mut results: Vec<Result<String, FileError>> = Vec::with_capacity(paths.len());
+        let mut asked = Vec::new();
+        for path in paths {
+            if climbs_back(path) {
+                results.push(Err(FileError::Unsupported(format!(
+                    "{} goes into a directory and back out with .., which a symbolic link would change",
+                    path.display()
+                ))));
+                continue;
+            }
+            match self.repository_path(path) {
+                // Names go to git one per line, so a line break cannot be sent.
+                Ok(path) if path.contains(['\n', '\r']) => {
+                    results.push(Err(FileError::Unsupported(
+                        "a path with a line break cannot be read from git".to_owned(),
+                    )))
+                }
+                Ok(path) => {
+                    asked.push((results.len(), path));
+                    results.push(Err(FileError::NotFound));
+                }
+                Err(error) => results.push(Err(FileError::Unsupported(error.to_string()))),
+            }
+        }
+        let name = |path: &str| format!("{}:{path}", self.commit);
+        let names: Vec<String> = asked.iter().map(|(_, path)| name(path)).collect();
+        let entries = match self.batch(&names) {
+            Ok(entries) => entries,
+            Err(error) => {
+                let message = error.to_string();
+                for (index, _) in &asked {
+                    results[*index] = Err(failed(&message));
+                }
+                return results;
+            }
+        };
+        let mut missing = Vec::new();
+        for ((index, path), entry) in asked.iter().zip(entries) {
+            results[*index] = match entry {
+                binary::Entry::Object { mode, kind, id } => match (mode.as_str(), kind.as_str()) {
+                    ("120000", _) => Err(FileError::Unsupported(format!(
+                        "{path} is a symbolic link in git"
+                    ))),
+                    (_, "blob") => Ok(id),
+                    (_, "tree") => Err(FileError::Unsupported(format!("{path} is a directory"))),
+                    _ => Err(FileError::Unsupported(format!("{path} is a submodule"))),
+                },
+                binary::Entry::Submodule => {
+                    Err(FileError::Unsupported(format!("{path} is a submodule")))
+                }
+                binary::Entry::Missing => {
+                    missing.push((*index, path));
+                    Err(FileError::NotFound)
+                }
+            };
+        }
+        // Git does not follow a symbolic link or enter a submodule on the way
+        // to a file, as the disk would. A path through one is not known to be
+        // missing.
+        let mut ancestors: Vec<&str> = missing
+            .iter()
+            .flat_map(|(_, path)| path.match_indices('/').map(|(slash, _)| &path[..slash]))
+            .collect();
+        ancestors.sort_unstable();
+        ancestors.dedup();
+        if ancestors.is_empty() {
+            return results;
+        }
+        let names: Vec<String> = ancestors.iter().map(|a| name(a)).collect();
+        let entries = match self.batch(&names) {
+            Ok(entries) => entries,
+            Err(error) => {
+                let message = error.to_string();
+                for (index, _) in &missing {
+                    results[*index] = Err(failed(&message));
+                }
+                return results;
+            }
+        };
+        let special: Vec<&str> = ancestors
+            .iter()
+            .zip(entries)
+            .filter(|(_, entry)| match entry {
+                binary::Entry::Submodule => true,
+                binary::Entry::Object { mode, .. } => mode == "120000" || mode == "160000",
+                binary::Entry::Missing => false,
+            })
+            .map(|(ancestor, _)| *ancestor)
+            .collect();
+        for (index, path) in missing {
+            if let Some(ancestor) = special
+                .iter()
+                .find(|a| path.starts_with(**a) && path[a.len()..].starts_with('/'))
+            {
+                results[index] = Err(FileError::Unsupported(format!(
+                    "{path} lies under {ancestor}, which is a symbolic link or a submodule in git"
+                )));
+            }
+        }
+        results
+    }
+}
+
+impl GitRevision {
+    /// Asks git about `names` in one run, after the commit itself. Git says
+    /// that a path is missing also when the commit is gone, so a missing
+    /// commit makes the whole batch fail instead.
+    fn batch(&self, names: &[String]) -> Result<Vec<binary::Entry>, FileError> {
+        // Without names there is nothing to ask, so git is not started.
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut all = Vec::with_capacity(names.len() + 1);
+        all.push(self.commit.clone());
+        all.extend_from_slice(names);
+        let mut entries = binary::batch_check(&self.top, &all)?;
+        match entries.first() {
+            Some(binary::Entry::Object { kind, .. }) if kind == "commit" => {
+                entries.remove(0);
+                Ok(entries)
+            }
+            _ => Err(failed(&format!("commit {} is not available", self.commit))),
+        }
+    }
+}
+
+/// Returns true if `path` goes into a directory and back out with `..`, as
+/// in `link/../a.png`. On the disk the directory may be a symbolic link,
+/// and `..` then leads somewhere else than in git.
+fn climbs_back(path: &Path) -> bool {
+    let mut entered = false;
+    for component in path.components() {
+        match component {
+            Component::Normal(_) => entered = true,
+            Component::ParentDir if entered => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Returns a read error with `message`, for each path of a batch that
+/// failed.
+fn failed(message: &str) -> FileError {
+    FileError::Read(io::Error::other(message.to_owned()))
 }
 
 /// Runs git in `dir` and returns its output.
@@ -286,6 +531,11 @@ pub struct Flattened {
     origins: Vec<Origin>,
     /// The start of each line of each file in `files`.
     line_starts: Vec<Vec<usize>>,
+    /// These parts of `text` come from a `\subfile` in another directory than
+    /// the main file's. The subfiles package looks up the names inside them,
+    /// such as image files, from that directory. They are sorted and do not
+    /// overlap.
+    pub relocated: Vec<std::ops::Range<usize>>,
 }
 
 /// A piece of the flattened text that is a copy of part of one file.
@@ -301,6 +551,13 @@ struct Origin {
 }
 
 impl Flattened {
+    /// Returns true if the byte at `offset` of the text comes from a `\subfile`
+    /// in another directory than the main file's.
+    pub fn is_relocated(&self, offset: usize) -> bool {
+        let index = self.relocated.partition_point(|r| r.start <= offset);
+        index > 0 && self.relocated[index - 1].contains(&offset)
+    }
+
     /// Returns the file (as an index into [`Flattened::files`]) and the line
     /// number, counted from 1, that the byte at `offset` of the text comes
     /// from. Text that difftexr added, such as the `\clearpage` of an
@@ -320,6 +577,8 @@ impl Flattened {
 struct Piece {
     text: String,
     origins: Vec<Origin>,
+    /// See [`Flattened::relocated`].
+    relocated: Vec<std::ops::Range<usize>>,
 }
 
 impl Piece {
@@ -348,6 +607,12 @@ impl Piece {
                 output: o.output + shift,
                 ..o
             }));
+        self.relocated.extend(
+            other
+                .relocated
+                .into_iter()
+                .map(|r| r.start + shift..r.end + shift),
+        );
         self.text.push_str(&other.text);
     }
 }
@@ -388,6 +653,16 @@ pub fn read(files: &dyn Files, main: &Path, inline: bool) -> io::Result<Flattene
     };
     flattener.result.text = piece.text;
     flattener.result.origins = piece.origins;
+    // Ranges of nested subfiles lie inside each other. Joined and sorted,
+    // they can be searched by bisection.
+    let mut relocated = piece.relocated;
+    relocated.sort_by_key(|r| r.start);
+    for range in relocated {
+        match flattener.result.relocated.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => flattener.result.relocated.push(range),
+        }
+    }
     Ok(flattener.result)
 }
 
@@ -536,6 +811,12 @@ impl Flattener<'_> {
         contents.origins.retain(|o| o.output < end);
         for origin in &mut contents.origins {
             origin.len = origin.len.min(end - origin.output);
+        }
+        for range in &mut contents.relocated {
+            range.end = range.end.min(end);
+        }
+        if kind == Inclusion::Subfile && !base.as_os_str().is_empty() {
+            contents.relocated.push(0..end);
         }
         Some(match kind {
             Inclusion::Include => {
@@ -772,6 +1053,13 @@ impl Files for MemoryFiles {
             .cloned()
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
     }
+
+    fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError> {
+        self.0
+            .get(path)
+            .map(|text| Box::new(io::Cursor::new(text.as_bytes())) as Box<dyn Read>)
+            .ok_or(FileError::NotFound)
+    }
 }
 
 #[cfg(test)]
@@ -863,6 +1151,27 @@ mod tests {
             ]),
             "[P  ]"
         );
+    }
+
+    #[test]
+    fn marks_what_comes_from_a_subfile_in_another_directory() {
+        let result = flatten(&[
+            ("main.tex", "A\\subfile{ch/a}B\\subfile{same}C"),
+            (
+                "ch/a.tex",
+                "\\begin{document}X\\input{piece}\\end{document}",
+            ),
+            ("ch/piece.tex", "P"),
+            ("same.tex", "\\begin{document}S\\end{document}"),
+        ]);
+        let relocated: Vec<&str> = result
+            .relocated
+            .iter()
+            .map(|r| &result.text[r.clone()])
+            .collect();
+        assert_eq!(relocated.len(), 1, "{:?}", result.text);
+        assert!(relocated[0].contains("XP"), "{relocated:?}");
+        assert!(!relocated[0].contains('S'), "{relocated:?}");
     }
 
     #[test]
@@ -974,5 +1283,165 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(rev.read(Path::new("a.tex")).unwrap(), "hello\n");
         assert!(rev.read(Path::new("missing.tex")).is_err());
+    }
+
+    /// Runs git in `dir`, as a test user, and asserts that it succeeds.
+    fn run_git(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    fn read_all(mut reader: Box<dyn Read + '_>) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    #[test]
+    fn opens_binary_files_from_git() {
+        let dir =
+            std::env::temp_dir().join(format!("difftexr-git-binary-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("doc/fig")).unwrap();
+        let image = [0x89, b'P', b'N', b'G', 0, 0xff, 0xfe, b'\n'];
+        std::fs::write(dir.join("doc/fig/a.png"), image).unwrap();
+        std::fs::write(dir.join("doc/main.tex"), "x").unwrap();
+        std::os::unix::fs::symlink("a.png", dir.join("doc/fig/link.png")).unwrap();
+        std::os::unix::fs::symlink("fig", dir.join("doc/figlink")).unwrap();
+        // A repository inside the repository becomes a submodule entry.
+        std::fs::create_dir_all(dir.join("doc/sub")).unwrap();
+        run_git(&dir.join("doc/sub"), &["init", "-q"]);
+        std::fs::write(dir.join("doc/sub/b.png"), "b").unwrap();
+        run_git(&dir.join("doc/sub"), &["add", "-A"]);
+        run_git(&dir.join("doc/sub"), &["commit", "-qm", "sub"]);
+        run_git(&dir, &["init", "-q"]);
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-qm", "init"]);
+
+        let rev = GitRevision::open(&dir.join("doc"), "HEAD").unwrap();
+        let open = |path: &str| rev.open_binary(Path::new(path));
+        assert_eq!(read_all(open("fig/a.png").unwrap()).unwrap(), image);
+        assert!(matches!(open("fig/none.png"), Err(FileError::NotFound)));
+        assert!(matches!(open("none/none.png"), Err(FileError::NotFound)));
+        assert!(matches!(open("main.tex/x.png"), Err(FileError::NotFound)));
+        for unsupported in [
+            "fig/link.png",
+            "figlink/a.png",
+            "sub",
+            "sub/b.png",
+            "fig",
+            "../../outside.png",
+            "fig/a\nb.png",
+        ] {
+            assert!(
+                matches!(open(unsupported), Err(FileError::Unsupported(_))),
+                "{unsupported:?} gives {:?}",
+                open(unsupported).map(|_| ())
+            );
+        }
+
+        // Without the repository, git fails. That is a read error, not a
+        // missing file.
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(matches!(open("fig/a.png"), Err(FileError::Read(_))));
+    }
+
+    #[test]
+    fn opens_binary_files_from_the_disk() {
+        let dir =
+            std::env::temp_dir().join(format!("difftexr-disk-binary-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("fig")).unwrap();
+        std::fs::write(dir.join("fig/a.png"), [0, 0xff]).unwrap();
+        let disk = Disk::new(&dir);
+        let open = |path: &str| disk.open_binary(Path::new(path));
+        assert_eq!(read_all(open("fig/a.png").unwrap()).unwrap(), [0, 0xff]);
+        assert!(matches!(open("fig/none.png"), Err(FileError::NotFound)));
+        assert!(matches!(open("fig/a.png/x"), Err(FileError::NotFound)));
+        assert!(matches!(open("fig"), Err(FileError::Unsupported(_))));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn git_answers_many_paths_and_notices_a_missing_commit() {
+        let dir =
+            std::env::temp_dir().join(format!("difftexr-git-batch-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("fig")).unwrap();
+        std::fs::write(dir.join("fig/a.png"), "a").unwrap();
+        std::os::unix::fs::symlink("fig", dir.join("link")).unwrap();
+        run_git(&dir, &["init", "-q"]);
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-qm", "first"]);
+        let rev = GitRevision::open(&dir, "HEAD").unwrap();
+
+        let probes = rev.probe(&[
+            Path::new("fig/a.png"),
+            Path::new("fig/none.png"),
+            Path::new("link/a.png"),
+            Path::new("fig/../fig/a.png"),
+            Path::new("../outside.png"),
+        ]);
+        assert_eq!(probes[0], Probe::File);
+        assert_eq!(probes[1], Probe::Missing);
+        assert!(matches!(probes[2], Probe::Unsupported(_)));
+        assert!(matches!(probes[3], Probe::Unsupported(_)));
+        assert!(matches!(probes[4], Probe::Unsupported(_)));
+
+        // A path with hundreds of missing directories makes git answer
+        // hundreds of questions about them. That must not block.
+        let deep = format!("{}x.png", "d/".repeat(800));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let rev_for_thread = rev.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(rev_for_thread.probe(&[Path::new(&deep)]));
+        });
+        let probes = receiver
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("asking git about many directories blocked");
+        assert_eq!(probes, [Probe::Missing]);
+
+        // Once the commit itself is gone, a path is not known to be missing.
+        run_git(&dir, &["commit", "-q", "--amend", "-m", "second"]);
+        run_git(&dir, &["reflog", "expire", "--expire=now", "--all"]);
+        run_git(&dir, &["gc", "-q", "--prune=now"]);
+        assert!(matches!(
+            rev.probe(&[Path::new("fig/none.png")])[0],
+            Probe::Error(_)
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_disk_does_not_open_pipes_or_devices() {
+        let dir =
+            std::env::temp_dir().join(format!("difftexr-disk-fifo-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let status = Command::new("mkfifo")
+            .arg(dir.join("pipe.png"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let disk = Disk::new(&dir);
+        assert!(matches!(
+            disk.open_binary(Path::new("pipe.png")),
+            Err(FileError::Unsupported(_))
+        ));
+        assert!(matches!(
+            Disk::new("/").open_binary(Path::new("dev/null")),
+            Err(FileError::Unsupported(_))
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -12,6 +12,7 @@ categories = ["command-line-utilities", "text-processing"]
 
 [dependencies]
 anyhow = "1"
+blake3 = "1"
 clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
 notify-debouncer-full = "0.7"

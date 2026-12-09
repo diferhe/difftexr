@@ -76,6 +76,11 @@ Options:
   and are crossed out with `\cancel` (from the `cancel` package). Added terms
   take the colour of added text. See
   [Fine markup in equations](#fine-markup-in-equations).
+- `--graphics-markup new-only|both|none`: how changed images look. With
+  `new-only` (the default), a new image, or one whose file changed, gets a
+  frame in the colour of added text, also when its `\includegraphics` line stayed the same. See
+  [Figures](#figures). `both` also shows the old image, crossed out, next to
+  the new one. `none` compares images as text only.
 - `--text-command NAME`: a macro of your document whose argument is text,
   such as `red` for `\red{...}`, so that changes inside it are marked like
   changes inside `\emph`. Repeat it, or separate names with commas, or set
@@ -88,11 +93,11 @@ Options:
   markup in the remaining changes. `0` removes all time limits, which can be
   slow on large rewrites.
 
-The markup options also read `DIFFTEXR_STYLE`,
-`DIFFTEXR_CITATION_MARKUP`, `DIFFTEXR_MATH_MARKUP`,
-`DIFFTEXR_TEXT_COMMANDS`, `DIFFTEXR_ADD_COLOR` and `DIFFTEXR_DEL_COLOR` from
-the environment when they are not given on the command line. `--time-limit`
-reads `DIFFTEXR_TIME_LIMIT` in the same way.
+The markup options also read `DIFFTEXR_STYLE`, `DIFFTEXR_CITATION_MARKUP`,
+`DIFFTEXR_MATH_MARKUP`, `DIFFTEXR_GRAPHICS_MARKUP`, `DIFFTEXR_TEXT_COMMANDS`,
+`DIFFTEXR_ADD_COLOR` and `DIFFTEXR_DEL_COLOR` from the environment when they
+are not given on the command line. `--time-limit` reads `DIFFTEXR_TIME_LIMIT`
+in the same way.
 
 If `new.tex` has no `\begin{document}`, difftexr treats it as a fragment and
 prints a warning. The document that includes the output must then define
@@ -232,6 +237,67 @@ acmart, Springer Nature's sn-jnl and the authblk package.
   the title and authors), without authblk or titling, and when the command
   appears once.
 
+## Figures
+
+Like `git diff`, which says when a binary file changed, difftexr compares the
+files that `\includegraphics` loads in each version, by their contents. With
+`--git`, the old files come from that revision.
+
+- An image whose file changed gets a frame in the colour of added text, and
+  the old command is kept as deleted, so that `latexrevise` gives back both
+  versions. The frame is drawn on top of the image and takes no space, so
+  the layout does not change.
+- A new image, or one whose options changed, gets a frame too.
+- An image whose file was only renamed (`git mv a.pdf b.pdf`, and the line
+  now says `b`) gets no frame. One that was renamed and changed gets one.
+- `--watch` notices when only an image changes, or when an image appears
+  that the search looked for.
+- With `--graphics-markup both`, an image whose file changed is shown next to
+  its old version, which is scaled to the height of the new one and crossed
+  out in the colour of deleted text. If the two are wider than the line, both
+  are scaled down. The old image is copied into `difftexr-graphics/` next to
+  the output file, so compile the output from its own directory. The copies
+  are named by their contents and never deleted by difftexr. You can delete
+  the directory when nothing is compiling, and difftexr writes the copies
+  again the next time it runs. A very small image is shown at least 1em high
+  next to its old version. Of the old options, only `page`, `trim`,
+  `viewport`, `clip` and `angle` are used, and only if their values use no
+  macros. An image whose name or options changed is framed but shown without
+  its old version. Options that differ only in spaces, line breaks and
+  comments count as the same. Without `--output`, `both` works like
+  `new-only`.
+- EPS images are compared like the others. To show an old EPS image, pdfTeX
+  converts its copy with epstopdf while the output compiles, which needs
+  Ghostscript and shell escape (TeX Live allows this conversion by default).
+  If the EPS images of a document compile only because they were converted to
+  PDF earlier, the document may compile while its output does not.
+
+difftexr looks for a file the way graphicx does: for each extension in turn,
+in the main file's directory and then in each `\graphicspath` directory. It
+follows the lists of both pdfTeX and XeTeX and only uses a file that both
+would load.
+
+In the cases below, the file of an image is not compared, so a file that
+changed under an unchanged line is not noticed. An added image, or one whose
+line changed, is still framed if markup can go around it. The cases are:
+
+- its name or the graphics settings use macros, or the settings change in
+  the body, in a group or in a hook such as `\AtBeginDocument`,
+- the file is PS, or EPS with the extension `.EPS`, which pdfTeX cannot load,
+- the preamble changes how EPS files are converted, with `\epstopdfsetup`,
+  epstopdf with options, `\DoNotLoadEpstopdf`, pst-pdf or pdftricks (the
+  last three only affect EPS images),
+- the file would be found through TeX's own search path (`TEXINPUTS`), or
+  through a symbolic link or a submodule in git,
+- the image is in a `\subfile` from another directory, inlined with
+  `--flatten`,
+- the image is in mathematics, in a definition, in a loop or a conditional,
+  or in an opaque environment such as `tikzpicture`.
+
+Only the contents of the file count. A figure that looks different because a
+macro or `\setkeys{Gin}{...}` changed is not noticed. The texpresso live preview
+compares images as text until it watches image files.
+
 ## How it works
 
 difftexr parses both files into a tree of commands, groups and environments.
@@ -256,17 +322,21 @@ cargo test       # unit and snapshot tests
 cargo build
 DIFFTEXR=target/debug/difftexr bash scripts/check-fixtures.sh
                  # compile every fixture and check latexrevise
+DIFFTEXR=target/debug/difftexr bash scripts/check-graphics-protocol.sh
+                 # check the TeX commands that frame changed images
 nix flake check  # all of the above, in the Nix sandbox
 ```
 
-Each directory in `tests/fixtures/` holds an `old.tex` and a `new.tex`. The
+Each directory in `tests/fixtures/` holds an `old.tex` and a `new.tex`, or an
+`old/` and a `new/` directory with a `main.tex` and the images it uses. The
 snapshot test stores the output in `tests/snapshots/`. Review changes with
 `cargo insta review`. The check script also reads these optional files in a
 fixture directory: `options`, with extra difftexr options on one line,
-`visible.txt`, with words that must be found in the compiled output, and
+`visible.txt`, with words that must be found in the compiled output,
 `colours.txt`, with colours that must or must not be found in the rendered
 pages of the output, one per line, such as `absent 00ff00` or
-`present ec008c`.
+`present ec008c`, and `requires-xelatex`, which makes the fixture fail if the
+new version does not compile with xelatex instead of skipping xelatex.
 
 ## License
 

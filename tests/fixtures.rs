@@ -9,11 +9,66 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use difftexr::{CitationMarkup, Colour, MathMarkup, Options, Style};
+use difftexr::graphics::Graphics;
+use difftexr::project::Disk;
+use difftexr::{CitationMarkup, Colour, GraphicsMarkup, MathMarkup, Options, Style};
+
+/// This is the glob for the new version of every fixture. A fixture is either
+/// `old.tex` and `new.tex`, or an `old/` and a `new/` directory, each with a
+/// `main.tex` and the files it uses, such as images.
+const FIXTURES: &str = "fixtures/*/{new.tex,new/main.tex}";
+
+/// Returns whether `new_path` is the `new/main.tex` of a fixture with an
+/// `old/` and a `new/` directory.
+fn is_tree(new_path: &Path) -> bool {
+    new_path.ends_with("new/main.tex")
+}
+
+/// Returns the directory of the fixture whose new version is `new_path`.
+fn fixture_dir(new_path: &Path) -> &Path {
+    let parent = new_path.parent().expect("fixture files sit in a directory");
+    if is_tree(new_path) {
+        parent.parent().expect("new/ sits in the fixture directory")
+    } else {
+        parent
+    }
+}
+
+/// Returns the path of the new version of the fixture in `dir`.
+fn new_path_in(dir: &Path) -> PathBuf {
+    let tree = dir.join("new/main.tex");
+    if tree.is_file() {
+        tree
+    } else {
+        dir.join("new.tex")
+    }
+}
+
+/// Compares a fixture. A fixture with `old/` and `new/` directories is
+/// compared with its images too, each version from its own directory.
+fn run(new_path: &Path, old: &str, new: &str, options: &Options) -> difftexr::Diff {
+    if !is_tree(new_path) {
+        return difftexr::diff(old, new, options);
+    }
+    let dir = fixture_dir(new_path);
+    let files = |text: &str, side: &str| {
+        difftexr::graphics::resolve_text(text, &Disk::new(dir.join(side)), None).resolutions
+    };
+    let graphics = Graphics {
+        old: files(old, "old"),
+        new: files(new, "new"),
+        old_images_dir: Some("difftexr-graphics".to_owned()),
+    };
+    difftexr::diff_with_graphics(old, new, options, &graphics)
+}
 
 fn read_pair(new_path: &Path) -> (String, String) {
-    let dir = new_path.parent().expect("fixture files sit in a directory");
-    let old = fs::read_to_string(dir.join("old.tex")).expect("every fixture has old.tex");
+    let old_path = if is_tree(new_path) {
+        fixture_dir(new_path).join("old/main.tex")
+    } else {
+        fixture_dir(new_path).join("old.tex")
+    };
+    let old = fs::read_to_string(&old_path).expect("every fixture has an old version");
     let new = fs::read_to_string(new_path).expect("glob only yields existing files");
     (old, new)
 }
@@ -30,7 +85,7 @@ fn options(math_markup: MathMarkup) -> Options {
 /// difftexr.
 fn fixture_options(new_path: &Path, math_markup: MathMarkup) -> Options {
     let mut options = options(math_markup);
-    let file = new_path.with_file_name("options");
+    let file = fixture_dir(new_path).join("options");
     let text = fs::read_to_string(file).unwrap_or_default();
     let words: Vec<&str> = text.split_whitespace().collect();
     for pair in words.chunks(2) {
@@ -38,6 +93,8 @@ fn fixture_options(new_path: &Path, math_markup: MathMarkup) -> Options {
             ["--citation-markup", "keys"] => options.citation_markup = CitationMarkup::Keys,
             ["--citation-markup", "off"] => options.citation_markup = CitationMarkup::Off,
             ["--citation-markup", "whole"] => options.citation_markup = CitationMarkup::Whole,
+            ["--graphics-markup", "both"] => options.graphics_markup = GraphicsMarkup::Both,
+            ["--graphics-markup", "none"] => options.graphics_markup = GraphicsMarkup::None,
             ["--add-color", colour] => options.add_colour = Colour::parse(colour).unwrap(),
             ["--del-color", colour] => options.del_colour = Colour::parse(colour).unwrap(),
             _ => panic!("unknown fixture option {pair:?} in {new_path:?}"),
@@ -48,18 +105,28 @@ fn fixture_options(new_path: &Path, math_markup: MathMarkup) -> Options {
 
 #[test]
 fn fixtures() {
-    insta::glob!("fixtures/*/new.tex", |new_path| {
+    insta::glob!(FIXTURES, |new_path| {
         let (old, new) = read_pair(new_path);
-        let result = difftexr::diff(&old, &new, &fixture_options(new_path, MathMarkup::Whole));
+        let result = run(
+            new_path,
+            &old,
+            &new,
+            &fixture_options(new_path, MathMarkup::Whole),
+        );
         insta::assert_snapshot!(result.text);
     });
 }
 
 #[test]
 fn fixtures_fine() {
-    insta::glob!("fixtures/*/new.tex", |new_path| {
+    insta::glob!(FIXTURES, |new_path| {
         let (old, new) = read_pair(new_path);
-        let result = difftexr::diff(&old, &new, &fixture_options(new_path, MathMarkup::Fine));
+        let result = run(
+            new_path,
+            &old,
+            &new,
+            &fixture_options(new_path, MathMarkup::Fine),
+        );
         insta::assert_snapshot!(result.text);
     });
 }
@@ -69,10 +136,15 @@ fn fixtures_fine() {
 #[test]
 fn anchors_point_at_identical_text() {
     for math_markup in [MathMarkup::Whole, MathMarkup::Fine] {
-        insta::glob!("fixtures/*/new.tex", |new_path| {
-            let dir = new_path.parent().unwrap();
+        insta::glob!(FIXTURES, |new_path| {
+            let dir = fixture_dir(new_path);
             let (old, new) = read_pair(new_path);
-            let result = difftexr::diff(&old, &new, &fixture_options(new_path, math_markup));
+            let result = run(
+                new_path,
+                &old,
+                &new,
+                &fixture_options(new_path, math_markup),
+            );
             let mut previous_end = 0;
             for anchor in &result.anchors {
                 assert!(anchor.output >= previous_end, "anchors overlap in {dir:?}");
@@ -179,7 +251,7 @@ fn render_baseline() -> String {
             let path = entry.ok()?.path();
             path.is_dir().then(|| {
                 let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                (name, path.join("new.tex"))
+                (name, new_path_in(&path))
             })
         })
         .collect();

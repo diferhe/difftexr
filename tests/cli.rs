@@ -952,3 +952,256 @@ fn watch_stops_at_once_on_an_invalid_time_limit() {
     let message = String::from_utf8_lossy(&output.stderr);
     assert!(message.contains("invalid DIFFTEXR_TIME_LIMIT"), "{message}");
 }
+
+#[test]
+fn frames_images_whose_files_changed_since_a_git_revision() {
+    let dir = TempDir::new();
+    let body = |names: [&str; 3]| {
+        format!(
+            "\\documentclass{{article}}\n\\usepackage{{graphicx}}\n\\begin{{document}}\n\
+             A \\includegraphics{{{}}}\n\nB \\includegraphics{{{}}}\n\nC \\includegraphics{{{}}}\n\
+             \\end{{document}}\n",
+            names[0], names[1], names[2]
+        )
+    };
+    dir.write("main.tex", &body(["edited", "renamed", "both"]));
+    dir.write("edited.png", "one");
+    dir.write("renamed.png", "two");
+    dir.write("both.png", "three");
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "init"]);
+    dir.write("edited.png", "one, edited");
+    dir.git(&["mv", "renamed.png", "new-name.png"]);
+    dir.git(&["mv", "both.png", "both-new.png"]);
+    dir.write("both-new.png", "three, edited");
+    dir.write("main.tex", &body(["edited", "new-name", "both-new"]));
+
+    let text = stdout(&difftexr(&dir.0, &["--git", "HEAD", "main.tex"]));
+    let framed = |name: &str| {
+        text.contains(&format!(
+            "\\DIFgraphicsnext%DIFAUXCMD\n\\DIFaddbegin \\DIFaddFL{{\\includegraphics{{{name}}}}}"
+        )) || text.contains(&format!(
+            "\\DIFgraphicsnext%DIFAUXCMD\n\\DIFaddFL{{\\includegraphics{{{name}}}}}"
+        ))
+    };
+    assert!(framed("edited"), "{text}");
+    assert!(!framed("new-name"), "{text}");
+    assert!(framed("both-new"), "{text}");
+
+    let text = stdout(&difftexr(
+        &dir.0,
+        &["--git", "HEAD", "--graphics-markup", "none", "main.tex"],
+    ));
+    assert!(!text.contains("DIFgraphics"), "{text}");
+    // Without an output file, there is no place for copies of old images.
+    let both = difftexr(
+        &dir.0,
+        &["--git", "HEAD", "--graphics-markup", "both", "main.tex"],
+    );
+    assert!(String::from_utf8_lossy(&both.stderr).contains("needs --output"));
+    let text = stdout(&both);
+    let body = &text[text.find("\\begin{document}").unwrap()..];
+    assert!(!body.contains("\\DIFgraphicsboth"), "{body}");
+
+    // With one, the old version of the edited image is copied next to it.
+    stdout(&difftexr(
+        &dir.0,
+        &[
+            "--git",
+            "HEAD",
+            "--graphics-markup",
+            "both",
+            "main.tex",
+            "-o",
+            "out/diff.tex",
+        ],
+    ));
+    let text = fs::read_to_string(dir.0.join("out/diff.tex")).unwrap();
+    let copies: Vec<_> = fs::read_dir(dir.0.join("out/difftexr-graphics"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(fs::read_to_string(&copies[0]).unwrap(), "one");
+    let name = copies[0]
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(
+        text.contains(&format!("\\DIFgraphicsold{{difftexr-graphics/{name}}}")),
+        "{text}"
+    );
+
+    // A copy with the wrong contents is written again.
+    fs::write(&copies[0], "wrong").unwrap();
+    stdout(&difftexr(
+        &dir.0,
+        &[
+            "--git",
+            "HEAD",
+            "--graphics-markup",
+            "both",
+            "main.tex",
+            "-o",
+            "out/diff.tex",
+        ],
+    ));
+    assert_eq!(fs::read_to_string(&copies[0]).unwrap(), "one");
+
+    // A directory for copies that is a symbolic link is not written into.
+    #[cfg(unix)]
+    {
+        fs::remove_dir_all(dir.0.join("out/difftexr-graphics")).unwrap();
+        fs::create_dir(dir.0.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink("../elsewhere", dir.0.join("out/difftexr-graphics")).unwrap();
+        let refused = difftexr(
+            &dir.0,
+            &[
+                "--git",
+                "HEAD",
+                "--graphics-markup",
+                "both",
+                "main.tex",
+                "-o",
+                "out/diff.tex",
+            ],
+        );
+        assert!(!refused.status.success());
+        assert_eq!(fs::read_dir(dir.0.join("elsewhere")).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn watch_updates_the_output_when_only_an_image_changes() {
+    let dir = TempDir::new();
+    let main = "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n\
+                A \\includegraphics{fig} b.\n\nC \\includegraphics{img/later} d.\n\\end{document}\n";
+    dir.write("main.tex", main);
+    dir.write("fig.png", "one");
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "init"]);
+    let output = dir.0.join("diff.tex");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .args(["--watch", "--git", "HEAD", "main.tex", "-o", "diff.tex"])
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let read = || fs::read_to_string(&output).unwrap_or_default();
+    let framed = |name: &str| {
+        let text = read();
+        text.contains(&format!("\\DIFaddFL{{\\includegraphics{{{name}}}}}"))
+    };
+    let first = wait_for(|| read().contains("\\begin{document}"));
+    let unframed = !framed("fig");
+
+    // Only the image changes, not the text.
+    dir.write("fig.png", "two");
+    let after_edit = wait_for(|| framed("fig"));
+    // An image appears in a directory that did not exist.
+    dir.write("img/later.png", "new");
+    let after_new_directory = wait_for(|| framed("img/later"));
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    assert!(first && unframed, "the first result is wrong: {}", read());
+    assert!(
+        after_edit,
+        "an image change did not update the output: {}",
+        read()
+    );
+    assert!(
+        after_new_directory,
+        "a new image directory was not noticed: {}",
+        read()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn watch_notices_a_symbolic_link_that_is_pointed_elsewhere() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new();
+    let main = "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n\
+                A \\includegraphics{fig} b \\includegraphics{img/plot} c \\includegraphics{chain} d \\includegraphics{late}.\n\\end{document}\n";
+    dir.write("main.tex", main);
+    dir.write("runs/1/fig.png", "one");
+    dir.write("runs/2/fig.png", "two");
+    dir.write("runs/1/plot.png", "one");
+    dir.write("runs/2/plot.png", "two");
+    dir.write("runs/1/chain.png", "one");
+    dir.write("runs/2/chain.png", "two");
+    fs::create_dir(dir.0.join("links")).unwrap();
+    symlink("runs/1/fig.png", dir.0.join("fig.png")).unwrap();
+    symlink("runs/1", dir.0.join("img")).unwrap();
+    // A link that leads to another link.
+    symlink("../runs/1/chain.png", dir.0.join("links/current.png")).unwrap();
+    symlink("links/current.png", dir.0.join("chain.png")).unwrap();
+    // A link whose file and directory do not exist yet.
+    symlink("runs/3/late.png", dir.0.join("late.png")).unwrap();
+    let output = dir.0.join("diff.tex");
+
+    // The old version is a copy of the new one, with the files of run 1.
+    dir.write("old/main.tex", main);
+    dir.write("old/fig.png", "one");
+    dir.write("old/img/plot.png", "one");
+    dir.write("old/chain.png", "one");
+    dir.write("old/late.png", "one");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .args(["--watch", "old/main.tex", "main.tex", "-o", "diff.tex"])
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let read = || fs::read_to_string(&output).unwrap_or_default();
+    let framed = |name: &str| {
+        let text = read();
+        text.contains(&format!("\\DIFaddFL{{\\includegraphics{{{name}}}}}"))
+    };
+    let first = wait_for(|| read().contains("\\begin{document}"));
+    let unframed = !framed("fig") && !framed("img/plot") && !framed("chain");
+
+    // The link to a file points to another file.
+    fs::remove_file(dir.0.join("fig.png")).unwrap();
+    symlink("runs/2/fig.png", dir.0.join("fig.png")).unwrap();
+    let after_file_link = wait_for(|| framed("fig"));
+    // The link to a directory points to another directory.
+    fs::remove_file(dir.0.join("img")).unwrap();
+    symlink("runs/2", dir.0.join("img")).unwrap();
+    let after_directory_link = wait_for(|| framed("img/plot"));
+    // The second link of a chain points to another file.
+    fs::remove_file(dir.0.join("links/current.png")).unwrap();
+    symlink("../runs/2/chain.png", dir.0.join("links/current.png")).unwrap();
+    let after_chain_link = wait_for(|| framed("chain"));
+    // The file that a dangling link points to appears.
+    dir.write("runs/3/late.png", "two");
+    let after_dangling_link = wait_for(|| framed("late"));
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    assert!(first && unframed, "the first result is wrong: {}", read());
+    assert!(
+        after_file_link,
+        "a changed file link was not noticed: {}",
+        read()
+    );
+    assert!(
+        after_directory_link,
+        "a changed directory link was not noticed: {}",
+        read()
+    );
+    assert!(
+        after_chain_link,
+        "a changed link in a chain was not noticed: {}",
+        read()
+    );
+    assert!(
+        after_dangling_link,
+        "the file of a dangling link was not noticed: {}",
+        read()
+    );
+}

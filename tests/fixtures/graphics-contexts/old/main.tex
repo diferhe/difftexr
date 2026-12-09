@@ -1,0 +1,31 @@
+\documentclass{article}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\begin{document}
+\tableofcontents
+\listoffigures
+
+\section{A title with \includegraphics[height=1ex]{fig} inside}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=1cm]{fig}
+  \caption{A caption with \includegraphics[height=1ex]{fig} inside.}
+\end{figure}
+
+\begin{tabular}{ll}
+  Cell & \includegraphics[height=1ex]{fig} \\
+  Other & row \\
+\end{tabular}
+
+\begin{itemize}
+  \item An item with \includegraphics[height=1ex]{fig} in it.
+  \item Another item.
+\end{itemize}
+
+Boxed \fbox{\includegraphics[height=1ex]{fig}} and done.
+
+\begin{minipage}{3cm}
+  \includegraphics[width=1cm]{fig}
+\end{minipage}
+\end{document}
