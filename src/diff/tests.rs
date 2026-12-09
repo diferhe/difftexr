@@ -657,6 +657,219 @@ mod images {
         );
     }
 
+    /// Returns the old files that the output shows, in order, as the names
+    /// of the old images in `files` whose copies they are.
+    fn shown_old_files(result: &crate::Diff, files: &[(&str, &str)]) -> Vec<String> {
+        let name = |copy: &str| {
+            let image = result.old_images.iter().find(|i| i.name == copy).unwrap();
+            let path = image.source.to_string_lossy().into_owned();
+            files.iter().find(|(p, _)| *p == path).unwrap().0.to_owned()
+        };
+        result
+            .text
+            .match_indices("difftexr-graphics/")
+            .map(|(at, prefix)| {
+                let rest = &result.text[at + prefix.len()..];
+                name(&rest[..rest.find('}').unwrap()])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn both_shows_the_old_image_that_an_image_with_another_name_replaces() {
+        let old_files = [("a.png", "a"), ("b.png", "b"), ("keep.png", "keep")];
+        let new_files = [("c.png", "c"), ("d.png", "d"), ("keep.png", "keep")];
+        let figure = |name: &str, caption: &str| {
+            format!(
+                "\\begin{{figure}}\n\\includegraphics[width=2cm,page=3]{{{name}}}\n\\caption{{{caption}}}\n\\end{{figure}}\n"
+            )
+        };
+        // Both the image of the figure and its caption changed.
+        let old = figure("a", "The old plot.") + "\n" + &figure("keep", "Kept.");
+        let new = figure("c", "A new plot of something else.") + "\n" + &figure("keep", "Kept.");
+        let (_, new_text, result) =
+            compare(&old, &new, &old_files, &new_files, GraphicsMarkup::Both);
+        assert_eq!(shown_old_files(&result, &old_files), ["a.png"]);
+        assert!(
+            result
+                .text
+                .contains("\\DIFgraphicsold[page=3]{difftexr-graphics/"),
+            "{}",
+            result.text
+        );
+        assert_anchors(&new_text, &result);
+        // With `new-only`, the image is framed and nothing more.
+        let (_, _, framed) = compare(&old, &new, &old_files, &new_files, GraphicsMarkup::NewOnly);
+        assert!(framed.old_images.is_empty());
+        assert!(framed.text.contains("\\DIFgraphicsnext%DIFAUXCMD"));
+
+        // Images between the same unchanged images are paired in order, and
+        // extra new images are only framed.
+        let (_, _, result) = compare(
+            "\\includegraphics{a} \\includegraphics{b} \\includegraphics{keep}",
+            "\\includegraphics{c} \\includegraphics{d} \\includegraphics{e} \\includegraphics{keep}",
+            &old_files,
+            &[new_files.as_slice(), &[("e.png", "e")]].concat(),
+            GraphicsMarkup::Both,
+        );
+        assert_eq!(shown_old_files(&result, &old_files), ["a.png", "b.png"]);
+        let body = &result.text[result.text.find("\\begin{document}").unwrap()..];
+        assert_eq!(body.matches("\\DIFgraphicsnext").count(), 1, "{body}");
+    }
+
+    #[test]
+    fn both_pairs_only_images_that_are_gone_and_look_different() {
+        let old_files = [("a.png", "a"), ("w.png", "w"), ("keep.png", "keep")];
+        // An image that moved past another one is still there, so it does
+        // not count as replaced.
+        let (_, _, result) = compare(
+            "\\includegraphics{a} \\includegraphics{keep}",
+            "\\includegraphics{keep} \\includegraphics{c} \\includegraphics{a}",
+            &old_files,
+            &[("a.png", "a"), ("c.png", "c"), ("keep.png", "keep")],
+            GraphicsMarkup::Both,
+        );
+        assert!(result.old_images.is_empty(), "{}", result.text);
+        // A new width with the same file would show the same picture twice.
+        let (_, _, result) = compare(
+            "\\includegraphics[width=1cm]{w}",
+            "\\includegraphics[width=2cm]{w}",
+            &old_files,
+            &[("w.png", "w")],
+            GraphicsMarkup::Both,
+        );
+        assert!(result.old_images.is_empty(), "{}", result.text);
+        assert!(result.text.contains("\\DIFgraphicsnext%DIFAUXCMD"));
+        // Another page of the same file is another picture.
+        let (_, _, result) = compare(
+            "\\includegraphics[page=1]{w}",
+            "\\includegraphics[page=2]{w}",
+            &old_files,
+            &[("w.png", "w")],
+            GraphicsMarkup::Both,
+        );
+        assert_eq!(shown_old_files(&result, &old_files), ["w.png"]);
+        // A rename keeps its old image, so another new image is not paired
+        // with that one, also when an unchanged image stands between them.
+        for new in [
+            "\\includegraphics{renamed} \\includegraphics{c} \\includegraphics{keep}",
+            "\\includegraphics{c} \\includegraphics{keep} \\includegraphics{renamed}",
+        ] {
+            let (_, _, result) = compare(
+                "\\includegraphics{a} \\includegraphics{keep}",
+                new,
+                &old_files,
+                &[("renamed.png", "a"), ("c.png", "c"), ("keep.png", "keep")],
+                GraphicsMarkup::Both,
+            );
+            assert!(result.old_images.is_empty(), "{new}: {}", result.text);
+        }
+        // An image whose name the new version still has is not replaced,
+        // even if fewer copies of it are left.
+        let (_, _, result) = compare(
+            "\\includegraphics{a} \\includegraphics{a} \\includegraphics{keep}",
+            "\\includegraphics{c} \\includegraphics{d} \\includegraphics{keep} \\includegraphics{a}",
+            &old_files,
+            &[
+                ("a.png", "a"),
+                ("c.png", "c"),
+                ("d.png", "d"),
+                ("keep.png", "keep"),
+            ],
+            GraphicsMarkup::Both,
+        );
+        assert!(result.old_images.is_empty(), "{}", result.text);
+    }
+
+    #[test]
+    fn both_lines_images_up_by_name_and_skips_nested_ones() {
+        // `b` keeps its name and gets a new file, so it lines up with its old
+        // version. Old `a` before it and new `c` after it are not paired.
+        let (_, _, result) = compare(
+            "\\includegraphics{a}\n\n\\includegraphics{b}",
+            "\\includegraphics{b}\n\n\\includegraphics{c}",
+            &[("a.png", "a"), ("b.png", "b")],
+            &[("b.png", "b, edited"), ("c.png", "c")],
+            GraphicsMarkup::Both,
+        );
+        let old_files = [("a.png", "a"), ("b.png", "b")];
+        assert_eq!(shown_old_files(&result, &old_files), ["b.png"]);
+        // The image in the options of `outer` is written with it, so it is
+        // not paired with `c`, which replaces `b`.
+        let old_files = [("outer.png", "o"), ("inner.png", "i"), ("b.png", "b")];
+        let (_, _, result) = compare(
+            "\\includegraphics[width={\\widthof{\\includegraphics{inner}}}]{outer} \\includegraphics{b}",
+            "\\includegraphics{replacement} \\includegraphics{c}",
+            &old_files,
+            &[("replacement.png", "r"), ("c.png", "c")],
+            GraphicsMarkup::Both,
+        );
+        assert_eq!(shown_old_files(&result, &old_files), ["outer.png", "b.png"]);
+        // An image in the options of another one does not rename `a`, so `a`
+        // is still replaced by `replacement`, and `b` by `c`.
+        let old_files = [("a.png", "a"), ("b.png", "b")];
+        let (_, _, result) = compare(
+            "\\includegraphics{a} \\includegraphics{b}",
+            "\\includegraphics[width={\\widthof{\\includegraphics{renamed}}}]{replacement} \\includegraphics{c}",
+            &old_files,
+            &[
+                ("renamed.png", "a"),
+                ("replacement.png", "r"),
+                ("c.png", "c"),
+            ],
+            GraphicsMarkup::Both,
+        );
+        assert_eq!(shown_old_files(&result, &old_files), ["a.png", "b.png"]);
+        // The same holds when the image in the options keeps the old name.
+        let (_, _, result) = compare(
+            "\\includegraphics{a} \\includegraphics{b}",
+            "\\includegraphics[width={\\widthof{\\includegraphics{a}}}]{replacement} \\includegraphics{c}",
+            &old_files,
+            &[("a.png", "a"), ("replacement.png", "r"), ("c.png", "c")],
+            GraphicsMarkup::Both,
+        );
+        assert_eq!(shown_old_files(&result, &old_files), ["a.png", "b.png"]);
+        // An old image in the options of `outer` keeps `c` from being framed,
+        // but `c` still takes its place in the order, so `d` replaces `b`.
+        let old_files = [("outer.png", "o"), ("c.png", "c"), ("b.png", "b")];
+        let (_, _, result) = compare(
+            "\\includegraphics[width={\\widthof{\\includegraphics{c}}}]{outer} \\includegraphics{b}",
+            "\\includegraphics{c} \\includegraphics{d}",
+            &old_files,
+            &[("c.png", "c"), ("d.png", "d")],
+            GraphicsMarkup::Both,
+        );
+        assert_eq!(shown_old_files(&result, &old_files), ["b.png"]);
+        // A new image in the options of another one does not keep `renamed`
+        // from renaming `a`, so `d` replaces `b`.
+        let old_files = [("a.png", "a"), ("keep.png", "keep"), ("b.png", "b")];
+        let (_, _, result) = compare(
+            "\\includegraphics{a} \\includegraphics{keep} \\includegraphics{b}",
+            "\\includegraphics[width={\\widthof{\\includegraphics{a}}}]{c} \\includegraphics{keep} \\includegraphics{renamed} \\includegraphics{d}",
+            &old_files,
+            &[
+                ("a.png", "a"),
+                ("c.png", "c"),
+                ("keep.png", "keep"),
+                ("renamed.png", "a"),
+                ("d.png", "d"),
+            ],
+            GraphicsMarkup::Both,
+        );
+        assert_eq!(shown_old_files(&result, &old_files), ["b.png"]);
+        let old_files = [("a.png", "a"), ("b.png", "b")];
+        // A rename uses up one copy of `a` only, so `c` and `d` replace the
+        // other copy and `b`.
+        let (_, _, result) = compare(
+            "\\includegraphics{a} \\includegraphics{a} \\includegraphics{b}",
+            "\\includegraphics{renamed} \\includegraphics{c} \\includegraphics{d}",
+            &old_files,
+            &[("renamed.png", "a"), ("c.png", "c"), ("d.png", "d")],
+            GraphicsMarkup::Both,
+        );
+        assert_eq!(shown_old_files(&result, &old_files), ["a.png", "b.png"]);
+    }
+
     #[test]
     fn images_in_mathematics_are_not_framed() {
         let body = "$x \\includegraphics{fig}$";
