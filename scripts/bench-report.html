@@ -118,11 +118,13 @@ td.faster { color: var(--faster); font-weight: 500; }
 
   <section class="panel" aria-labelledby="h-compare" id="compare" hidden>
     <h2 id="h-compare">This pull request against its base</h2>
-    <p class="note">A case counts as slower or faster when the median of the
-      ratios from each round moves by more than 5 %, and enough rounds point
-      the same way for a sign test at the 5 % level. <span id="rounds-needed"></span>
-      Uncertain means a large change on which the rounds do not agree. This is
-      a rule of thumb, not a precise test.</p>
+    <p class="note">Times are the medians of the rounds, and the change
+      compares them. The verdict pairs each round of the pull request with
+      the same round of the base instead. A case counts as slower or faster
+      when the median of the ratios from each round moves by more than 5 %,
+      and enough rounds point the same way for a sign test at the 5 % level.
+      <span id="rounds-needed"></span> Uncertain means a large change on which
+      the rounds do not agree. This is a rule of thumb, not a precise test.</p>
     <div class="table-wrap"><table id="compare-table"></table></div>
   </section>
 
@@ -163,7 +165,6 @@ const pct = (v, b) => {
   const p = Math.round((v - b) / b * 100);
   return (p > 0 ? "+" : p < 0 ? "−" : "±") + Math.abs(p) + " %";
 };
-const ratioPct = r => pct(r, 1);
 const fmt = v => v >= 1000 ? (v / 1000).toFixed(2) + " s" : v.toFixed(v >= 100 ? 0 : 1) + " ms";
 const short = sha => sha && /^[0-9a-f]{12,}/.test(sha) ? sha.slice(0, 7) : sha;
 
@@ -237,11 +238,12 @@ if (DATA.runUrl) {
 }
 
 // A horizontal bar chart with one row per case. `bars` gives the bars of a
-// row from top to bottom, and `right` and `text` its label and tooltip.
-function barChart(id, { value, median, bars, right, text, unit }) {
+// row from top to bottom, each with a tick at its median if `tick` is set,
+// and `right` and `text` give the label and the tooltip of the row.
+function barChart(id, { bars, right, text, unit }) {
   const rowH = 14 * bars(baseline).length + 14, labelW = 128, valueW = 92, top = 8, axisH = 24, W = 900;
   const plotW = W - labelW - valueW - 12;
-  const max = Math.max(...cases.flatMap(c => [median(c), ...bars(c).map(b => b.v)]).filter(Number.isFinite));
+  const max = Math.max(...cases.flatMap(c => bars(c).flatMap(b => [b.v, b.tick])).filter(Number.isFinite));
   const step = niceStep(max), domain = Math.ceil(max / step) * step;
   const x = v => labelW + v / domain * plotW;
   const H = top + cases.length * rowH + axisH;
@@ -260,8 +262,8 @@ function barChart(id, { value, median, bars, right, text, unit }) {
       if (b.v != null) {
         const w = Math.max(5, x(b.v) - labelW), top = by + (12 - b.h) / 2, h = b.h;
         g.append(el("path", { d: `M${labelW},${top} h${w - 3} a3,3 0 0 1 3,3 v${h - 6} a3,3 0 0 1 -3,3 h${-(w - 3)} z`, fill: b.fill }));
-        if (b.main) {
-          g.append(el("line", { x1: x(median(c)), x2: x(median(c)), y1: top - 2, y2: top + h + 2, stroke: "var(--tick)", "stroke-width": 2 }));
+        if (b.tick != null) {
+          g.append(el("line", { x1: x(b.tick), x2: x(b.tick), y1: top - 2, y2: top + h + 2, stroke: "var(--tick)", "stroke-width": 2 }));
         }
       }
       by += 14;
@@ -275,42 +277,42 @@ function barChart(id, { value, median, bars, right, text, unit }) {
 }
 
 const verdictClass = v => v === "slower" ? "slower" : v === "faster" ? "faster" : null;
-const compareLabel = cmp => cmp ? [ratioPct(cmp.ratio), verdictClass(cmp.verdict)] : ["new", null];
-const compareText = (cmp, b) => cmp
-  ? `base ${fmt(b.fastest)}, ${ratioPct(cmp.ratio)} (median of the rounds): ${cmp.verdict}`
+// The change compares the medians of the two sides, so that it agrees with
+// the times next to it. The verdict comes from the rounds in pairs.
+const change = (c, tool) => pct(c[tool].median, c.base[tool].median);
+const compareLabel = (c, tool) => c.compare?.[tool]
+  ? [change(c, tool), verdictClass(c.compare[tool].verdict)] : ["new", null];
+const compareText = (c, tool) => c.compare?.[tool]
+  ? `median ${fmt(c[tool].median)} against ${fmt(c.base[tool].median)} for the base, ${change(c, tool)}: ${c.compare[tool].verdict}`
   : "the base cannot run this case";
 
 barChart("chart-difftexr", {
-  value: c => c.difftexr.fastest,
-  median: c => c.difftexr.median,
   bars: c => [
-    { v: c.difftexr.fastest, h: 12, fill: !comparing && c === baseline ? "var(--bar-base)" : "var(--bar)", main: true },
-    ...(comparing ? [{ v: c.base?.difftexr?.fastest, h: 5, fill: "var(--bar-base)" }] : []),
+    { v: c.difftexr.fastest, tick: c.difftexr.median, h: 12, fill: !comparing && c === baseline ? "var(--bar-base)" : "var(--bar)" },
+    ...(comparing ? [{ v: c.base?.difftexr?.fastest, tick: c.base?.difftexr?.median, h: 5, fill: "var(--bar-base)" }] : []),
   ],
-  right: (c, i) => comparing ? compareLabel(c.compare?.difftexr)
+  right: (c, i) => comparing ? compareLabel(c, "difftexr")
     : [i === 0 ? fmt(c.difftexr.fastest) : pct(c.difftexr.fastest, baseline.difftexr.fastest)],
   text: (c, i) => `${c.name}: fastest ${fmt(c.difftexr.fastest)}, median ${fmt(c.difftexr.median)}` +
     (i ? `\n${pct(c.difftexr.fastest, baseline.difftexr.fastest)} against the baseline` : "") +
-    (comparing ? "\n" + compareText(c.compare?.difftexr, c.base?.difftexr) : ""),
+    (comparing ? "\n" + compareText(c, "difftexr") : ""),
 });
 key("key-difftexr", comparing
   ? [["", "pull request, fastest run"], ["tick", "median run"], ["base", "base, fastest run"]]
   : [["base", "baseline"], ["", "fastest run"], ["tick", "median run"]]);
 
 barChart("chart-pdflatex", {
-  value: c => c.pdflatex.fastest,
-  median: c => c.pdflatex.median,
   unit: "s",
   bars: c => [
-    { v: c.source.fastest, h: 12, fill: "var(--bar-src)" },
-    { v: c.pdflatex.fastest, h: 12, fill: "var(--bar)", main: true },
-    ...(comparing ? [{ v: c.base?.pdflatex?.fastest, h: 5, fill: "var(--bar-base)" }] : []),
+    { v: c.source.fastest, tick: c.source.median, h: 12, fill: "var(--bar-src)" },
+    { v: c.pdflatex.fastest, tick: c.pdflatex.median, h: 12, fill: "var(--bar)" },
+    ...(comparing ? [{ v: c.base?.pdflatex?.fastest, tick: c.base?.pdflatex?.median, h: 5, fill: "var(--bar-base)" }] : []),
   ],
-  right: c => comparing ? compareLabel(c.compare?.pdflatex) : [pct(c.pdflatex.fastest, c.source.fastest)],
+  right: c => comparing ? compareLabel(c, "pdflatex") : [pct(c.pdflatex.fastest, c.source.fastest)],
   text: (c, i) => `${c.name}: diff ${fmt(c.pdflatex.fastest)} (median ${fmt(c.pdflatex.median)})` +
     `\nsource ${fmt(c.source.fastest)}, ${pct(c.pdflatex.fastest, c.source.fastest)} against the source` +
     (i ? `\n${pct(c.pdflatex.fastest, baseline.pdflatex.fastest)} against the baseline diff` : "") +
-    (comparing ? "\n" + compareText(c.compare?.pdflatex, c.base?.pdflatex) : ""),
+    (comparing ? "\n" + compareText(c, "pdflatex") : ""),
 });
 key("key-pdflatex", comparing
   ? [["src", "source document, no diff"], ["", "diff of the pull request"], ["tick", "median run"], ["base", "diff of the base"]]
@@ -324,7 +326,7 @@ key("key-pdflatex", comparing
     `Bars show the fastest run. The upper bar is the source document compiled without a diff, ` +
     `and the lower bar is the diff. ` +
     (comparing
-      ? `The percentage on the right compares the pull request with its base. `
+      ? `The percentage on the right compares the medians of the pull request and its base, which the ticks show. `
       : `The percentage on the right is how much longer the diff takes to compile. `) +
     `Across the cases, the markup adds between ${p(shares[0])} and ${p(shares.at(-1))} ` +
     `to the compile time, ${p(median)} in the middle case.`;
@@ -382,11 +384,11 @@ if (comparing) {
     for (const tool of ["difftexr", "pdflatex"]) {
       const cmp = c.compare?.[tool];
       if (!cmp) {
-        row.append(html("td", "–", "num"), html("td", fmt(c[tool].fastest), "num"), html("td", "new", "num"), html("td", "the base cannot run it"));
+        row.append(html("td", "–", "num"), html("td", fmt(c[tool].median), "num"), html("td", "new", "num"), html("td", "the base cannot run it"));
         continue;
       }
-      row.append(html("td", fmt(c.base[tool].fastest), "num"), html("td", fmt(c[tool].fastest), "num"),
-        html("td", ratioPct(cmp.ratio), "num"), html("td", cmp.verdict, verdictClass(cmp.verdict) ?? "verdict"));
+      row.append(html("td", fmt(c.base[tool].median), "num"), html("td", fmt(c[tool].median), "num"),
+        html("td", change(c, tool), "num"), html("td", cmp.verdict, verdictClass(cmp.verdict) ?? "verdict"));
     }
     body.append(row);
   }

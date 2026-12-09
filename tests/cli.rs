@@ -755,11 +755,11 @@ fn reads_and_validates_markup_colours() {
     assert!(text.contains("\\colorlet{DIF@addcolor}{blue}\n"), "{text}");
     assert!(text.contains("\\colorlet{DIF@delcolor}{red}\n"), "{text}");
     assert!(
-        text.contains("{{\\DIFlinkcolor{DIF@addcolor}\\color{DIF@addcolor}\\uwave{#1}}}"),
+        text.contains("{{\\DIFlinkcolor{DIF@addcolor}\\color{DIF@addcolor}\\relax \\uwave{#1}}}"),
         "{text}"
     );
     assert!(
-        text.contains("{{\\DIFlinkcolor{DIF@delcolor}\\color{DIF@delcolor}\\sout{#1}}}"),
+        text.contains("{{\\DIFlinkcolor{DIF@delcolor}\\color{DIF@delcolor}\\relax \\sout{#1}}}"),
         "{text}"
     );
 

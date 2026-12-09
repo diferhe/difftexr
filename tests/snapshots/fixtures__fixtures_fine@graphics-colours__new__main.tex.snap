@@ -34,8 +34,8 @@ input_file: tests/fixtures/graphics-colours/new/main.tex
     \if@tempswa\let\DIF@linkcolor\DIF@linkcolor@set\fi}{%
     \let\DIF@linkcolor\DIF@linkcolor@generic}\fi}
 \makeatother
-\ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}\uwave{#1}}}
-\ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\sout{#1}}}
+\ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}\relax \uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\relax \sout{#1}}}
 \providecommand\DIFaddbegin{}
 \providecommand\DIFaddend{}
 \providecommand\DIFdelbegin{}
@@ -46,8 +46,8 @@ input_file: tests/fixtures/graphics-colours/new/main.tex
 \providecommand\DIFaddendFL{}
 \providecommand\DIFdelbeginFL{}
 \providecommand\DIFdelendFL{}
-\ProvideDocumentCommand\DIFaddFL{+m}{\ifmmode\begingroup\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}#1\endgroup\else{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}#1}\fi}
-\ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\ifmmode\cancel{#1}\else #1\fi}}
+\ProvideDocumentCommand\DIFaddFL{+m}{\ifmmode\begingroup\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}\relax #1\endgroup\else{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}\relax #1}\fi}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\relax \ifmmode\cancel{#1}\else #1\fi}}
 \makeatletter
 \AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
   \let\DIFlinksnext\@empty
