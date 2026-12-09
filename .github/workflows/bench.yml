@@ -67,7 +67,7 @@ jobs:
           nix run .#bench-report -- markdown report/results.json >> "$GITHUB_STEP_SUMMARY"
           nix run .#bench-report -- html report/results.json > report/index.html
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bench-report
           path: report/
@@ -103,7 +103,7 @@ jobs:
         with:
           fetch-depth: 0
       - uses: cachix/install-nix-action@v31
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: bench-report
           path: ${{ runner.temp }}/run
@@ -155,6 +155,7 @@ jobs:
       group: bench-pages
       cancel-in-progress: false
     permissions:
+      actions: read
       contents: read
       pages: write
       id-token: write
@@ -172,8 +173,8 @@ jobs:
           nix run .#bench-report -- html "$RUNNER_TEMP/history/latest.json" "$RUNNER_TEMP/history/history.json" > site/index.html
           cp "$RUNNER_TEMP/history/latest.json" site/results.json
           cp "$RUNNER_TEMP/history/history.json" site/history.json
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: site/
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
