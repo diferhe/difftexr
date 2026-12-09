@@ -1,0 +1,180 @@
+# Times difftexr and pdflatex with scripts/bench.sh (see the benchmark
+# section of the README). Every run writes the table to the job summary and
+# uploads the report page as an artifact. On a pull request, difftexr from
+# the pull request and from its base run in the same rounds, and a comment
+# shows the difference. On main, the run is added to the history on the
+# bench-history branch, and the report is published on GitHub Pages.
+#
+# This is a separate workflow from CI, so that a failed benchmark does not
+# fail the checks of a pull request.
+name: Benchmark
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # A newer push to a pull request cancels the older run, so that an older
+    # run cannot replace the comment of a newer one. Runs on main are never
+    # cancelled, so that each commit gets its entry in the history.
+    concurrency:
+      group: bench-${{ github.event.pull_request.number || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      BENCH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+
+      # The base is built from its own sources and flake.lock, as it is on
+      # the branch that the pull request targets.
+      - name: Build the base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth 1 origin "$BASE_SHA"
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          nix build "path:$RUNNER_TEMP/base#difftexr" --out-link "$RUNNER_TEMP/base-difftexr"
+
+      # A pull request runs 9 rounds, so that a sign test can pass even if
+      # one round goes the other way. Its checkout is the merge of the pull
+      # request into the base, so that is the commit that runs and is named.
+      - name: Run the benchmark
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          mkdir report
+          if [[ $EVENT == pull_request ]]; then
+            BENCH_COMMIT=$GITHUB_SHA BENCH_BASE_COMMIT=$BASE_SHA \
+              nix run .#bench -- -r 9 -b "$RUNNER_TEMP/base-difftexr/bin/difftexr" -j report/results.json
+          else
+            BENCH_COMMIT=$GITHUB_SHA nix run .#bench -- -j report/results.json
+          fi
+          nix run .#bench-report -- markdown report/results.json >> "$GITHUB_STEP_SUMMARY"
+          nix run .#bench-report -- html report/results.json > report/index.html
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bench-report
+          path: report/
+
+      # The token of a pull request from a fork cannot write, so such a pull
+      # request gets only the summary and the artifact.
+      - name: Comment on the pull request
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          nix run .#bench-report -- comment report/results.json > "$RUNNER_TEMP/comment.md"
+          id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- difftexr-bench -->"))) | .id' |
+            head -n 1)
+          if [[ -n $id ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@$RUNNER_TEMP/comment.md" > /dev/null
+          else
+            gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F "body=@$RUNNER_TEMP/comment.md" > /dev/null
+          fi
+
+  history:
+    name: add to the history
+    needs: bench
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: cachix/install-nix-action@v31
+      - uses: actions/download-artifact@v8
+        with:
+          name: bench-report
+          path: ${{ runner.temp }}/run
+
+      # Runs that finish at the same time may both push. The one that pushes
+      # second fails, fetches the new history and adds its run again. The
+      # page shows the results of the newest commit on main, so an older run
+      # that finishes late does not replace them.
+      - name: Add the run to the history
+        env:
+          RUN: ${{ runner.temp }}/run/results.json
+        run: |
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for attempt in 1 2 3 4 5; do
+            rm -rf history
+            git worktree prune
+            git fetch -q origin main
+            if git fetch -q origin bench-history; then
+              git worktree add -q --detach history FETCH_HEAD
+            else
+              git worktree add -q --orphan history
+            fi
+            git rev-list --first-parent origin/main -n 500 > "$RUNNER_TEMP/order"
+            nix run .#bench-report -- history history/history.json "$RUN" "$RUNNER_TEMP/order" > "$RUNNER_TEMP/history.json"
+            mv "$RUNNER_TEMP/history.json" history/history.json
+            if [[ $(jq -r '.entries[0].commit' history/history.json) == "$GITHUB_SHA" ]]; then
+              cp "$RUN" history/latest.json
+            fi
+            git -C history add -A
+            git -C history commit -qm "Add the benchmark of ${GITHUB_SHA:0:7}"
+            if git -C history push -q origin HEAD:refs/heads/bench-history; then
+              exit 0
+            fi
+            echo "The history changed while this run added to it. Trying again."
+            sleep $((attempt * 5))
+          done
+          exit 1
+
+  # The page is built from the history branch as it is when this job starts.
+  # If a newer run is waiting to deploy, GitHub may skip this one, which
+  # loses nothing, because the newer run builds the page from every entry.
+  deploy:
+    name: publish to Pages
+    needs: history
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: bench-pages
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - name: Build the page
+        run: |
+          git fetch -q origin bench-history
+          git worktree add -q --detach "$RUNNER_TEMP/history" FETCH_HEAD
+          mkdir site
+          nix run .#bench-report -- html "$RUNNER_TEMP/history/latest.json" "$RUNNER_TEMP/history/history.json" > site/index.html
+          cp "$RUNNER_TEMP/history/latest.json" site/results.json
+          cp "$RUNNER_TEMP/history/history.json" site/history.json
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/
+      - id: deploy
+        uses: actions/deploy-pages@v5
