@@ -11,6 +11,7 @@
 
 use crate::commands::{self, EnvClass};
 use crate::diff::keys::arg_key;
+use crate::lex::{self, TokenKind};
 use crate::parse::{self, ArgKind, Command, Node, NodeKind};
 
 use super::regions::{self, Regions};
@@ -29,10 +30,9 @@ pub fn occurrences(src: &str) -> Occurrences {
     // A root document may still hold the settings for the images of the
     // files that it includes.
     // A comment may split a word, as in `pst-%` and `pdf` on the next line,
-    // so the words are also looked for in the text without comments. A `%`
-    // inside `\verb` is no comment, so the text itself counts too.
+    // so the words are looked for in the text without comments.
     let text = without_comments(src);
-    let mentions = |word| src.contains(word) || text.contains(word);
+    let mentions = |word| text.contains(word);
     if ![
         "includegraphics",
         "graphicspath",
@@ -215,11 +215,13 @@ impl Scanner<'_> {
                 .any(|arg| arg.kind == ArgKind::Optional);
             (has_options, names)
         };
+        // Passing options does not load the package.
+        let loads = command.name != "PassOptionsToPackage";
         let names = arg_key(self.src, arg);
         for name in names.split(',').map(str::trim) {
             match name {
                 "epstopdf" | "epstopdf-base" if has_options => self.lookup_changed(),
-                "pst-pdf" | "auto-pst-pdf" | "pdftricks" | "pdftricks2" => {
+                "pst-pdf" | "auto-pst-pdf" | "pdftricks" | "pdftricks2" if loads => {
                     self.settings.eps_conversion_changed = true;
                 }
                 _ => {}
@@ -338,26 +340,28 @@ impl Scanner<'_> {
     }
 }
 
-/// Returns `src` without its comments, the way TeX reads it: a `%` that is
-/// not escaped removes the rest of its line, the line break and the spaces
-/// at the start of the next line.
+/// Returns `src` without its comments, the way TeX reads it: a comment
+/// removes the rest of its line, the line break and the spaces at the start
+/// of the next line. A `%` inside `\verb` or a verbatim environment is no
+/// comment.
 fn without_comments(src: &str) -> std::borrow::Cow<'_, str> {
     if !src.contains('%') {
         return src.into();
     }
     let mut text = String::with_capacity(src.len());
-    let mut backslashes = 0;
-    let mut chars = src.chars();
-    while let Some(c) = chars.next() {
-        if c == '%' && backslashes % 2 == 0 {
-            let rest = chars.as_str();
-            let after_line = rest.find('\n').map_or(rest.len(), |end| end + 1);
-            chars = rest[after_line..].trim_start_matches([' ', '\t']).chars();
-            backslashes = 0;
-            continue;
+    let mut after_comment = false;
+    for token in lex::tokenize(src) {
+        let token_text = &src[token.span.clone()];
+        match token.kind {
+            TokenKind::Comment => after_comment = true,
+            // The spaces after a comment hold its line break and the spaces
+            // at the start of the next line.
+            TokenKind::Space if after_comment => after_comment = false,
+            _ => {
+                after_comment = false;
+                text.push_str(token_text);
+            }
         }
-        backslashes = if c == '\\' { backslashes + 1 } else { 0 };
-        text.push(c);
     }
     text.into()
 }

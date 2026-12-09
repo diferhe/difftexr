@@ -618,6 +618,13 @@ mod tests {
         assert!(occurrences(root).settings.eps_conversion_changed);
         let escaped = "\\usepackage{graphicx}\\% pst-pdf\n\\begin{document}\n\\end{document}\n";
         assert!(!occurrences(escaped).settings.eps_conversion_changed);
+        // A `%` inside `\verb` starts no comment, so the one after it does.
+        let verbatim = "\\setbox0=\\hbox{\\verb|%|}\\usepackage{pst-%\n  pdf}\n\
+                        \\begin{document}\n\\input{chapter}\n\\end{document}\n";
+        assert!(occurrences(verbatim).settings.eps_conversion_changed);
+        // Passing options to pst-pdf does not load it.
+        let passed = "\\PassOptionsToPackage{pdf}{pst-pdf}\n\\begin{document}\n\\end{document}\n";
+        assert!(!occurrences(passed).settings.eps_conversion_changed);
     }
 
     #[test]
