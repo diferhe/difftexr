@@ -24,7 +24,7 @@ fn marks_citations_key_by_key() {
     let out = keys("See \\cite{a,b} and.\n", "See \\cite{a,c} and.\n");
     assert!(
         out.contains(
-            "\\DIFcitekeys{\\cite{a}\\DIFdelFL{\\cite{b}}\\DIFaddFL{\\cite{c}} }{%DIFAUXCMD\n"
+            "\\DIFcitekeys{\\cite{a}\\DIFlinksnext\\DIFdelFL{\\cite{b}}\\DIFlinksnext\\DIFaddFL{\\cite{c}} }{%DIFAUXCMD\n"
         ),
         "{out}"
     );
@@ -35,10 +35,13 @@ fn marks_citations_key_by_key() {
     );
     // Only added, only deleted, reordered.
     let out = keys("\\citep{a}.\n", "\\citep{a,b}.\n");
-    assert!(out.contains("{\\citep{a}\\DIFaddFL{\\citep{b}}}"), "{out}");
+    assert!(
+        out.contains("{\\citep{a}\\DIFlinksnext\\DIFaddFL{\\citep{b}}}"),
+        "{out}"
+    );
     let out = keys("\\parencite{a,b}.\n", "\\parencite{b}.\n");
     assert!(
-        out.contains("{\\DIFdelFL{\\parencite{a}}\\parencite{b}}"),
+        out.contains("{\\DIFlinksnext\\DIFdelFL{\\parencite{a}}\\parencite{b}}"),
         "{out}"
     );
     let out = keys("\\cite{a,b}.\n", "\\cite{b,a}.\n");
@@ -334,4 +337,46 @@ fn unclosed_inline_math_is_commented_out_instead_of_wrapped() {
     let result = crate::diff(old, new, &crate::Options::default()).text;
     assert!(!result.contains("\\DIFdel{$a}"), "{result}");
     assert!(result.contains("%DIFDELCMD < $a"), "{result}");
+}
+
+#[test]
+fn does_not_show_deleted_text_with_a_removed_control_symbol() {
+    let old = "\\documentclass{article}\n\\newcommand\\?{x}\n\\begin{document}\nSee \\(a\\?\\) here.\n\\end{document}\n";
+    let new = "\\documentclass{article}\n\\begin{document}\nSee \\(b\\) here.\n\\end{document}\n";
+    let out = crate::diff(old, new, &crate::Options::default()).text;
+    assert!(!out.contains("\\DIFdelFL{\\(a\\?\\)}"), "{out}");
+    assert!(!out.contains("\\DIFdel{\\(a\\?\\)}"), "{out}");
+}
+
+#[test]
+fn marks_links_of_commands_that_the_body_defines() {
+    let old = "\\documentclass{article}\n\\begin{document}\n\\let\\Re\\ref\nSee \\(a\\) here.\n\\end{document}\n";
+    let new = "\\documentclass{article}\n\\begin{document}\n\\let\\Re\\ref\nSee \\(a + \\Re{s}\\) here.\n\\end{document}\n";
+    let out = crate::diff(old, new, &crate::Options::default()).text;
+    assert!(
+        out.contains("\\DIFlinksnext%DIFAUXCMD\n\\DIFaddFL{\\(a + \\Re{s}\\) }"),
+        "{out}"
+    );
+}
+
+#[test]
+fn shows_deleted_accents_when_an_active_tilde_was_removed() {
+    // `\def~` defines the active character `~`, not the accent `\~`.
+    let old = "\\documentclass{article}\n\\def~{x}\n\\begin{document}\nSe\\~{n}or here.\n\\end{document}\n";
+    let new = "\\documentclass{article}\n\\begin{document}\nSir here.\n\\end{document}\n";
+    let out = crate::diff(old, new, &crate::Options::default()).text;
+    assert!(out.contains("\\DIFdel{Se\\~{n}or }"), "{out}");
+}
+
+#[test]
+fn marks_links_of_preamble_commands_in_front_matter() {
+    let old = "\\documentclass{article}\n\\usepackage{hyperref}\n\\let\\Re\\ref\n\\title{Old}\n\\begin{document}\n\\maketitle\nText.\n\\end{document}\n";
+    let new = "\\documentclass{article}\n\\usepackage{hyperref}\n\\let\\Re\\ref\n\\title{\\(\\Re{s}\\)}\n\\begin{document}\n\\maketitle\nText.\n\\end{document}\n";
+    let out = crate::diff(old, new, &crate::Options::default()).text;
+    // The repeated title is one line, so the marker stands inline.
+    let repeat = out
+        .lines()
+        .find(|l| l.starts_with("\\title{") && l.ends_with("%DIFAUXCMD"))
+        .expect("the title should be repeated");
+    assert!(repeat.contains("\\DIFlinksnext\\DIF"), "{repeat}");
 }

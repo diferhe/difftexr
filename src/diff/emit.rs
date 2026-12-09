@@ -118,7 +118,8 @@ impl Differ<'_> {
                         let (before, text, after) = trim_spaces(nodes);
                         self.copy_nodes(before);
                         if !text.is_empty() {
-                            self.out.open_added(self.whole_math_context(cx));
+                            self.out
+                                .open_added(self.whole_math_context(cx), text_of(self.new, text));
                             self.copy_nodes(text);
                             self.out.close();
                         }
@@ -176,7 +177,7 @@ impl Differ<'_> {
                         }
                         if text.is_empty() || self.may_show_deleted(text) {
                             if !text.is_empty() {
-                                self.out.open_deleted(self.whole_math_context(cx));
+                                self.out.open_deleted(self.whole_math_context(cx), text);
                                 self.out.raw(text);
                                 self.out.close();
                             }

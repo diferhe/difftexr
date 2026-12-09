@@ -35,7 +35,26 @@ Options:
 - `-o, --output FILE`: write to `FILE` instead of standard output.
 - `--style underline|cfont`: how changes look. `underline` (the default, as in
   latexdiff) shows added text in blue with a wavy underline and deleted text
-  in red, struck out. `cfont` uses only colour and font changes.
+  in red, struck out. `cfont` uses only colour and font changes. The colours
+  can be changed with `--add-color` and `--del-color`. With
+  `\usepackage[colorlinks]{hyperref}`, links in changed text, such as
+  `\ref` and `\cite`, take the colour of the markup in both styles. The
+  arguments of `\url` and `\href` are read verbatim, so these commands are
+  never put inside markup: the text of a changed `\href` is marked inside the
+  link, an added `\url` is kept as it is, and a deleted one is commented out.
+- `--add-color COLOR`, `--del-color COLOR`: the colours of added and deleted
+  text, `blue` and `red` by default. Links in changed text take these colours
+  too. A colour is either an xcolor colour or an HTML colour. An xcolor
+  colour is a name such as `teal`, possibly mixed with other colours by
+  percentages from 0 to 100, as in `blue!30` or `red!70!black`. A name is
+  made of ASCII letters and digits, `.` and `-`, and does not start with
+  `-`. An HTML colour is written as `HTML:1f77b4`. Other values are
+  rejected, so that a colour cannot add TeX code to the document. The output
+  defines each colour once, at the end of its preamble. A named colour must
+  therefore be known to xcolor at the end of the document's preamble, for
+  example from a `\definecolor` there. The name `.`, xcolor's current
+  colour, stands for the colour that is current at that point, usually
+  black, so `blue!50!.` is a dark blue.
 - `--citation-markup whole|keys|off`: how changed citations look. With
   `whole` (the default), a changed citation such as `\cite{a,b}` →
   `\cite{a,c}` is shown twice: the old one deleted and the new one added.
@@ -53,8 +72,9 @@ Options:
 - `--math-markup whole|fine`: how changed equations look. With `whole` (the
   default, like latexdiff's `--math-markup=whole`), a changed equation is
   shown twice: the old one deleted and the new one added. With `fine`, only
-  the changed terms are marked: deleted terms in red and crossed out with
-  `\cancel` (from the `cancel` package), added terms in blue. See
+  the changed terms are marked. Deleted terms take the colour of deleted text
+  and are crossed out with `\cancel` (from the `cancel` package). Added terms
+  take the colour of added text. See
   [Fine markup in equations](#fine-markup-in-equations).
 - `--text-command NAME`: a macro of your document whose argument is text,
   such as `red` for `\red{...}`, so that changes inside it are marked like
@@ -68,10 +88,11 @@ Options:
   markup in the remaining changes. `0` removes all time limits, which can be
   slow on large rewrites.
 
-The four markup options also read `DIFFTEXR_STYLE`,
-`DIFFTEXR_CITATION_MARKUP`, `DIFFTEXR_MATH_MARKUP`, and
-`DIFFTEXR_TEXT_COMMANDS` from the environment when they are not given on the
-command line. `--time-limit` reads `DIFFTEXR_TIME_LIMIT` in the same way.
+The markup options also read `DIFFTEXR_STYLE`,
+`DIFFTEXR_CITATION_MARKUP`, `DIFFTEXR_MATH_MARKUP`,
+`DIFFTEXR_TEXT_COMMANDS`, `DIFFTEXR_ADD_COLOR` and `DIFFTEXR_DEL_COLOR` from
+the environment when they are not given on the command line. `--time-limit`
+reads `DIFFTEXR_TIME_LIMIT` in the same way.
 
 If `new.tex` has no `\begin{document}`, difftexr treats it as a fragment and
 prints a warning. The document that includes the output must then define
@@ -128,6 +149,8 @@ and style with environment variables:
 | `DIFFTEXR_CITATION_MARKUP` | `whole`, `keys` or `off`           | `whole`     |
 | `DIFFTEXR_MATH_MARKUP` | `whole` or `fine`                        | `whole`     |
 | `DIFFTEXR_TEXT_COMMANDS` | macros whose argument is text, such as `red,note` | none |
+| `DIFFTEXR_ADD_COLOR`   | the colour of added text, such as `HTML:1f77b4` | `blue` |
+| `DIFFTEXR_DEL_COLOR`   | the colour of deleted text, such as `red!70!black` | `red` |
 | `DIFFTEXR_TIME_LIMIT`  | seconds per preview update across changed files, or `0` for no limit | `2` |
 | `DIFFTEXR_TEXPRESSO`   | the texpresso program to start           | `texpresso` |
 
@@ -237,8 +260,13 @@ nix flake check  # all of the above, in the Nix sandbox
 ```
 
 Each directory in `tests/fixtures/` holds an `old.tex` and a `new.tex`. The
-snapshot test stores the output in `tests/snapshots/`; review changes with
-`cargo insta review`.
+snapshot test stores the output in `tests/snapshots/`. Review changes with
+`cargo insta review`. The check script also reads these optional files in a
+fixture directory: `options`, with extra difftexr options on one line,
+`visible.txt`, with words that must be found in the compiled output, and
+`colours.txt`, with colours that must or must not be found in the rendered
+pages of the output, one per line, such as `absent 00ff00` or
+`present ec008c`.
 
 ## License
 

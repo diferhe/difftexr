@@ -263,6 +263,14 @@ impl<'a> Differ<'a> {
         for m in &options.text_commands {
             differ.insert_text_macro(&m.name, m.args, m.text_arg);
         }
+        // Commands that either version defines, in its preamble or its body,
+        // may make links.
+        differ
+            .out
+            .add_document_commands(commands::document_commands(old));
+        differ
+            .out
+            .add_document_commands(commands::document_commands(new));
         differ
     }
 
@@ -271,6 +279,12 @@ impl<'a> Differ<'a> {
             self.insert_text_macro(name, *count, *text_arg);
         }
         self.text_macros.defined = new.defined_commands.clone();
+        // Front matter is compared on its own, without the preamble, so the
+        // commands that the preambles define are added here as well.
+        self.out
+            .add_document_commands(old.defined_commands.iter().cloned());
+        self.out
+            .add_document_commands(new.defined_commands.iter().cloned());
         self.preamble = PreambleDiff::new(old, new);
     }
 
@@ -432,9 +446,10 @@ impl<'a> Differ<'a> {
                 let cx = Context {
                     float: cx.float || only,
                 };
+                let text = &src[range.clone()];
                 match side {
-                    Side::Old => self.out.open_deleted(cx),
-                    Side::New => self.out.open_added(cx),
+                    Side::Old => self.out.open_deleted(cx, text),
+                    Side::New => self.out.open_added(cx, text),
                 }
                 self.write_source(side, range);
                 self.out.close();
@@ -448,10 +463,22 @@ impl<'a> Differ<'a> {
     /// command that only the old preamble defines or loads a package for.
     fn may_show_deleted(&self, text: &str) -> bool {
         crate::lex::tokenize(text).iter().all(|token| {
+            let name = &text[token.span.clone()];
+            // A control symbol, such as `\?`, can be a macro of the document
+            // too.
+            if token.kind == crate::lex::TokenKind::ControlSymbol {
+                return !self.preamble.removed_macros.contains(&name[1..]);
+            }
+            if token.kind == crate::lex::TokenKind::Other {
+                return !self
+                    .preamble
+                    .removed_macros
+                    .contains(&commands::active_name(name));
+            }
             if token.kind != crate::lex::TokenKind::ControlWord {
                 return true;
             }
-            let name = &text[token.span.start + 1..token.span.end];
+            let name = &name[1..];
             let packages = commands::defining_packages(name);
             let package_removed = packages
                 .iter()
@@ -720,7 +747,7 @@ impl<'a> Differ<'a> {
         match (old, new) {
             (None, Some(space)) => {
                 self.out.begin_added(cx);
-                self.out.open_added(cx);
+                self.out.open_added(cx, space.text(self.new));
                 self.raw_new(space.span.clone());
                 self.out.close();
                 self.out.end_added(cx);

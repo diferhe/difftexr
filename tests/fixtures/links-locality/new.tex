@@ -1,0 +1,23 @@
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage[colorlinks]{hyperref}
+% Only changed text has references, so green must not be found in the
+% output. The citation at the end is unchanged and must keep its cyan, which
+% it would lose if the link colours set by the markup outlasted it.
+\hypersetup{linkcolor=green, citecolor=cyan}
+\begin{document}
+\section{Start}\label{sec:start}
+\section{End}\label{sec:end}
+The energy is
+\begin{equation}
+  E = m c^2 + q_{\ref{sec:end}} + r
+\end{equation}
+and the bound is \(x \leq z_{\ref{sec:end}}\).
+The results are summarised in Section~\ref{sec:end}.
+
+This paragraph stays the same and cites \cite{lamport}.
+
+\begin{thebibliography}{9}
+\bibitem{lamport} L. Lamport. \emph{LaTeX}. Addison-Wesley, 1994.
+\end{thebibliography}
+\end{document}

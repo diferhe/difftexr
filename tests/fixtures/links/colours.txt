@@ -1,0 +1,3 @@
+absent 00ff00 linkcolor (green), which changed references must not keep
+absent 00ffff citecolor (cyan), which changed citations must not keep
+present ec008c urlcolor (magenta) of the added \url, which is not marked and comes after markup

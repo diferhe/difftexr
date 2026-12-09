@@ -17,12 +17,13 @@ use crate::lex::{self, TokenKind};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Style {
     /// Added text is blue with a wavy underline, and deleted text is red and
-    /// struck out. This is latexdiff's default style. It needs the `ulem`
-    /// package.
+    /// struck out, unless other colours are chosen. This is latexdiff's
+    /// default style. It needs the `ulem` package.
     #[default]
     Underline,
-    /// Added text is blue and sans serif, and deleted text is red and small.
-    /// This uses only colour and font changes, so it works in more places.
+    /// Added text is blue and sans serif, and deleted text is red and small,
+    /// unless other colours are chosen. This uses only colour and font
+    /// changes, so it works in more places.
     Cfont,
 }
 
@@ -34,9 +35,9 @@ pub enum MathMarkup {
     #[default]
     Whole,
     /// Changed terms inside an equation are marked one by one. Deleted terms
-    /// are red and crossed out with `\cancel`, added terms are blue.
-    /// Equations that changed a lot, or that use constructs that cannot be
-    /// marked safely, are shown whole.
+    /// are crossed out with `\cancel`, and changed terms are coloured like
+    /// other changes. Equations that changed a lot, or that use constructs that
+    /// cannot be marked safely, are shown whole.
     Fine,
 }
 
@@ -77,6 +78,13 @@ pub struct Writer {
     checked: usize,
     /// Whether the last line of `buf`, up to `checked`, contains a comment.
     comment_on_line: bool,
+    /// The commands that the document defines, which may make links (see
+    /// [`Writer::open_added`]).
+    document_commands: std::collections::HashSet<String>,
+    /// True if `\DIFlinksnext` goes right before the markup command, on
+    /// the same line. This is for output that latexrevise removes as a
+    /// whole line anyway, such as a repeated title.
+    links_inline: bool,
 }
 
 impl Writer {
@@ -84,6 +92,11 @@ impl Writer {
     /// version.
     pub fn finish(self) -> (String, Vec<Anchor>) {
         (self.buf, self.anchors)
+    }
+
+    /// Adds commands that the document defines in either version.
+    pub fn add_document_commands(&mut self, names: impl IntoIterator<Item = String>) {
+        self.document_commands.extend(names);
     }
 
     /// Writes text that is not part of the new version: markup, or text
@@ -143,16 +156,37 @@ impl Writer {
         self.marker("DIFdelend", cx);
     }
 
-    /// Writes `\DIFadd{`. The caller writes the text and then calls
-    /// [`Writer::close`].
-    pub fn open_added(&mut self, cx: Context) {
+    /// Writes `\DIFadd{` for the added text `text`. The caller writes the
+    /// text and then calls [`Writer::close`].
+    pub fn open_added(&mut self, cx: Context, text: &str) {
+        self.links_next(text);
         self.open("DIFadd", cx);
     }
 
-    /// Writes `\DIFdel{`. The caller writes the text and then calls
-    /// [`Writer::close`].
-    pub fn open_deleted(&mut self, cx: Context) {
+    /// Writes `\DIFdel{` for the deleted text `text`. The caller writes the
+    /// text and then calls [`Writer::close`].
+    pub fn open_deleted(&mut self, cx: Context, text: &str) {
+        self.links_next(text);
         self.open("DIFdel", cx);
+    }
+
+    /// Writes `\DIFlinksnext` on an auxiliary line if `text` may have links.
+    /// The markup command after it then gives the links the colour of the
+    /// markup. Markup commands without it skip that step, which takes time.
+    fn links_next(&mut self, text: &str) {
+        if crate::commands::may_have_links(text, &self.document_commands) {
+            if self.links_inline {
+                self.buf.push_str(LINKS_NEXT);
+            } else {
+                self.auxiliary_line(LINKS_NEXT);
+            }
+        }
+    }
+
+    /// Writes `\DIFlinksnext` on the line of the markup command from now on
+    /// (see [`Writer::links_next`]).
+    pub fn links_inline(&mut self) {
+        self.links_inline = true;
     }
 
     pub fn close(&mut self) {
@@ -263,26 +297,170 @@ fn has_comment(line: &str) -> bool {
 const EXTENSION_BEGIN: &str = "%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
 const EXTENSION_END: &str = "%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF\n";
 
-/// Returns the definitions of the markup commands for `style` and `math`.
+/// The command that comes before a markup command whose text may have links
+/// (see [`Writer::open_added`]).
+pub(crate) const LINKS_NEXT: &str = "\\DIFlinksnext";
+
+/// A colour of the markup.
+///
+/// A colour is either an xcolor colour expression, such as `blue` or
+/// `red!70!black`, or an HTML colour, given as `HTML:1f77b4`. Only values
+/// that cannot change the meaning of the TeX code around them are accepted.
+/// The preamble extension defines each colour once, under a name, and the
+/// markup uses only that name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Colour(ColourValue);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ColourValue {
+    /// A colour expression that xcolor understands.
+    Expression(String),
+    /// Six hexadecimal digits.
+    Html(String),
+}
+
+/// The error for a value that [`Colour::parse`] does not accept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColourError;
+
+impl std::fmt::Display for ColourError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "expected a colour name such as blue, possibly mixed with other colours \
+             by percentages as in red!70!black, or an HTML colour such as HTML:1f77b4",
+        )
+    }
+}
+
+impl std::error::Error for ColourError {}
+
+impl Colour {
+    /// Returns blue, the default colour of added text.
+    pub fn blue() -> Self {
+        Self(ColourValue::Expression("blue".to_owned()))
+    }
+
+    /// Returns red, the default colour of deleted text.
+    pub fn red() -> Self {
+        Self(ColourValue::Expression("red".to_owned()))
+    }
+
+    /// Reads a colour such as `blue`, `red!70!black` or `HTML:1f77b4`.
+    pub fn parse(text: &str) -> Result<Self, ColourError> {
+        if let Some(hex) = text.strip_prefix("HTML:") {
+            if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Ok(Self(ColourValue::Html(hex.to_owned())));
+            }
+            return Err(ColourError);
+        }
+        if is_colour_expression(text) {
+            Ok(Self(ColourValue::Expression(text.to_owned())))
+        } else {
+            Err(ColourError)
+        }
+    }
+
+    /// Returns the line that defines the colour `name` as this colour, such
+    /// as `\colorlet{DIF@addcolor}{blue}` or
+    /// `\definecolor{DIF@addcolor}{HTML}{1f77b4}`.
+    ///
+    /// xcolor reads the expression once, in the preamble. A `.` in it
+    /// therefore stands for the colour that is current there, usually black,
+    /// and not for the colour of the text around each change.
+    fn definition(&self, name: &str) -> String {
+        match &self.0 {
+            ColourValue::Expression(expression) => {
+                format!("\\colorlet{{{name}}}{{{expression}}}\n")
+            }
+            ColourValue::Html(hex) => format!("\\definecolor{{{name}}}{{HTML}}{{{hex}}}\n"),
+        }
+    }
+}
+
+/// Returns true if `text` is a colour name, possibly mixed with other colours
+/// by percentages, as in `red`, `blue!30` or `red!70!black`.
+///
+/// This is a part of xcolor's syntax. A name is made of ASCII letters and
+/// digits, `.` and `-`, and does not start with `-`, which xcolor would read
+/// as the complement. A percentage is made of ASCII digits, possibly with a
+/// decimal point that has digits on both sides, and is at most 100.
+fn is_colour_expression(text: &str) -> bool {
+    let is_name = |part: &str| {
+        part.bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'.')
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    };
+    let is_percentage = |part: &str| {
+        let (whole, fraction) = part.split_once('.').unwrap_or((part, "0"));
+        !whole.is_empty()
+            && !fraction.is_empty()
+            && whole
+                .bytes()
+                .chain(fraction.bytes())
+                .all(|b| b.is_ascii_digit())
+            && match whole.trim_start_matches('0') {
+                "100" => fraction.bytes().all(|b| b == b'0'),
+                whole => whole.len() < 3,
+            }
+    };
+    // The parts alternate between names and percentages, and start with a
+    // name. A percentage at the end mixes the colour with white.
+    text.split('!').enumerate().all(|(i, part)| {
+        if i % 2 == 0 {
+            is_name(part)
+        } else {
+            is_percentage(part)
+        }
+    })
+}
+
+impl std::str::FromStr for Colour {
+    type Err = ColourError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::parse(text)
+    }
+}
+
+/// Returns the definitions of the markup commands for `style` and `math`,
+/// with added text in the colour `add` and deleted text in the colour `del`.
 ///
 /// The commands are defined with `\providecommand` and
 /// `\ProvideDocumentCommand`, so definitions that the document already has
 /// take precedence. `\DIFadd` and `\DIFdel` are robust, so they also work in
 /// section titles and captions.
-pub fn preamble_extension(style: Style, math: MathMarkup, citation_keys: bool) -> String {
-    let (packages, add, del) = match style {
-        Style::Underline => (
-            // Loading ulem again with different options would be an error,
-            // so it is only loaded if the document has not done so.
+pub fn preamble_extension(
+    style: Style,
+    math: MathMarkup,
+    citation_keys: bool,
+    add: &Colour,
+    del: &Colour,
+) -> String {
+    let colours = add.definition("DIF@addcolor") + &del.definition("DIF@delcolor");
+    let (add, del) = (
+        "\\DIFlinkcolor{DIF@addcolor}\\color{DIF@addcolor}",
+        "\\DIFlinkcolor{DIF@delcolor}\\color{DIF@delcolor}",
+    );
+    let packages = match style {
+        // Loading ulem again with different options would be an error, so
+        // it is only loaded if the document has not done so.
+        Style::Underline => {
             "\\makeatletter\n\\@ifpackageloaded{ulem}{}{\\RequirePackage[normalem]{ulem}}\n\
-             \\makeatother\n\\RequirePackage{xcolor}\n",
-            "{\\color{blue}\\uwave{#1}}",
-            "{\\color{red}\\sout{#1}}",
+             \\makeatother\n\\RequirePackage{xcolor}\n"
+        }
+        Style::Cfont => "\\RequirePackage{xcolor}\n",
+    };
+    let (add_text, del_text) = match style {
+        Style::Underline => (
+            format!("{{{add}\\uwave{{#1}}}}"),
+            format!("{{{del}\\sout{{#1}}}}"),
         ),
         Style::Cfont => (
-            "\\RequirePackage{xcolor}\n",
-            "{\\color{blue}\\ifmmode\\else\\sffamily\\fi #1}",
-            "{\\color{red}\\ifmmode\\else\\scriptsize\\fi #1}",
+            format!("{{{add}\\ifmmode\\else\\sffamily\\fi #1}}"),
+            format!("{{{del}\\ifmmode\\else\\scriptsize\\fi #1}}"),
         ),
     };
     let mut text = String::from(EXTENSION_BEGIN);
@@ -291,14 +469,72 @@ pub fn preamble_extension(style: Style, math: MathMarkup, citation_keys: bool) -
         Style::Cfont => "%DIF CFONT PREAMBLE (difftexr)\n",
     });
     text.push_str(packages);
+    text.push_str(&colours);
     if math == MathMarkup::Fine {
         text.push_str("\\RequirePackage{cancel}\n");
     }
-    text.push_str(&format!(
-        "\\ProvideDocumentCommand\\DIFadd{{+m}}{{{add}}}\n"
+    // With `\usepackage[colorlinks]{hyperref}`, a link sets its own colour,
+    // so a changed `\ref` or `\cite` would be shown in the link colour and
+    // not in the colour of the markup. Each markup command therefore sets
+    // all link colours to its own colour. The colour keys of hyperref set
+    // local values, so the setting ends with the group of the markup
+    // command. Without hyperref, `\hypersetup` is undefined and
+    // `\DIFlinkcolor` does nothing. TeX reads one `allcolors` key about twice
+    // as fast as a separate key for each kind of link.
+    //
+    // The generic driver of hyperref, which `\DocumentMetadata` selects,
+    // leaves `citecolor` out of `allcolors`. There, citations have the
+    // colour of other links unless the document sets `citecolor`, which
+    // defines the colour `hyp/color/cite`. Only then is `citecolor` set here
+    // as well: the first use of the key also changes how all later citations
+    // are coloured, and that change would last beyond the group.
+    //
+    // Setting the link colours takes time at every change, so it is skipped
+    // where hyperref does not colour links: if it is not loaded, or loaded
+    // without `colorlinks` or `ocgcolorlinks`. Classic hyperref decides this
+    // for the whole document, so it is checked once, at `\begin{document}`.
+    // hyperref's own code for `\begin{document}` runs before this, because
+    // code from the preamble runs last. The generic driver keeps a flag for
+    // each kind of link, which `\hypersetup` can change anywhere in the
+    // document, so these flags are read at every change. Reading them takes
+    // far less time than setting the colours. The flags are read inside the
+    // arguments of `\@ifundefined`. Without hyperref, `\ifHy@colorlinks` is
+    // undefined, and TeX would not count it as a conditional while it skips
+    // the false branch of another one, so its `\fi` would end the wrong one.
+    //
+    // Most changes have no links. difftexr writes `\DIFlinksnext` before a
+    // markup command whose text may have links (see `Writer::open_added`),
+    // and only then does `\DIFlinkcolor` in that command set the colours.
+    // `\DIFlinksnext` sets a flag that `\DIFlinkcolor` clears. The flag is
+    // global, because `\DIFlinksnext` stands outside the group of the
+    // markup command.
+    text.push_str(concat!(
+        "\\makeatletter\n",
+        "\\@ifundefined{ifDIF@linksnext}{\\newif\\ifDIF@linksnext}{}\n",
+        "\\ProvideDocumentCommand\\DIFlinksnext{}{\\global\\DIF@linksnexttrue}\n",
+        "\\providecommand\\DIFlinkcolor[1]{\\ifDIF@linksnext\\global\\DIF@linksnextfalse\\DIF@linkcolor{#1}\\fi}\n",
+        "\\let\\DIF@linkcolor\\@gobble\n",
+        "\\def\\DIF@linkcolor@set#1{\\hypersetup{allcolors=#1}\\ifcsname color_if_exist:nT\\endcsname\n",
+        "  \\csname color_if_exist:nT\\endcsname{hyp/color/cite}{\\hypersetup{citecolor=#1}}\\fi}\n",
+        "\\def\\DIF@linkcolor@flag#1{\\@ifundefined{#1}{}{\\csname #1\\endcsname\\@tempswatrue\\fi}}\n",
+        "\\def\\DIF@linkcolor@bool#1{\\@ifundefined{#1}{}{\\ifnum\\csname #1\\endcsname=1 \\@tempswatrue\\fi}}\n",
+        "\\def\\DIF@linkcolor@generic#1{\\@tempswafalse\n",
+        "  \\@for\\DIF@type:=url,link,file,menu,run\\do{%\n",
+        "    \\DIF@linkcolor@bool{l_hyp_annot_color\\DIF@type _bool}%\n",
+        "    \\DIF@linkcolor@bool{l_hyp_annot_ocgcolor\\DIF@type _bool}}%\n",
+        "  \\if@tempswa\\DIF@linkcolor@set{#1}\\fi}\n",
+        "\\AtBeginDocument{\\ifdefined\\hypersetup\n",
+        "  \\@ifundefined{l_hyp_annot_colorlink_bool}{\\@tempswafalse\n",
+        "    \\DIF@linkcolor@flag{ifHy@colorlinks}\\DIF@linkcolor@flag{ifHy@ocgcolorlinks}%\n",
+        "    \\if@tempswa\\let\\DIF@linkcolor\\DIF@linkcolor@set\\fi}{%\n",
+        "    \\let\\DIF@linkcolor\\DIF@linkcolor@generic}\\fi}\n",
+        "\\makeatother\n",
     ));
     text.push_str(&format!(
-        "\\ProvideDocumentCommand\\DIFdel{{+m}}{{{del}}}\n"
+        "\\ProvideDocumentCommand\\DIFadd{{+m}}{{{add_text}}}\n"
+    ));
+    text.push_str(&format!(
+        "\\ProvideDocumentCommand\\DIFdel{{+m}}{{{del_text}}}\n"
     ));
     for name in [
         "DIFaddbegin",
@@ -314,34 +550,30 @@ pub fn preamble_extension(style: Style, math: MathMarkup, citation_keys: bool) -
     ] {
         text.push_str(&format!("\\providecommand\\{name}{{}}\n"));
     }
-    text.push_str(match (style, math) {
+    let (add_float, del_float) = match (style, math) {
         // In floats and around citations, changes are shown by colour only:
         // `ulem` cannot process the contents of floats or citation commands.
-        (Style::Underline, MathMarkup::Whole) => concat!(
-            "\\ProvideDocumentCommand\\DIFaddFL{+m}{{\\color{blue}#1}}\n",
-            "\\ProvideDocumentCommand\\DIFdelFL{+m}{{\\color{red}#1}}\n",
-        ),
-        (Style::Cfont, MathMarkup::Whole) => concat!(
-            "\\ProvideDocumentCommand\\DIFaddFL{+m}{\\DIFadd{#1}}\n",
-            "\\ProvideDocumentCommand\\DIFdelFL{+m}{\\DIFdel{#1}}\n",
-        ),
+        (Style::Underline, MathMarkup::Whole) => (format!("{{{add}#1}}"), format!("{{{del}#1}}")),
+        (Style::Cfont, MathMarkup::Whole) => ("\\DIFadd{#1}".to_owned(), "\\DIFdel{#1}".to_owned()),
         // In fine mode, deleted mathematics is also crossed out. Added
         // mathematics is coloured inside `\begingroup` and `\endgroup`,
         // which unlike braces do not make it one symbol, so that TeX keeps
         // the spacing around an added relation such as `=`.
-        (Style::Underline, MathMarkup::Fine) => concat!(
-            "\\ProvideDocumentCommand\\DIFaddFL{+m}\
-             {\\ifmmode\\begingroup\\color{blue}#1\\endgroup\\else{\\color{blue}#1}\\fi}\n",
-            "\\ProvideDocumentCommand\\DIFdelFL{+m}\
-             {{\\color{red}\\ifmmode\\cancel{#1}\\else #1\\fi}}\n",
+        (Style::Underline, MathMarkup::Fine) => (
+            format!("\\ifmmode\\begingroup{add}#1\\endgroup\\else{{{add}#1}}\\fi"),
+            format!("{{{del}\\ifmmode\\cancel{{#1}}\\else #1\\fi}}"),
         ),
-        (Style::Cfont, MathMarkup::Fine) => concat!(
-            "\\ProvideDocumentCommand\\DIFaddFL{+m}\
-             {\\ifmmode\\begingroup\\color{blue}#1\\endgroup\\else\\DIFadd{#1}\\fi}\n",
-            "\\ProvideDocumentCommand\\DIFdelFL{+m}\
-             {\\ifmmode{\\color{red}\\cancel{#1}}\\else\\DIFdel{#1}\\fi}\n",
+        (Style::Cfont, MathMarkup::Fine) => (
+            format!("\\ifmmode\\begingroup{add}#1\\endgroup\\else\\DIFadd{{#1}}\\fi"),
+            format!("\\ifmmode{{{del}\\cancel{{#1}}}}\\else\\DIFdel{{#1}}\\fi"),
         ),
-    });
+    };
+    text.push_str(&format!(
+        "\\ProvideDocumentCommand\\DIFaddFL{{+m}}{{{add_float}}}\n"
+    ));
+    text.push_str(&format!(
+        "\\ProvideDocumentCommand\\DIFdelFL{{+m}}{{{del_float}}}\n"
+    ));
     // Per-key citation markup: \DIFcitekeys typesets the citation split by
     // key (its first argument) and drops the real new citation (its second),
     // which is only there for latexrevise. In bookmarks it gives the new
@@ -359,6 +591,7 @@ pub fn preamble_extension(style: Style, math: MathMarkup, citation_keys: bool) -
         text.push_str("  \\let\\DIFcitekeys\\@secondoftwo\n");
     }
     text.push_str(concat!(
+        "  \\let\\DIFlinksnext\\@empty\n",
         "  \\let\\DIFadd\\@firstofone\\let\\DIFaddFL\\@firstofone\n",
         "  \\let\\DIFdel\\@gobble\\let\\DIFdelFL\\@gobble\n",
         "  \\let\\DIFaddbegin\\@empty\\let\\DIFaddend\\@empty\n",
@@ -435,9 +668,98 @@ mod tests {
     }
 
     #[test]
+    fn marks_only_markup_that_may_have_links() {
+        let mut writer = Writer::default();
+        writer.raw("see ");
+        writer.open_added(Context::default(), "new words");
+        writer.raw("new words");
+        writer.close();
+        writer.raw(" and ");
+        writer.open_deleted(Context::default(), "\\ref{a}");
+        writer.raw("\\ref{a}");
+        writer.close();
+        assert_eq!(
+            writer.finish().0,
+            "see \\DIFadd{new words} and %\n\\DIFlinksnext%DIFAUXCMD\n\\DIFdel{\\ref{a}}"
+        );
+    }
+
+    #[test]
     fn escaped_percent_is_not_a_comment() {
         assert!(!has_comment("50\\% of"));
         assert!(has_comment("50\\\\% of"));
+    }
+
+    #[test]
+    fn accepts_only_well_formed_colours() {
+        for good in [
+            "blue",
+            "red!70!black",
+            "blue!30",
+            "my-blue!12.5!.",
+            "red!100.0!black!007",
+            "HTML:1f77b4",
+            "HTML:ABCDEF",
+        ] {
+            assert!(Colour::parse(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "red}",
+            "red{",
+            "red,blue",
+            "red=1",
+            "a b",
+            "\\red",
+            "#1f77b4",
+            "red%",
+            "HTML:1f77b",
+            "HTML:1f77b4a",
+            "HTML:1f77bg",
+            "HTML:",
+            "html:1f77b4",
+            "-red!50",
+            "-",
+            "!!",
+            "!red",
+            "red!",
+            "red!oops!black",
+            "red!101",
+            "red!70!",
+            "red!7.!black",
+            "red!100.000000000000001",
+            "red!.5",
+            "red!+5",
+            "red!1e2",
+            "red!!black",
+        ] {
+            assert_eq!(Colour::parse(bad), Err(ColourError), "{bad}");
+        }
+    }
+
+    #[test]
+    fn uses_the_colours_for_text_and_links() {
+        let add = Colour::parse("HTML:1f77b4").unwrap();
+        let del = Colour::parse("red!70!black").unwrap();
+        for style in [Style::Underline, Style::Cfont] {
+            for math in [MathMarkup::Whole, MathMarkup::Fine] {
+                let text = preamble_extension(style, math, false, &add, &del);
+                assert!(
+                    !text.contains("{blue}") && !text.contains("{red}"),
+                    "{text}"
+                );
+                assert!(
+                    text.contains("\\definecolor{DIF@addcolor}{HTML}{1f77b4}\n")
+                        && text.contains("\\colorlet{DIF@delcolor}{red!70!black}\n"),
+                    "{text}"
+                );
+                assert!(
+                    text.contains("\\DIFlinkcolor{DIF@addcolor}\\color{DIF@addcolor}")
+                        && text.contains("\\DIFlinkcolor{DIF@delcolor}\\color{DIF@delcolor}"),
+                    "{text}"
+                );
+            }
+        }
     }
 
     #[test]

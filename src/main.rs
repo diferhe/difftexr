@@ -113,6 +113,25 @@ struct MarkupArgs {
         value_delimiter = ','
     )]
     text_commands: Vec<String>,
+    /// The colour of added text: an xcolor colour such as `blue` or
+    /// `red!70!black`, or an HTML colour such as `HTML:1f77b4`.
+    #[arg(
+        long = "add-color",
+        value_name = "COLOR",
+        env = "DIFFTEXR_ADD_COLOR",
+        default_value = "blue",
+        value_parser = difftexr::Colour::parse
+    )]
+    add_colour: difftexr::Colour,
+    /// The colour of deleted text, in the same form as --add-color.
+    #[arg(
+        long = "del-color",
+        value_name = "COLOR",
+        env = "DIFFTEXR_DEL_COLOR",
+        default_value = "red",
+        value_parser = difftexr::Colour::parse
+    )]
+    del_colour: difftexr::Colour,
 }
 
 impl MarkupArgs {
@@ -131,6 +150,8 @@ impl MarkupArgs {
                 .map(|n| difftexr::TextCommand::new(n))
                 .collect(),
             time_limit: (!time_limit.is_zero()).then_some(time_limit),
+            add_colour: self.add_colour.clone(),
+            del_colour: self.del_colour.clone(),
         }
     }
 }
@@ -220,10 +241,11 @@ macro_rules! cli_enum {
 }
 
 cli_enum!(StyleArg => difftexr::Style {
-    /// Added text in blue with a wavy underline, deleted text in red and
-    /// struck out (needs the ulem package).
+    /// Added text with a wavy underline, deleted text struck out (needs the
+    /// ulem package). Added text is blue and deleted text red by default.
     Underline,
-    /// Added text in blue sans serif, deleted text in small red letters.
+    /// Added text in sans serif, deleted text in small letters. Added text is
+    /// blue and deleted text red by default.
     Cfont,
 });
 
@@ -242,9 +264,10 @@ cli_enum!(CitationArg => difftexr::CitationMarkup {
 cli_enum!(MathArg => difftexr::MathMarkup {
     /// Show a changed equation whole: the old one deleted, the new one added.
     Whole,
-    /// Mark the changed terms inside an equation. Deleted terms are red and
-    /// crossed out (needs the cancel package), added terms blue. Equations
-    /// that changed a lot are shown whole.
+    /// Mark the changed terms inside an equation. Deleted terms are crossed
+    /// out (needs the cancel package). Added and deleted terms have the
+    /// colours of added and deleted text. Equations that changed a lot are
+    /// shown whole.
     Fine,
 });
 

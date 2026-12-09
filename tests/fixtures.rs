@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use difftexr::{CitationMarkup, MathMarkup, Options, Style};
+use difftexr::{CitationMarkup, Colour, MathMarkup, Options, Style};
 
 fn read_pair(new_path: &Path) -> (String, String) {
     let dir = new_path.parent().expect("fixture files sit in a directory");
@@ -38,6 +38,8 @@ fn fixture_options(new_path: &Path, math_markup: MathMarkup) -> Options {
             ["--citation-markup", "keys"] => options.citation_markup = CitationMarkup::Keys,
             ["--citation-markup", "off"] => options.citation_markup = CitationMarkup::Off,
             ["--citation-markup", "whole"] => options.citation_markup = CitationMarkup::Whole,
+            ["--add-color", colour] => options.add_colour = Colour::parse(colour).unwrap(),
+            ["--del-color", colour] => options.del_colour = Colour::parse(colour).unwrap(),
             _ => panic!("unknown fixture option {pair:?} in {new_path:?}"),
         }
     }
