@@ -365,13 +365,15 @@ fn deleted_text_maps_to_where_it_was_removed() {
 }
 
 /// A stand-in for texpresso: it logs every message it gets and answers a
-/// forward search with a click at the same line of the marked-up text.
+/// forward search with a click and an error message at the same line of the
+/// marked-up text.
 const FAKE_TEXPRESSO: &str = r#"#!/bin/sh
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$FAKE_LOG"
   case "$line" in
     "(synctex-forward "*)
-      printf '%s\n' "$line" | sed 's/^(synctex-forward \(.*\) \([0-9]*\))$/(synctex \1 \2 1)/' ;;
+      printf '%s\n' "$line" | sed 's/^(synctex-forward \(.*\) \([0-9]*\))$/(synctex \1 \2 1)/'
+      printf '%s\n' "$line" | sed 's/^(synctex-forward .* \([0-9]*\))$/(append out ".\/main.tex:\1: Undefined control sequence.\\nl.\1 \\\\bad\\n")/' ;;
   esac
 done
 "#;
@@ -416,16 +418,21 @@ fn texpresso_proxy_marks_up_files_and_translates_synctex() {
     writeln!(input, "(synctex-forward \"{main_path}\" 5)").unwrap();
     input.flush().unwrap();
 
+    let mut reader = BufReader::new(proxy.stdout.take().unwrap());
     let mut reply = String::new();
-    BufReader::new(proxy.stdout.take().unwrap())
-        .read_line(&mut reply)
-        .unwrap();
+    reader.read_line(&mut reply).unwrap();
+    let mut error_reply = String::new();
+    reader.read_line(&mut error_reply).unwrap();
     drop(input);
     proxy.wait().unwrap();
 
     // Line 5 went to texpresso as a line of the marked-up text and came
-    // back as line 5 of main.tex.
+    // back as line 5 of main.tex in both SyncTeX and TeX's output stream.
     assert_eq!(reply.trim_end(), format!("(synctex \"{main_path}\" 5 -1)"));
+    assert_eq!(
+        error_reply.trim_end(),
+        r#"(append out "./main.tex:5: Undefined control sequence.\nl.5 \\bad\n")"#
+    );
     let sent = fs::read_to_string(&log).unwrap();
     assert!(sent.starts_with("(open "), "{sent}");
     assert!(sent.contains("\\\\DIFadd{An added paragraph."), "{sent}");

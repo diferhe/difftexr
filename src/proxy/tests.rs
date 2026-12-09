@@ -606,3 +606,561 @@ fn expired_budget_flushes_multiple_files_and_keeps_synctex_lines_valid() {
         )))]
     );
 }
+
+/// Applies `append` and `truncate` messages sent to the editor for one
+/// channel, checking that every offset is in bounds and on a UTF-8 boundary.
+#[derive(Debug, Default)]
+struct EditorStream {
+    text: String,
+}
+
+impl EditorStream {
+    fn apply(&mut self, channel: &str, messages: &[Message]) {
+        for message in messages {
+            let Message::ToEditor(value) = message else {
+                panic!("expected ToEditor message, got {message:?}");
+            };
+            let args = value.args();
+            let matches_channel = match args.first() {
+                Some(Value::Symbol(name) | Value::Str(name)) => name == channel,
+                _ => false,
+            };
+            if !matches_channel {
+                continue;
+            }
+            match value.verb() {
+                Some("append") => {
+                    let added = args[1].as_str().expect("append text");
+                    self.text.push_str(added);
+                }
+                Some("truncate") => {
+                    let size = args[1].as_int().expect("truncate size");
+                    let size = usize::try_from(size).expect("non-negative truncate size");
+                    assert!(
+                        size <= self.text.len(),
+                        "truncate {size} exceeds editor length {} ({:?})",
+                        self.text.len(),
+                        self.text
+                    );
+                    assert!(
+                        self.text.is_char_boundary(size),
+                        "truncate {size} splits UTF-8 character in {:?}",
+                        self.text
+                    );
+                    self.text.truncate(size);
+                }
+                other => panic!("unexpected stream verb {other:?}"),
+            }
+        }
+    }
+}
+
+fn append_msg(channel: &str, text: &str, format: Format) -> Value {
+    let target = match format {
+        Format::Sexp => Value::Symbol(channel.to_owned()),
+        Format::Json => Value::Str(channel.to_owned()),
+    };
+    Value::message("append", vec![target, Value::Str(text.to_owned())], format)
+}
+
+fn truncate_msg(channel: &str, size: usize, format: Format) -> Value {
+    let target = match format {
+        Format::Sexp => Value::Symbol(channel.to_owned()),
+        Format::Json => Value::Str(channel.to_owned()),
+    };
+    Value::message("truncate", vec![target, Value::Int(size as i64)], format)
+}
+
+#[test]
+fn translates_file_line_errors_and_l_lines_across_path_forms() {
+    let new_main = MAIN.replace("Old words.\n", "Old words.\n\nAn added paragraph.\n");
+    let old_ch = "Line one.\n\nLine two.\n\nLine three.\n";
+    let new_ch = "Changed one.\n\nChanged two.\n\nTarget chapter line.\n";
+    let project = Project::new(&[
+        (
+            "sub/main.tex",
+            &new_main.replace("\\input{ch}", "\\input{ch}\n\\input{../shared}"),
+        ),
+        ("sub/ch.tex", new_ch),
+        ("shared.tex", "Shared first.\n\nShared target.\n"),
+        ("extra/late.tex", "Late first.\n\nLate target.\n"),
+    ]);
+    let mut session = project.session_at(
+        "sub/main.tex",
+        &[
+            (
+                "main.tex",
+                &MAIN.replace("\\input{ch}", "\\input{ch}\n\\input{../shared}"),
+            ),
+            ("ch.tex", old_ch),
+            ("../shared.tex", "Old shared.\n\nShared target.\n"),
+            ("extra/late.tex", "Old late.\n\nLate target.\n"),
+        ],
+    );
+    session.set_include_dirs(vec![project.dir.join("extra")]);
+    let mut started = session.start();
+    session.handle_texpresso(sexp("(input-file 3 \"late.tex\")"));
+    started.extend(session.flush());
+
+    let main_wire = project.path("sub/main.tex");
+    let ch_wire = project.path("sub/ch.tex");
+    let shared_wire = project.path("sub/../shared.tex");
+    let late_wire = project.path("sub/late.tex");
+
+    let line_of = |wire: &str, needle: &str| {
+        opened(&started, wire)
+            .unwrap()
+            .lines()
+            .position(|l| l.contains(needle))
+            .unwrap()
+            + 1
+    };
+    let marked_main = line_of(&main_wire, "added paragraph");
+    let marked_ch = line_of(&ch_wire, "Target chapter line");
+    let marked_shared = line_of(&shared_wire, "Shared target");
+    let marked_late = line_of(&late_wire, "Late target");
+    assert!(marked_main > 5);
+
+    // Relative `./main.tex`, absolute wire path, `chapters/../ch.tex`,
+    // `../shared.tex` above the root directory, and `late.tex` found via `-I`.
+    let raw_out = format!(
+        "./main.tex:{marked_main}: Undefined control sequence.\n\
+         l.{marked_main} \\bad\n\
+         {main_wire}:{marked_main}: Missing $ inserted.\n\
+         chapters/../ch.tex:{marked_ch}: Undefined control sequence.\n\
+         l.{marked_ch} \\badch\n\
+         ../shared.tex:{marked_shared}: Extra alignment tab.\n\
+         l.{marked_shared} & x\n\
+         late.tex:{marked_late}: Bad math.\n\
+         l.{marked_late} $x\n"
+    );
+    let expected_out = format!(
+        "./main.tex:5: Undefined control sequence.\n\
+         l.5 \\bad\n\
+         {main_wire}:5: Missing $ inserted.\n\
+         chapters/../ch.tex:5: Undefined control sequence.\n\
+         l.5 \\badch\n\
+         ../shared.tex:3: Extra alignment tab.\n\
+         l.3 & x\n\
+         late.tex:3: Bad math.\n\
+         l.3 $x\n"
+    );
+
+    let mut out_view = EditorStream::default();
+    let out_msgs = session.handle_texpresso(append_msg("out", &raw_out, Format::Sexp));
+    out_view.apply("out", &out_msgs);
+    assert_eq!(out_view.text, expected_out);
+
+    // `log` is tracked independently of `out`.
+    let raw_log = format!("./ch.tex:{marked_ch}: Package foo Error.\nl.{marked_ch} \\foo\n");
+    let mut log_view = EditorStream::default();
+    let log_msgs = session.handle_texpresso(append_msg("log", &raw_log, Format::Sexp));
+    log_view.apply("log", &log_msgs);
+    assert_eq!(log_view.text, "./ch.tex:5: Package foo Error.\nl.5 \\foo\n");
+}
+
+#[test]
+fn leaves_untracked_files_and_uncertain_line_numbers_unchanged() {
+    let new_main = MAIN.replace("Old words.\n", "Old words.\n\nAn added paragraph.\n");
+    let project = Project::new(&[("main.tex", &new_main), ("ch.tex", "x\n")]);
+    let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    let started = session.start();
+    let main_wire = project.path("main.tex");
+    let marked_main = opened(&started, &main_wire)
+        .unwrap()
+        .lines()
+        .position(|l| l.contains("added paragraph"))
+        .unwrap()
+        + 1;
+
+    // Before any file is known, `l.<n>` and `on input line <n>` stay as they are.
+    let unknown = format!(
+        "LaTeX Warning: Reference `a' on page 42 undefined on input line {marked_main}.\n\
+         l.{marked_main} \\bad\n"
+    );
+    let mut view = EditorStream::default();
+    let msgs = session.handle_texpresso(append_msg("out", &unknown, Format::Sexp));
+    view.apply("out", &msgs);
+    assert_eq!(view.text, unknown);
+
+    // Inside `(./main.tex`, an error named for an untracked `.sty` or an
+    // untracked `.tex` outside the project leaves both `file:line:` and its
+    // following `l.<n>` line unchanged, while `on page 42` in a warning for
+    // `main.tex` is never touched.
+    let mixed = format!(
+        "(./main.tex\n\
+         /nix/store/abc-texlive/tex/latex/foo.sty:{marked_main}: Undefined control sequence.\n\
+         l.{marked_main} \\pkgmacro\n\
+         /elsewhere/other.tex:{marked_main}: Undefined control sequence.\n\
+         l.{marked_main} \\othermacro\n\
+         (/nix/store/abc-texlive/tex/latex/bar.sty\n\
+         Package bar Warning: Something on input line {marked_main}.\n\
+         )\n\
+         LaTeX Warning: Reference `sec:a' on page 42 undefined on input line {marked_main}.\n\
+         )\n"
+    );
+    let expected = format!(
+        "(./main.tex\n\
+         /nix/store/abc-texlive/tex/latex/foo.sty:{marked_main}: Undefined control sequence.\n\
+         l.{marked_main} \\pkgmacro\n\
+         /elsewhere/other.tex:{marked_main}: Undefined control sequence.\n\
+         l.{marked_main} \\othermacro\n\
+         (/nix/store/abc-texlive/tex/latex/bar.sty\n\
+         Package bar Warning: Something on input line {marked_main}.\n\
+         )\n\
+         LaTeX Warning: Reference `sec:a' on page 42 undefined on input line 5.\n\
+         )\n"
+    );
+    view.text.clear();
+    let reset = session.handle_texpresso(truncate_msg("out", 0, Format::Sexp));
+    assert_eq!(reset, vec![Message::ToEditor(sexp("(truncate out 0)"))]);
+    let msgs = session.handle_texpresso(append_msg("out", &mixed, Format::Sexp));
+    view.apply("out", &msgs);
+    assert_eq!(view.text, expected);
+}
+
+#[test]
+fn tracks_open_files_across_warnings_box_messages_and_echoed_parens() {
+    let new_main = MAIN.replace(
+        "Old words.\n\\input{ch}\n",
+        "Old words.\n\n\\begin{itemize}\n\\item Added item.\n\\input{ch}\n\\end{itemize}\n",
+    );
+    let old_ch = "One.\n\nTwo.\n";
+    let new_ch = "Changed one.\n\nChanged two.\n\nChapter paragraph.\n";
+    let project = Project::new(&[("main.tex", &new_main), ("ch.tex", new_ch)]);
+    let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", old_ch)]);
+    let started = session.start();
+
+    let main_marked = opened(&started, &project.path("main.tex")).unwrap();
+    let ch_marked = opened(&started, &project.path("ch.tex")).unwrap();
+    let m_begin = main_marked
+        .lines()
+        .position(|l| l.contains("\\begin{itemize}"))
+        .unwrap()
+        + 1;
+    let m_item = main_marked
+        .lines()
+        .position(|l| l.contains("Added item."))
+        .unwrap()
+        + 1;
+    let m_end_doc = main_marked
+        .lines()
+        .position(|l| l.contains("\\end{document}"))
+        .unwrap()
+        + 1;
+    let m_ch = ch_marked
+        .lines()
+        .position(|l| l.contains("Chapter paragraph."))
+        .unwrap()
+        + 1;
+
+    let raw = format!(
+        "This is XeTeX, Version 3.141592653 (TeX Live 2026)\n\
+         (./main.tex\n\
+         (/nix/store/abc/article.cls (/nix/store/abc/size10.clo)) (./main.aux)\n\
+         LaTeX Font Warning: Font shape `OT1/cmr/m/sc' undefined\n\
+         (Font)              using `OT1/cmr/m/n' instead on input line {m_item}.\n\
+         LaTeX Warning: Citation `smith.ab:2024:paper' on page 1 undefined on input line {m_item}.\n\
+         Overfull \\hbox (12.34pt too wide) in paragraph at lines {m_begin}--{m_item}\n\
+         Underfull \\vbox (badness 10000) detected at line {m_item}\n\
+         Package siunitx Warning: Invalid option on line {m_item}.\n\
+         (./ch.tex\n\
+         ! Extra ), or forgotten $.\n\
+         \\macro ->\\left( x\n\
+         \x20                 \\bad\n\
+         l.{m_ch} \\left( \\macro\n\
+         \x20                     )\n\
+         LaTeX Warning: Reference `ch:ref' undefined on input line {m_ch}.\n\
+         ) [1]\n\
+         ./main.tex:{m_end_doc}: LaTeX Error: \\begin{{itemize}} on input line {m_begin} ended by \\end{{document}}.\n\
+         l.{m_end_doc} \\end{{document}}\n\
+         )\n"
+    );
+    let expected = "This is XeTeX, Version 3.141592653 (TeX Live 2026)\n\
+         (./main.tex\n\
+         (/nix/store/abc/article.cls (/nix/store/abc/size10.clo)) (./main.aux)\n\
+         LaTeX Font Warning: Font shape `OT1/cmr/m/sc' undefined\n\
+         (Font)              using `OT1/cmr/m/n' instead on input line 6.\n\
+         LaTeX Warning: Citation `smith.ab:2024:paper' on page 1 undefined on input line 6.\n\
+         Overfull \\hbox (12.34pt too wide) in paragraph at lines 5--6\n\
+         Underfull \\vbox (badness 10000) detected at line 6\n\
+         Package siunitx Warning: Invalid option on line 6.\n\
+         (./ch.tex\n\
+         ! Extra ), or forgotten $.\n\
+         \\macro ->\\left( x\n\
+         \x20                 \\bad\n\
+         l.5 \\left( \\macro\n\
+         \x20                     )\n\
+         LaTeX Warning: Reference `ch:ref' undefined on input line 5.\n\
+         ) [1]\n\
+         ./main.tex:9: LaTeX Error: \\begin{itemize} on input line 5 ended by \\end{document}.\n\
+         l.9 \\end{document}\n\
+         )\n";
+
+    let mut view = EditorStream::default();
+    let msgs = session.handle_texpresso(append_msg("log", &raw, Format::Sexp));
+    view.apply("log", &msgs);
+    assert_eq!(view.text, expected);
+}
+
+#[test]
+fn maps_auxiliary_markup_lines_like_synctex() {
+    let old_main = "\\documentclass{article}\n\\title{Old title}\n\\begin{document}\n\\maketitle\nOld see \\ref{a}.\n\\end{document}\n";
+    let new_main = "\\documentclass{article}\n\\title{New title}\n\\begin{document}\n\\maketitle\nNew see \\ref{b}.\n\\end{document}\n";
+    let project = Project::new(&[("main.tex", new_main)]);
+    let mut session = project.session(&[("main.tex", old_main)]);
+    let started = session.start();
+    let main_wire = project.path("main.tex");
+    let marked = opened(&started, &main_wire).unwrap();
+
+    let aux_lines: Vec<usize> = marked
+        .lines()
+        .enumerate()
+        .filter_map(|(i, line)| line.ends_with("%DIFAUXCMD").then_some(i + 1))
+        .collect();
+    assert!(
+        !aux_lines.is_empty(),
+        "expected %DIFAUXCMD lines in:\n{marked}"
+    );
+
+    for marked_line in aux_lines {
+        let click = Value::message(
+            "synctex",
+            vec![
+                Value::Str(main_wire.clone()),
+                Value::Int(marked_line as i64),
+                Value::Int(0),
+            ],
+            Format::Sexp,
+        );
+        let replies = session.handle_texpresso(click);
+        let [Message::ToEditor(synctex)] = replies.as_slice() else {
+            panic!("expected synctex reply");
+        };
+        let synctex_line = synctex.args()[1].as_int().unwrap();
+
+        let err =
+            format!("./main.tex:{marked_line}: Error on auxiliary line.\nl.{marked_line} x\n");
+        let mut view = EditorStream::default();
+        session.handle_texpresso(truncate_msg("out", 0, Format::Sexp));
+        let msgs = session.handle_texpresso(append_msg("out", &err, Format::Sexp));
+        view.apply("out", &msgs);
+        assert_eq!(
+            view.text,
+            format!("./main.tex:{synctex_line}: Error on auxiliary line.\nl.{synctex_line} x\n")
+        );
+    }
+}
+
+#[test]
+fn handles_split_appends_and_truncates_consistently() {
+    let new_main = MAIN.replace("Old words.\n", "Old words.\n\nAn added paragraph.\n");
+    let old_ch = "One.\n\nTwo.\n";
+    let new_ch = "New one.\n\nNew two.\n\nChapter added.\n";
+    let project = Project::new(&[("main.tex", &new_main), ("ch.tex", new_ch)]);
+    let old_files = [("main.tex", MAIN), ("ch.tex", old_ch)];
+
+    let mut reference = project.session(&old_files);
+    let started = reference.start();
+    let marked_main = opened(&started, &project.path("main.tex"))
+        .unwrap()
+        .lines()
+        .position(|l| l.contains("added paragraph"))
+        .unwrap()
+        + 1;
+    let marked_ch = opened(&started, &project.path("ch.tex"))
+        .unwrap()
+        .lines()
+        .position(|l| l.contains("Chapter added."))
+        .unwrap()
+        + 1;
+    assert!(marked_main >= 10 && marked_ch >= 5);
+
+    let full_raw = format!(
+        "(./main.tex\n\
+         ./main.tex:{marked_main}: Undefined control sequence.\n\
+         l.{marked_main} \\bad\n\
+         LaTeX Warning: Reference `a' undefined on input line {marked_main}.\n\
+         Overfull \\hbox (4pt too wide) in paragraph at lines {marked_main}--{marked_main}\n\
+         (./ch.tex\n\
+         ./ch.tex:{marked_ch}: Missing $ inserted.\n\
+         l.{marked_ch} x_1\n\
+         )\n\
+         LaTeX Warning: Back in main on input line {marked_main}.\n\
+         )\n"
+    );
+    let expected = "(./main.tex\n\
+         ./main.tex:5: Undefined control sequence.\n\
+         l.5 \\bad\n\
+         LaTeX Warning: Reference `a' undefined on input line 5.\n\
+         Overfull \\hbox (4pt too wide) in paragraph at lines 5--5\n\
+         (./ch.tex\n\
+         ./ch.tex:5: Missing $ inserted.\n\
+         l.5 x_1\n\
+         )\n\
+         LaTeX Warning: Back in main on input line 5.\n\
+         )\n";
+
+    let mut ref_view = EditorStream::default();
+    let one_shot = reference.handle_texpresso(append_msg("out", &full_raw, Format::Sexp));
+    ref_view.apply("out", &one_shot);
+    assert_eq!(ref_view.text, expected);
+
+    // Every fixed chunk size (including 1 byte per append, which splits every
+    // file name, colon, `l.` prefix and multi-digit number) must leave the
+    // editor with the exact same text.
+    for step in [1usize, 2, 3, 5, 13] {
+        let mut session = project.session(&old_files);
+        session.start();
+        let mut view = EditorStream::default();
+        for chunk in full_raw.as_bytes().chunks(step) {
+            let text = std::str::from_utf8(chunk).unwrap();
+            let msgs = session.handle_texpresso(append_msg("out", text, Format::Sexp));
+            view.apply("out", &msgs);
+        }
+        assert_eq!(view.text, expected, "mismatch for chunk size {step}");
+    }
+
+    // Truncating at any point in texpresso's raw text (start of file, line
+    // boundary, mid-line after `(./ch.tex`, or right inside the digits of a
+    // rewritten line number) and then appending fresh output must keep the
+    // editor's view consistent.
+    let cut_after_ch_open = full_raw.find("(./ch.tex").unwrap() + "(./ch.tex".len();
+    let cut_mid_number = full_raw.find(&format!("l.{marked_main}")).unwrap() + 3;
+    let cut_after_ch_close = full_raw.find(")\nLaTeX Warning: Back").unwrap() + 2;
+    let follow_up = format!(" \nLaTeX Warning: Fresh warning on input line {marked_ch}.\n");
+
+    for cut in [0, 12, cut_mid_number, cut_after_ch_open, cut_after_ch_close] {
+        let mut session = project.session(&old_files);
+        session.start();
+        let mut view = EditorStream::default();
+        let msgs = session.handle_texpresso(append_msg("out", &full_raw, Format::Sexp));
+        view.apply("out", &msgs);
+
+        let msgs = session.handle_texpresso(truncate_msg("out", cut, Format::Sexp));
+        view.apply("out", &msgs);
+
+        let msgs = session.handle_texpresso(append_msg("out", &follow_up, Format::Sexp));
+        view.apply("out", &msgs);
+
+        // Compare against a fresh session that received `full_raw[..cut]` + `follow_up`.
+        let mut fresh = project.session(&old_files);
+        fresh.start();
+        let mut fresh_view = EditorStream::default();
+        let combined = format!("{}{follow_up}", &full_raw[..cut]);
+        let msgs = fresh.handle_texpresso(append_msg("out", &combined, Format::Sexp));
+        fresh_view.apply("out", &msgs);
+
+        assert_eq!(
+            view.text, fresh_view.text,
+            "mismatch after truncating at raw byte {cut}"
+        );
+    }
+
+    // Truncating on a byte inside a multi-byte UTF-8 character keeps the
+    // editor's text on a valid character boundary without inserting U+FFFD.
+    let mut utf8_session = project.session(&old_files);
+    utf8_session.start();
+    let mut utf8_view = EditorStream::default();
+    let msgs = utf8_session.handle_texpresso(append_msg("out", "é😀", Format::Sexp));
+    utf8_view.apply("out", &msgs);
+    assert_eq!(utf8_view.text, "é😀");
+    let msgs = utf8_session.handle_texpresso(truncate_msg("out", 3, Format::Sexp));
+    utf8_view.apply("out", &msgs);
+    assert_eq!(utf8_view.text, "é");
+    let msgs = utf8_session.handle_texpresso(truncate_msg("out", 1, Format::Sexp));
+    utf8_view.apply("out", &msgs);
+    assert_eq!(utf8_view.text, "");
+}
+
+#[test]
+fn translates_quoted_file_names_with_spaces_and_column_numbers() {
+    let new_ch = "First.\n\nAdded in spaced file.\n";
+    let main = MAIN.replace("\\input{ch}", "\\input{my (1) ch}");
+    let project = Project::new(&[("main.tex", &main), ("my (1) ch.tex", new_ch)]);
+    let mut session = project.session(&[("main.tex", &main), ("my (1) ch.tex", "Old.\n")]);
+    let mut started = session.start();
+    session.handle_texpresso(sexp("(input-file 2 \"my (1) ch.tex\")"));
+    started.extend(session.flush());
+    let ch_wire = project.path("my (1) ch.tex");
+    let marked_ch = opened(&started, &ch_wire)
+        .unwrap()
+        .lines()
+        .position(|l| l.contains("Added in spaced file."))
+        .unwrap()
+        + 1;
+
+    let raw = format!(
+        "(\"./my (1) ch.tex\"\n\
+         \"./my (1) ch.tex\":{marked_ch}:7: Undefined control sequence.\n\
+         l.{marked_ch} \\bad\n\
+         LaTeX Warning: Undefined on input line {marked_ch}.\n\
+         )\n"
+    );
+    let expected = "(\"./my (1) ch.tex\"\n\
+         \"./my (1) ch.tex\":3:7: Undefined control sequence.\n\
+         l.3 \\bad\n\
+         LaTeX Warning: Undefined on input line 3.\n\
+         )\n";
+    let mut view = EditorStream::default();
+    let msgs = session.handle_texpresso(append_msg("out", &raw, Format::Sexp));
+    view.apply("out", &msgs);
+    assert_eq!(view.text, expected);
+}
+
+#[test]
+fn translates_json_and_line_mode_streams() {
+    let new_main = MAIN.replace("Old words.\n", "Old words.\n\nAn added paragraph.\n");
+    let old_ch = "One.\n";
+    let new_ch = "Changed.\n\nSecond chapter paragraph.\n";
+    let project = Project::new(&[("main.tex", &new_main), ("ch.tex", new_ch)]);
+    let mut session = Session::new(
+        &project.dir.join("main.tex"),
+        Box::new(MemoryFiles::from_slice(&[
+            ("main.tex", MAIN),
+            ("ch.tex", old_ch),
+        ])),
+        Options::default(),
+        Format::Json,
+    );
+    let started = session.start();
+    let marked_main = opened(&started, &project.path("main.tex"))
+        .unwrap()
+        .lines()
+        .position(|l| l.contains("added paragraph"))
+        .unwrap()
+        + 1;
+    let marked_ch = opened(&started, &project.path("ch.tex"))
+        .unwrap()
+        .lines()
+        .position(|l| l.contains("Second chapter paragraph."))
+        .unwrap()
+        + 1;
+
+    let lines_msg = json(&format!(
+        r#"["append-lines", "out", "(./main.tex", "(./ch.tex", "./ch.tex:{marked_ch}: Bad.", "l.{marked_ch} \\bad"]"#
+    ));
+    assert_eq!(
+        session.handle_texpresso(lines_msg),
+        vec![Message::ToEditor(json(
+            r#"["append-lines", "out", "(./main.tex", "(./ch.tex", "./ch.tex:3: Bad.", "l.3 \\bad"]"#
+        ))]
+    );
+
+    // Truncating back to 1 line drops `(./ch.tex` and the error lines, so the
+    // active file returns to `main.tex`.
+    let trunc = json(r#"["truncate-lines", "out", 1]"#);
+    assert_eq!(
+        session.handle_texpresso(trunc.clone()),
+        vec![Message::ToEditor(trunc)]
+    );
+    let warning = json(&format!(
+        r#"["append-lines", "out", "LaTeX Warning: Undefined on input line {marked_main}."]"#
+    ));
+    assert_eq!(
+        session.handle_texpresso(warning),
+        vec![Message::ToEditor(json(
+            r#"["append-lines", "out", "LaTeX Warning: Undefined on input line 5."]"#
+        ))]
+    );
+}

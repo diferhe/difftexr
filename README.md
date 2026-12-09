@@ -159,9 +159,14 @@ and style with environment variables:
 | `DIFFTEXR_TIME_LIMIT`  | seconds per preview update across changed files, or `0` for no limit | `2` |
 | `DIFFTEXR_TEXPRESSO`   | the texpresso program to start           | `texpresso` |
 
-Messages in texpresso's log, such as the line of a TeX error, refer to the
-marked-up text, not to the file you edit. The git revision is resolved once at
-startup, so new commits do not shift the baseline during a session.
+Line numbers of TeX errors and warnings in texpresso's output and log are
+translated back to the files you edit, using the file from a `file:line:`
+error or from TeX's `(file ...)` log markers. When difftexr cannot tell which
+file TeX was reading, it leaves the line number as it is. Unbalanced
+parentheses printed by the document, or a long file path that TeX wraps across
+a line break, can make the `(file ...)` nesting wrong. The git revision is
+resolved once at startup, so new commits do not shift the baseline during a
+session.
 
 ## Live preview with other viewers
 

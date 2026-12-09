@@ -16,11 +16,15 @@
 //! * Line numbers in SyncTeX messages refer to the marked-up text on
 //!   texpresso's side and to the real text on the editor's side. The proxy
 //!   translates them in both directions.
+//! * Line numbers of TeX errors and warnings in texpresso's `out` and `log`
+//!   streams are translated back to the real text when the proxy can tell
+//!   which tracked file TeX was reading.
 //!
 //! [`Session`] holds this logic without any input or output, so that it can
 //! be tested on its own.
 
 mod buffer;
+mod log;
 mod run;
 mod wire;
 
@@ -65,6 +69,8 @@ struct Session {
     files: BTreeMap<PathBuf, Tracked>,
     /// Files whose marked-up version must be sent again.
     dirty: BTreeSet<PathBuf>,
+    /// The state of texpresso's `out` and `log` streams.
+    streams: log::Streams,
 }
 
 /// A file whose marked-up version texpresso gets.
@@ -106,6 +112,7 @@ impl Session {
             format,
             files: BTreeMap::new(),
             dirty: BTreeSet::new(),
+            streams: log::Streams::default(),
         }
     }
 
@@ -426,6 +433,12 @@ impl Session {
                 self.dirty.extend(self.files.keys().cloned());
                 vec![Message::ToEditor(message)]
             }
+            Some("append" | "truncate" | "append-lines" | "truncate-lines") => {
+                let mut streams = std::mem::take(&mut self.streams);
+                let messages = streams.handle(message, self.format, self);
+                self.streams = streams;
+                messages
+            }
             _ => vec![Message::ToEditor(message)],
         }
     }
@@ -605,6 +618,31 @@ impl Session {
     fn translate_to_editor(&self, name: &str, marked_line: i64) -> Option<(String, usize)> {
         let (tracked, editor_name) = self.tracked_for_texpresso(name)?;
         Some((editor_name, tracked.real_line(marked_line.max(1) as usize)))
+    }
+}
+
+impl log::Lookup for Session {
+    fn tracked_source(&self, name: &str) -> Option<PathBuf> {
+        if let Some(source) = self.source_of(name)
+            && self.files.contains_key(&source)
+        {
+            return Some(source);
+        }
+        self.files
+            .iter()
+            .find(|(_, tracked)| {
+                tracked.names.contains(name) || tracked.editor_name.as_deref() == Some(name)
+            })
+            .map(|(source, _)| source.clone())
+    }
+
+    fn real_line(&self, source: &Path, marked: usize) -> Option<usize> {
+        if marked == 0 {
+            return None;
+        }
+        self.files
+            .get(source)
+            .map(|tracked| tracked.real_line(marked))
     }
 }
 
