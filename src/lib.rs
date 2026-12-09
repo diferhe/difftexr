@@ -101,8 +101,10 @@ pub enum GraphicsMarkup {
     /// whose file was only renamed gets none.
     #[default]
     NewOnly,
-    /// Like `NewOnly`, and an image whose file changed is shown next to a
-    /// copy of the old one, crossed out (see [`graphics::Graphics::old_images_dir`]).
+    /// This works like `NewOnly`, and also shows a copy of the old image,
+    /// crossed out, next to an image whose file changed or that takes the
+    /// place of an old image under another name (see
+    /// [`graphics::Graphics::old_images_dir`] and the README).
     /// Without a directory for the copies, this behaves like `NewOnly`.
     Both,
     /// Images are not marked, as before figure markup existed.
@@ -266,7 +268,12 @@ pub(crate) fn diff_with_budget(
             .and_then(graphics::usable_directory)
             .filter(|_| options.graphics_markup == GraphicsMarkup::Both);
         differ.set_marks(
-            graphics::pairing::Marks::new(old, new, graphics),
+            graphics::pairing::Marks::new(
+                old,
+                new,
+                graphics,
+                old_images_dir.as_ref().map(|_| budget),
+            ),
             old_images_dir,
         );
     }

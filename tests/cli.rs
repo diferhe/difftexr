@@ -1004,7 +1004,9 @@ fn frames_images_whose_files_changed_since_a_git_revision() {
     let body = &text[text.find("\\begin{document}").unwrap()..];
     assert!(!body.contains("\\DIFgraphicsboth"), "{body}");
 
-    // With one, the old version of the edited image is copied next to it.
+    // With one, the old versions of the edited image and of the image that
+    // was renamed and edited are copied next to it. The image that was only
+    // renamed has none.
     stdout(&difftexr(
         &dir.0,
         &[
@@ -1018,21 +1020,26 @@ fn frames_images_whose_files_changed_since_a_git_revision() {
         ],
     ));
     let text = fs::read_to_string(dir.0.join("out/diff.tex")).unwrap();
-    let copies: Vec<_> = fs::read_dir(dir.0.join("out/difftexr-graphics"))
+    let mut copies: Vec<_> = fs::read_dir(dir.0.join("out/difftexr-graphics"))
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
-    assert_eq!(copies.len(), 1, "{copies:?}");
-    assert_eq!(fs::read_to_string(&copies[0]).unwrap(), "one");
-    let name = copies[0]
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    assert!(
-        text.contains(&format!("\\DIFgraphicsold{{difftexr-graphics/{name}}}")),
-        "{text}"
-    );
+    copies.sort_by_key(|path| fs::read_to_string(path).unwrap());
+    let contents: Vec<_> = copies
+        .iter()
+        .map(|path| fs::read_to_string(path).unwrap())
+        .collect();
+    assert_eq!(contents, ["one", "three"], "{copies:?}");
+    for (copy, new) in copies.iter().zip(["edited", "both-new"]) {
+        let name = copy.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            text.contains(&format!(
+                "\\DIFgraphicsboth{{\\DIFgraphicsold{{difftexr-graphics/{name}}}}}%DIFAUXCMD\n\
+                 \\DIFaddFL{{\\includegraphics{{{new}}}}}"
+            )),
+            "{text}"
+        );
+    }
 
     // A copy with the wrong contents is written again.
     fs::write(&copies[0], "wrong").unwrap();
