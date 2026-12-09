@@ -11,6 +11,9 @@ use std::fmt::Write as _;
 pub enum Value {
     List(Vec<Value>),
     Str(String),
+    /// A quoted s-expression string whose bytes are not valid UTF-8, such as
+    /// half of a split multi-byte character.
+    Bytes(Vec<u8>),
     Int(i64),
     Float(f64),
     /// A bare word such as `open`, `t` or `nil`. In JSON these are strings,
@@ -68,6 +71,23 @@ impl Value {
         match self {
             Value::Str(text) => Some(text),
             _ => None,
+        }
+    }
+
+    pub fn as_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Value::Str(text) => Some(text.as_bytes()),
+            Value::Bytes(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    /// Builds a string value from raw bytes, keeping valid UTF-8 as
+    /// [`Value::Str`] and invalid UTF-8 as [`Value::Bytes`].
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        match String::from_utf8(bytes) {
+            Ok(text) => Self::Str(text),
+            Err(error) => Self::Bytes(error.into_bytes()),
         }
     }
 
@@ -143,14 +163,15 @@ fn print_sexp(value: &Value, out: &mut String) {
         }
         Value::Str(text) => {
             out.push('"');
-            for c in text.chars() {
-                match c {
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    '"' => out.push_str("\\\""),
-                    '\\' => out.push_str("\\\\"),
-                    _ => out.push(c),
+            write_sexp_str(text, out);
+            out.push('"');
+        }
+        Value::Bytes(bytes) => {
+            out.push('"');
+            for chunk in bytes.utf8_chunks() {
+                write_sexp_str(chunk.valid(), out);
+                for &byte in chunk.invalid() {
+                    let _ = write!(out, "\\{byte:03o}");
                 }
             }
             out.push('"');
@@ -162,6 +183,19 @@ fn print_sexp(value: &Value, out: &mut String) {
             let _ = write!(out, "{f:?}");
         }
         Value::Symbol(name) => out.push_str(name),
+    }
+}
+
+fn write_sexp_str(text: &str, out: &mut String) {
+    for c in text.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            _ => out.push(c),
+        }
     }
 }
 
@@ -190,6 +224,7 @@ fn print_json(value: &Value, out: &mut String) {
             out.push(']');
         }
         Value::Str(text) => write_json_str(text, out),
+        Value::Bytes(bytes) => write_json_str(&String::from_utf8_lossy(bytes), out),
         Value::Int(n) => {
             let _ = write!(out, "{n}");
         }
@@ -299,7 +334,7 @@ impl Parser<'_> {
         loop {
             let (_, c) = self.chars.next().ok_or_else(ended)?;
             match c {
-                '"' => return Ok(Value::Str(String::from_utf8_lossy(&bytes).into_owned())),
+                '"' => return Ok(Value::from_bytes(bytes)),
                 '\\' => {
                     let (_, escaped) = self.chars.next().ok_or_else(ended)?;
                     match escaped {
@@ -544,6 +579,10 @@ mod tests {
     fn reads_texpresso_escapes_in_s_expressions() {
         let value = parse(r#"(open "a" "\303\251\x\ y")"#, Format::Sexp).unwrap();
         assert_eq!(value.args()[1].as_str(), Some("éxy"));
+
+        let raw = parse(r#"(append out "\3031")"#, Format::Sexp).unwrap();
+        assert_eq!(raw.args()[1].as_bytes(), Some(&[0xc3, b'1'][..]));
+        assert_eq!(print(&raw, Format::Sexp), r#"(append out "\3031")"#);
     }
 
     #[test]

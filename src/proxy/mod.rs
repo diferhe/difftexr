@@ -168,13 +168,10 @@ impl Session {
                 if args.len() == 2
                     && (self.files.contains_key(&source) || !source.starts_with("..")) =>
             {
-                let Some(data) = args[1].as_str() else {
-                    return vec![Message::ToTexpresso(message)];
-                };
                 let bytes = if verb == "open" {
-                    Some(data.as_bytes().to_vec())
+                    args[1].as_bytes().map(<[u8]>::to_vec)
                 } else {
-                    wire::decode_base64(data)
+                    args[1].as_str().and_then(wire::decode_base64)
                 };
                 let Some(bytes) = bytes else {
                     return vec![Message::ToTexpresso(message)];

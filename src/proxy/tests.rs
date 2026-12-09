@@ -1164,3 +1164,209 @@ fn translates_json_and_line_mode_streams() {
         ))]
     );
 }
+
+#[test]
+fn counts_raw_bytes_across_split_utf8_and_non_utf8_appends() {
+    let new_main = MAIN.replace("Old words.\n", "Old words.\n\nAn added paragraph.\n");
+    let project = Project::new(&[("main.tex", &new_main), ("ch.tex", "x\n")]);
+    let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    let started = session.start();
+    let marked_main = opened(&started, &project.path("main.tex"))
+        .unwrap()
+        .lines()
+        .position(|l| l.contains("added paragraph"))
+        .unwrap()
+        + 1;
+
+    // `é` (`\303\251`, 2 bytes) split across two appends, then truncated to 2
+    // raw bytes, keeps `é`.
+    let mut view = EditorStream::default();
+    let first = session.handle_texpresso(sexp(r#"(append out "\303")"#));
+    view.apply("out", &first);
+    let second = session.handle_texpresso(sexp(r#"(append out "\251X\n")"#));
+    view.apply("out", &second);
+    assert_eq!(view.text, "éX\n");
+    let trunc = session.handle_texpresso(sexp("(truncate out 2)"));
+    view.apply("out", &trunc);
+    assert_eq!(trunc, vec![Message::ToEditor(sexp("(truncate out 2)"))]);
+    assert_eq!(view.text, "é");
+
+    // Multi-byte UTF-8 mixed with rewritten line numbers, split 1 byte at a
+    // time through the s-expression wire parser and printer.
+    let utf8_raw = format!(
+        "(./main.tex\n./main.tex:{marked_main}: Café 😀 error.\nl.{marked_main} \\bad\n)\n"
+    );
+    let utf8_expected = "(./main.tex\n./main.tex:5: Café 😀 error.\nl.5 \\bad\n)\n";
+    for step in [1usize, 2, 3] {
+        let mut chunked = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+        chunked.start();
+        let mut chunked_view = EditorStream::default();
+        for piece in utf8_raw.as_bytes().chunks(step) {
+            let msg = Value::message(
+                "append",
+                vec![
+                    Value::Symbol("out".to_owned()),
+                    Value::from_bytes(piece.to_vec()),
+                ],
+                Format::Sexp,
+            );
+            let wire_line = wire::print(&msg, Format::Sexp);
+            let parsed = wire::parse(&wire_line, Format::Sexp).unwrap();
+            let replies = chunked.handle_texpresso(parsed);
+            chunked_view.apply("out", &replies);
+        }
+        assert_eq!(chunked_view.text, utf8_expected, "step {step}");
+    }
+
+    // Non-UTF-8 Latin-1 bytes (`\351` followed by ASCII) stay 1 byte rather
+    // than growing into a 3-byte replacement character.
+    let mut latin1 = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    latin1.start();
+    let msgs = latin1.handle_texpresso(sexp(&format!(
+        r#"(append out "caf\351\n./main.tex:{marked_main}: Error.\n")"#
+    )));
+    assert_eq!(
+        msgs,
+        vec![Message::ToEditor(sexp(
+            r#"(append out "caf\351\n./main.tex:5: Error.\n")"#
+        ))]
+    );
+    let trunc_first_line = latin1.handle_texpresso(sexp("(truncate out 5)"));
+    assert_eq!(
+        trunc_first_line,
+        vec![Message::ToEditor(sexp("(truncate out 5)"))]
+    );
+}
+
+#[test]
+fn multiline_error_continuations_use_the_errors_file() {
+    let new_main = MAIN.replace(
+        "Old words.\n",
+        "Old words.\n\n\\begin{itemize}\n\\item Added.\n",
+    );
+    let project = Project::new(&[("main.tex", &new_main), ("ch.tex", "x\n")]);
+    let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    let started = session.start();
+    let marked = opened(&started, &project.path("main.tex")).unwrap();
+    let m_begin = marked
+        .lines()
+        .position(|l| l.contains("\\begin{itemize}"))
+        .unwrap()
+        + 1;
+    let m_end = marked
+        .lines()
+        .position(|l| l.contains("\\end{document}"))
+        .unwrap()
+        + 1;
+
+    // With tracked `main.tex` open, a multi-line error from an untracked `.sty`
+    // file must leave `on input line` on its continuation line unchanged too,
+    // and then return to `main.tex` after `l.<n>`.
+    let untracked_err = format!(
+        "(./main.tex\n\
+         /nix/pkg.sty:{m_begin}: LaTeX Error: A long message\n\
+         continued on input line {m_begin}.\n\
+         l.{m_begin} x\n\
+         LaTeX Warning: Back in main on input line {m_begin}.\n\
+         )\n"
+    );
+    let expected_untracked = format!(
+        "(./main.tex\n\
+         /nix/pkg.sty:{m_begin}: LaTeX Error: A long message\n\
+         continued on input line {m_begin}.\n\
+         l.{m_begin} x\n\
+         LaTeX Warning: Back in main on input line 5.\n\
+         )\n"
+    );
+    let mut view = EditorStream::default();
+    let msgs = session.handle_texpresso(append_msg("out", &untracked_err, Format::Sexp));
+    view.apply("out", &msgs);
+    assert_eq!(view.text, expected_untracked);
+
+    // Conversely, a multi-line error for tracked `main.tex` rewrites `on input
+    // line` on its continuation line even when `(./main.tex` was not seen.
+    session.handle_texpresso(truncate_msg("out", 0, Format::Sexp));
+    view.text.clear();
+    let tracked_err = format!(
+        "./main.tex:{m_end}: LaTeX Error: \\begin{{itemize}}\n\
+         continued on input line {m_begin}.\n\
+         l.{m_end} \\end{{document}}\n"
+    );
+    let msgs = session.handle_texpresso(append_msg("out", &tracked_err, Format::Sexp));
+    view.apply("out", &msgs);
+    assert_eq!(
+        view.text,
+        "./main.tex:8: LaTeX Error: \\begin{itemize}\n\
+         continued on input line 5.\n\
+         l.8 \\end{document}\n"
+    );
+}
+
+#[test]
+fn quoted_non_file_parentheses_stay_balanced() {
+    let new_main = MAIN.replace("Old words.\n", "Old words.\n\nAn added paragraph.\n");
+    let project = Project::new(&[("main.tex", &new_main), ("ch.tex", "x\n")]);
+    let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    let started = session.start();
+    let marked_main = opened(&started, &project.path("main.tex"))
+        .unwrap()
+        .lines()
+        .position(|l| l.contains("added paragraph"))
+        .unwrap()
+        + 1;
+
+    // `("hello")` is an ordinary parenthetical remark, not a file, so its `)`
+    // closes it and the next `)` closes `./main.tex`. The warning after that
+    // lies outside `./main.tex` and stays unchanged.
+    let raw = format!(
+        "(./main.tex\n\
+         (\"hello\")\n\
+         )\n\
+         LaTeX Warning: on input line {marked_main}.\n"
+    );
+    let mut view = EditorStream::default();
+    let msgs = session.handle_texpresso(append_msg("out", &raw, Format::Sexp));
+    view.apply("out", &msgs);
+    assert_eq!(view.text, raw);
+}
+
+#[test]
+fn streams_a_long_unfinished_line_in_linear_work() {
+    let new_main = MAIN.replace("Old words.\n", "Old words.\n\nAn added paragraph.\n");
+    let project = Project::new(&[("main.tex", &new_main), ("ch.tex", "x\n")]);
+    let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    let started = session.start();
+    let marked_main = opened(&started, &project.path("main.tex"))
+        .unwrap()
+        .lines()
+        .position(|l| l.contains("added paragraph"))
+        .unwrap()
+        + 1;
+
+    let mut view = EditorStream::default();
+    let msgs = session.handle_texpresso(append_msg("out", "(./main.tex\n", Format::Sexp));
+    view.apply("out", &msgs);
+
+    // 20,000 small appends without a newline: each sends only its new raw
+    // bytes, without rescanning or truncating the growing line.
+    let piece = "0123456789";
+    let repeats = 20_000;
+    for _ in 0..repeats {
+        let msgs = session.handle_texpresso(append_msg("out", piece, Format::Sexp));
+        assert_eq!(
+            msgs,
+            vec![Message::ToEditor(append_msg("out", piece, Format::Sexp))]
+        );
+        view.apply("out", &msgs);
+    }
+
+    let tail = format!(" on input line {marked_main}.\n)\n");
+    let msgs = session.handle_texpresso(append_msg("out", &tail, Format::Sexp));
+    view.apply("out", &msgs);
+
+    let expected = format!(
+        "(./main.tex\n{} on input line 5.\n)\n",
+        piece.repeat(repeats)
+    );
+    assert_eq!(view.text, expected);
+}
