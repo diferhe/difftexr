@@ -616,10 +616,18 @@ struct EditorStream {
 
 impl EditorStream {
     fn apply(&mut self, channel: &str, messages: &[Message]) {
+        self.apply_format(channel, Format::Sexp, messages);
+    }
+
+    /// Serialises each outgoing message in `format`, parses it back as the
+    /// editor would, and applies it to `self.text`.
+    fn apply_format(&mut self, channel: &str, format: Format, messages: &[Message]) {
         for message in messages {
-            let Message::ToEditor(value) = message else {
+            let Message::ToEditor(raw_value) = message else {
                 panic!("expected ToEditor message, got {message:?}");
             };
+            let printed = wire::print(raw_value, format);
+            let value = wire::parse(&printed, format).expect("valid wire message");
             let args = value.args();
             let matches_channel = match args.first() {
                 Some(Value::Symbol(name) | Value::Str(name)) => name == channel,
@@ -1369,4 +1377,86 @@ fn streams_a_long_unfinished_line_in_linear_work() {
         piece.repeat(repeats)
     );
     assert_eq!(view.text, expected);
+}
+
+#[test]
+fn json_streams_count_replacement_characters_after_mid_utf8_truncate() {
+    let project = Project::new(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    let mut session = Session::new(
+        &project.dir.join("main.tex"),
+        Box::new(MemoryFiles::from_slice(&[
+            ("main.tex", MAIN),
+            ("ch.tex", "x\n"),
+        ])),
+        Options::default(),
+        Format::Json,
+    );
+    session.start();
+
+    let mut view = EditorStream::default();
+    for line in [
+        r#"["append", "out", "é\n"]"#,
+        r#"["truncate", "out", 1]"#,
+        r#"["append", "out", "A\n"]"#,
+        r#"["truncate", "out", 3]"#,
+        r#"["append", "out", "Z\n"]"#,
+    ] {
+        let replies = session.handle_texpresso(json(line));
+        view.apply_format("out", Format::Json, &replies);
+    }
+    assert_eq!(view.text, "\u{fffd}A\nZ\n");
+
+    // The same invariant holds on an unfinished line without `\n`.
+    let mut unfinished = EditorStream::default();
+    let replies = session.handle_texpresso(json(r#"["truncate", "out", 0]"#));
+    unfinished.apply_format("out", Format::Json, &replies);
+    for line in [
+        r#"["append", "out", "é"]"#,
+        r#"["truncate", "out", 1]"#,
+        r#"["append", "out", "A"]"#,
+        r#"["append", "out", "B"]"#,
+        r#"["truncate", "out", 2]"#,
+    ] {
+        let replies = session.handle_texpresso(json(line));
+        unfinished.apply_format("out", Format::Json, &replies);
+    }
+    assert_eq!(unfinished.text, "\u{fffd}A");
+}
+
+#[test]
+fn applies_non_utf8_edits_from_the_editor_in_raw_bytes() {
+    let project = Project::new(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    let mut session = project.session(&[("main.tex", MAIN), ("ch.tex", "x\n")]);
+    session.start();
+    let name = project.path("main.tex");
+
+    session.handle_editor(sexp(&format!(
+        "(open \"{name}\" \"\\\\documentclass{{article}}\\n\\\\begin{{document}}\\nOld.\\n\\\\end{{document}}\\n\")"
+    )));
+    assert!(!session.flush().is_empty());
+
+    // `change` with a non-UTF-8 byte (`\351`, 1 raw byte) inserts 5 raw bytes
+    // before `Old.`, so byte offset `start + 5` points right at `Old.`.
+    let body_offset = "\\documentclass{article}\n\\begin{document}\n".len();
+    session.handle_editor(sexp(&format!(
+        r#"(change "{name}" {body_offset} 0 "caf\351 ")"#
+    )));
+    session.handle_editor(sexp(&format!(
+        r#"(change "{name}" {} 4 "New.")"#,
+        body_offset + 5
+    )));
+    let flushed = session.flush();
+    let text = opened(&flushed, &name).expect("updated open message after change");
+    assert!(text.contains("caf\u{fffd} New."), "{text}");
+
+    // `change-lines` and `change-range` accept `Value::Bytes` as well.
+    session.handle_editor(sexp(&format!(r#"(change-lines "{name}" 2 1 "l\351ne\n")"#)));
+    let flushed = session.flush();
+    let text = opened(&flushed, &name).expect("updated open message after change-lines");
+    assert!(text.contains("l\u{fffd}ne"), "{text}");
+
+    session.handle_editor(sexp(&format!(r#"(change-range "{name}" 2 0 2 1 "L\351")"#)));
+    let flushed = session.flush();
+    let text = opened(&flushed, &name).expect("updated open message after change-range");
+    assert!(text.contains("L\u{fffd}"), "{text}");
 }

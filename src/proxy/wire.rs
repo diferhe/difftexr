@@ -67,9 +67,19 @@ impl Value {
         }
     }
 
+    #[cfg(test)]
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Value::Str(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Returns the text of a string value, replacing invalid UTF-8 bytes.
+    pub fn as_lossy_str(&self) -> Option<std::borrow::Cow<'_, str>> {
+        match self {
+            Value::Str(text) => Some(std::borrow::Cow::Borrowed(text)),
+            Value::Bytes(bytes) => Some(String::from_utf8_lossy(bytes)),
             _ => None,
         }
     }
@@ -523,11 +533,11 @@ fn atom(word: &str) -> Value {
 
 /// Decodes standard base64, ignoring whitespace. Returns `None` for invalid
 /// input.
-pub fn decode_base64(text: &str) -> Option<Vec<u8>> {
+pub fn decode_base64(text: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     let mut buffer = 0u32;
     let mut bits = 0;
-    for c in text.bytes() {
+    for &c in text {
         let value = match c {
             b'A'..=b'Z' => c - b'A',
             b'a'..=b'z' => c - b'a' + 26,
@@ -607,9 +617,9 @@ mod tests {
 
     #[test]
     fn decodes_base64() {
-        assert_eq!(decode_base64("aGVsbG8=").unwrap(), b"hello");
-        assert_eq!(decode_base64("aGVs\nbG8h").unwrap(), b"hello!");
-        assert!(decode_base64("a*b").is_none());
+        assert_eq!(decode_base64(b"aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(decode_base64(b"aGVs\nbG8h").unwrap(), b"hello!");
+        assert!(decode_base64(b"a*b").is_none());
     }
 
     #[test]

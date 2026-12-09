@@ -20,7 +20,7 @@ impl Buffer {
 
     /// `(change path offset length data)`: replaces `length` bytes from byte
     /// `offset`. Returns false, and changes nothing, if the range is invalid.
-    pub fn change(&mut self, offset: i64, length: i64, data: &str) -> bool {
+    pub fn change(&mut self, offset: i64, length: i64, data: &[u8]) -> bool {
         match (usize::try_from(offset), usize::try_from(length)) {
             (Ok(offset), Ok(length)) => self.replace(offset, length, data),
             _ => false,
@@ -32,7 +32,7 @@ impl Buffer {
     /// texpresso, a negative line counts as line 0, a count of 0 or less
     /// inserts without removing, and the count may run one line past the
     /// end, for an edit at a last line without a line break.
-    pub fn change_lines(&mut self, line: i64, count: i64, data: &str) -> bool {
+    pub fn change_lines(&mut self, line: i64, count: i64, data: &[u8]) -> bool {
         let Some(start) = self.line_start(0, line.max(0) as usize) else {
             return false;
         };
@@ -60,7 +60,7 @@ impl Buffer {
         start_column: i64,
         end_line: i64,
         end_column: i64,
-        data: &str,
+        data: &[u8],
     ) -> bool {
         let (Ok(start_line), Ok(end_line), Ok(start_column), Ok(end_column)) = (
             usize::try_from(start_line),
@@ -91,10 +91,10 @@ impl Buffer {
         self.replace(start, end - start, data)
     }
 
-    fn replace(&mut self, offset: usize, length: usize, data: &str) -> bool {
+    fn replace(&mut self, offset: usize, length: usize, data: &[u8]) -> bool {
         match offset.checked_add(length) {
             Some(end) if end <= self.bytes.len() => {
-                self.bytes.splice(offset..end, data.bytes());
+                self.bytes.splice(offset..end, data.iter().copied());
                 true
             }
             _ => false,
@@ -162,47 +162,47 @@ mod tests {
     #[test]
     fn changes_bytes() {
         let mut b = buffer("hello world");
-        assert!(b.change(6, 5, "there"));
+        assert!(b.change(6, 5, b"there"));
         assert_eq!(b.text(), "hello there");
-        assert!(!b.change(20, 1, "x"));
-        assert!(!b.change(-1, 1, "x"));
+        assert!(!b.change(20, 1, b"x"));
+        assert!(!b.change(-1, 1, b"x"));
     }
 
     #[test]
     fn changes_lines() {
         let mut b = buffer("a\nb\nc\n");
-        assert!(b.change_lines(1, 1, "B1\nB2\n"));
+        assert!(b.change_lines(1, 1, b"B1\nB2\n"));
         assert_eq!(b.text(), "a\nB1\nB2\nc\n");
         // A count of 0 or less inserts before the line.
-        assert!(b.change_lines(0, -1, "top\n"));
+        assert!(b.change_lines(0, -1, b"top\n"));
         assert_eq!(b.text(), "top\na\nB1\nB2\nc\n");
-        assert!(!b.change_lines(9, 1, "x"));
+        assert!(!b.change_lines(9, 1, b"x"));
     }
 
     #[test]
     fn changes_ranges_in_utf16_columns() {
         // "é" is one UTF-16 code unit and "😀" two.
         let mut b = buffer("aé😀b\nsecond\n");
-        assert!(b.change_range(0, 4, 1, 2, "X"));
+        assert!(b.change_range(0, 4, 1, 2, b"X"));
         assert_eq!(b.text(), "aé😀Xcond\n");
-        assert!(!b.change_range(1, 0, 0, 0, ""), "end before start");
+        assert!(!b.change_range(1, 0, 0, 0, b""), "end before start");
     }
 
     #[test]
     fn columns_stop_at_the_end_of_the_line() {
         let mut b = buffer("a\nb");
-        assert!(!b.change_range(0, 2, 0, 3, "X"));
+        assert!(!b.change_range(0, 2, 0, 3, b"X"));
         // The position just before the line break is valid.
-        assert!(b.change_range(0, 1, 0, 1, "X"));
+        assert!(b.change_range(0, 1, 0, 1, b"X"));
         assert_eq!(b.text(), "aX\nb");
     }
 
     #[test]
     fn rejects_negative_and_overflowing_line_ranges() {
         let mut b = buffer("one\ntwo\nthree\n");
-        assert!(!b.change_range(-1, 0, 0, 1, "X"));
-        assert!(!b.change_range(-1, 0, i64::MAX, 0, "X"));
-        assert!(!b.change_range(0, 0, -1, 0, "X"));
+        assert!(!b.change_range(-1, 0, 0, 1, b"X"));
+        assert!(!b.change_range(-1, 0, i64::MAX, 0, b"X"));
+        assert!(!b.change_range(0, 0, -1, 0, b"X"));
         assert_eq!(b.text(), "one\ntwo\nthree\n");
     }
 }

@@ -144,7 +144,12 @@ impl Streams {
 struct ByteStream {
     /// Raw bytes received from texpresso.
     raw: Vec<u8>,
-    /// Bytes currently held by the editor.
+    /// How many bytes of `raw` are currently represented in `sent`. This trails
+    /// `raw.len()` by 1 to 3 bytes when `raw` ends in an incomplete UTF-8
+    /// character.
+    sent_raw_end: usize,
+    /// Bytes currently held by the editor, in the wire encoding of the session
+    /// format.
     sent: Vec<u8>,
     /// Completed lines (ending in `\n`) in `raw`.
     done: Vec<DoneLine>,
@@ -172,16 +177,16 @@ impl ByteStream {
 
         // An unfinished line is sent raw until its `\n` arrives, so an append
         // without `\n` only checks whether new complete bytes are ready after
-        // what was already sent.
+        // `self.sent_raw_end`.
         if !chunk.contains(&b'\n') {
             let raw_pos = self.done.last().map_or(0, |line| line.raw_end);
-            let base_sent = self.done.last().map_or(0, |line| line.sent_end);
-            let sent_raw_end = raw_pos + (self.sent.len() - base_sent);
             let ready_end = self.raw.len() - trailing_incomplete_utf8(&self.raw[raw_pos..]);
-            if ready_end <= sent_raw_end {
+            if ready_end <= self.sent_raw_end {
                 return Vec::new();
             }
-            let added = self.raw[sent_raw_end..ready_end].to_vec();
+            let added =
+                wire_bytes_for_format(self.raw[self.sent_raw_end..ready_end].to_vec(), format);
+            self.sent_raw_end = ready_end;
             self.sent.extend_from_slice(&added);
             return vec![Message::ToEditor(Value::message(
                 "append",
@@ -230,7 +235,8 @@ impl ByteStream {
         while let Some(rel_nl) = self.raw[raw_pos..].iter().position(|&b| b == b'\n') {
             let raw_end = raw_pos + rel_nl + 1;
             let translated = rewrite_line(&self.raw[raw_pos..raw_end], &mut state, lookup);
-            new_tail.extend_from_slice(&translated);
+            let encoded = wire_bytes_for_format(translated, format);
+            new_tail.extend_from_slice(&encoded);
             self.done.push(DoneLine {
                 raw_end,
                 sent_end: base_sent + new_tail.len(),
@@ -238,11 +244,16 @@ impl ByteStream {
             });
             raw_pos = raw_end;
         }
-        if raw_pos < self.raw.len() {
+        let ready_end = if raw_pos < self.raw.len() {
             let unfinished = &self.raw[raw_pos..];
             let ready = unfinished.len() - trailing_incomplete_utf8(unfinished);
-            new_tail.extend_from_slice(&unfinished[..ready]);
-        }
+            let encoded = wire_bytes_for_format(unfinished[..ready].to_vec(), format);
+            new_tail.extend_from_slice(&encoded);
+            raw_pos + ready
+        } else {
+            raw_pos
+        };
+        self.sent_raw_end = ready_end;
 
         let old_tail = &self.sent[base_sent..];
         let local_common = common_byte_prefix(old_tail, &new_tail);
@@ -291,8 +302,9 @@ impl LineStream {
         for item in lines {
             let line = item.as_bytes().expect("checked by caller");
             let translated = rewrite_line(line, &mut state, lookup);
+            let encoded = wire_bytes_for_format(translated, format);
             self.states.push(state.clone());
-            args.push(Value::from_bytes(translated));
+            args.push(Value::from_bytes(encoded));
         }
         vec![Message::ToEditor(Value::message(
             "append-lines",
@@ -306,6 +318,22 @@ impl LineStream {
             .unwrap_or(usize::MAX)
             .min(self.states.len());
         self.states.truncate(keep);
+    }
+}
+
+/// Returns the exact bytes that the editor receives when `bytes` are sent in
+/// `format`. S-expressions carry raw non-UTF-8 bytes through octal escapes,
+/// whereas JSON strings replace invalid UTF-8 sequences with U+FFFD (three
+/// bytes).
+fn wire_bytes_for_format(bytes: Vec<u8>, format: Format) -> Vec<u8> {
+    match format {
+        Format::Sexp => bytes,
+        Format::Json => match String::from_utf8(bytes) {
+            Ok(text) => text.into_bytes(),
+            Err(error) => String::from_utf8_lossy(error.as_bytes())
+                .into_owned()
+                .into_bytes(),
+        },
     }
 }
 
@@ -578,9 +606,8 @@ fn try_file_line(body: &[u8], state: &mut StreamState, lookup: &impl Lookup) -> 
             Some(inner) => (inner, true),
             None => (raw_file, false),
         };
-        if let Ok(clean_str) = std::str::from_utf8(clean_file)
-            && let Some(source) = lookup.tracked_source(clean_str)
-        {
+        let clean_str = String::from_utf8_lossy(clean_file);
+        if let Some(source) = lookup.tracked_source(&clean_str) {
             state.pending_error = Some(Some(source.clone()));
             let number = &body[after1..colon2];
             let mapped = parse_usize(number).and_then(|marked| lookup.real_line(&source, marked));
@@ -869,9 +896,8 @@ fn classify_paren_file(name: &[u8], lookup: &impl Lookup) -> Paren {
     if name.is_empty() {
         return Paren::Other;
     }
-    if let Ok(name_str) = std::str::from_utf8(name)
-        && let Some(source) = lookup.tracked_source(name_str)
-    {
+    let name_str = String::from_utf8_lossy(name);
+    if let Some(source) = lookup.tracked_source(&name_str) {
         return Paren::File(Some(source));
     }
     if looks_like_tex_file(name) {
