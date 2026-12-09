@@ -5,8 +5,8 @@
 # The script makes an old and a new version of a document. Every paragraph
 # has a sentence with a changed word and a reference to a section. Every
 # fifth paragraph also has an equation with a changed term, every seventh a
-# changed citation, and every tenth a figure, whose image file changes in
-# every other figure. Each case runs difftexr with one feature switched on and
+# changed citation, and every tenth a figure. The image file of every other
+# figure changes. Each case runs difftexr with one feature switched on and
 # then compiles its output once, in rounds in which every case takes a turn.
 # The baseline compares images as text only, so that each case shows what
 # its feature adds. Each round also compiles the new version of every
@@ -57,8 +57,8 @@ if [[ -n $results ]]; then results=$(realpath "$results"); fi
 if [[ -n $keep ]]; then
   mkdir -p "$keep"
   work=$(realpath "$keep")
-  # A directory of an earlier run starts afresh, so that no file or time of
-  # that run is counted again.
+  # The files of an earlier run are removed from the directory, so that none
+  # of its files or times are counted again.
   rm -rf "$work/old" "$work/new" "$work/repo" "$work/times"
 else
   work=$(mktemp -d)
@@ -222,10 +222,11 @@ timed() {
   awk -v s="$start" -v e="$end" 'BEGIN { printf "%.3f\n", (e - s) * 1000 }' >> "$2"
 }
 
-# The cases take turns: each round runs every case once. A slower moment
-# of the machine then slows all cases alike, instead of the cases that run
-# in it. The first round is not timed: it fills the caches of the system
-# and writes the auxiliary files that pdflatex reads in later rounds.
+# The cases take turns: each round runs every case once. If the machine is
+# slower for a while, all cases are then slowed alike, and not only the
+# cases that run in that time. The first round is not timed. It fills the
+# caches of the system and writes the auxiliary files that pdflatex reads in
+# later rounds.
 mkdir -p "$work/times"
 for ((round = 0; round <= runs; round++)); do
   echo "bench.sh: round $round of $runs" >&2
@@ -255,7 +256,7 @@ done
 # --- The table ---------------------------------------------------------------
 
 # Prints the median and the shortest of the times in file $1, separated by
-# a space. Both depend less on other work of the machine than the mean.
+# a space. Both depend less on other work on the machine than the mean.
 timing() {
   sort -n "$1" | awk '{ t[NR] = $1 } END {
     median = NR % 2 ? t[(NR + 1) / 2] : (t[NR / 2] + t[NR / 2 + 1]) / 2
@@ -279,11 +280,12 @@ table() {
   echo "- difftexr: $("$difftexr" --version 2> /dev/null || echo unknown)"
   echo "- pdfTeX: $(pdflatex --version | head -n 1)"
   echo "- Machine: $(uname -sm), $(nproc) processors"
-  echo "- Document: $paragraphs paragraphs, $((paragraphs / 10)) figures; $runs timed rounds"
+  echo "- Document: $paragraphs paragraphs, $((paragraphs / 10)) figures"
+  echo "- Rounds: $runs timed rounds"
   echo
   echo "Times are those of the fastest run, with the median in brackets. Other"
-  echo "work of the machine can only slow a run down, so the fastest run says best"
-  echo "what a feature costs. The change compares the fastest runs with the"
+  echo "work on the machine can only slow a run down, so the fastest run shows"
+  echo "best what a feature costs. The change compares the fastest runs with the"
   echo "baseline. Each round runs every case once."
   echo
   echo "The source column gives the time that pdflatex takes for the new version"

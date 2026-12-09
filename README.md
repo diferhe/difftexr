@@ -335,10 +335,11 @@ with each feature of the command line, and writes a Markdown table to
 `bench.md`. It makes an old and a new version of a document with changed
 words, equations, citations, references and images, and compares them once
 for each case, such as `--style cfont`, `--graphics-markup both` or `--git`.
-Each case is compared with a baseline that compares images as text only. The
-cases take turns in rounds, and the table shows the fastest run of each, with
-the median in brackets, since other work of the machine can only slow a run
-down. `-n` sets the number of paragraphs (300 by default) and `-r` the number
+Each case is compared with a baseline that compares images as text only, and
+its diff output with the new version of the document compiled without a
+diff. The cases take turns in rounds. The table shows the fastest run of
+each, with the median in brackets, because other work on the machine can
+only slow a run down. `-n` sets the number of paragraphs (300 by default) and `-r` the number
 of rounds (7 by default). In the development shell, run
 `DIFFTEXR=target/release/difftexr bash scripts/bench.sh` instead.
 
