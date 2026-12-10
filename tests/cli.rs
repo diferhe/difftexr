@@ -1435,17 +1435,62 @@ fn log_subcommand_rewrites_in_place_supports_map_flag_and_preserves_non_utf8() {
         String::from_utf8_lossy(&build_rewritten)
     );
 
-    // When `paper.v2.tex` and its map are regenerated after the log was written,
-    // `difftexr log` refuses the stale log (both fresh and already rewritten).
+    // Rerunning the same `difftexr -o` command when nothing changed leaves
+    // `paper.v2.tex` and `paper.v2.difftexr-map` untouched, so a build tool
+    // that skips recompiling keeps a valid log that `difftexr log` accepts.
     let older = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    let set_mtime = |path: &Path, time: std::time::SystemTime| {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    };
+    let tex_path = dir.0.join("paper.v2.tex");
+    let map_path = dir.0.join("paper.v2.difftexr-map");
+    let rerun_log = dir.0.join("rerun.log");
+    fs::write(&rerun_log, &raw_log).unwrap();
+    set_mtime(&tex_path, older);
+    set_mtime(&map_path, older);
+    set_mtime(&rerun_log, older);
+    stdout(&difftexr(
+        &dir.0,
+        &[
+            "--flatten",
+            "old/main.tex",
+            "new/main.tex",
+            "-o",
+            "paper.v2.tex",
+        ],
+    ));
+    assert_eq!(fs::metadata(&tex_path).unwrap().modified().unwrap(), older);
+    assert_eq!(fs::metadata(&map_path).unwrap().modified().unwrap(), older);
+    stdout(&difftexr(
+        &dir.0,
+        &["log", "rerun.log", "--map", "paper.v2.difftexr-map"],
+    ));
+
+    // When `paper.v2.tex` and its map actually change and become newer than
+    // the log by more than two seconds, `difftexr log` refuses the stale log
+    // (both fresh and already rewritten).
+    dir.write(
+        "new/ch/intro.tex",
+        "New one.\n\nNew two.\n\nTarget chapter line.\n\nExtra line.\n",
+    );
+    stdout(&difftexr(
+        &dir.0,
+        &[
+            "--flatten",
+            "old/main.tex",
+            "new/main.tex",
+            "-o",
+            "paper.v2.tex",
+        ],
+    ));
     let stale_fresh = dir.0.join("stale.log");
     fs::write(&stale_fresh, &raw_log).unwrap();
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&stale_fresh)
-        .unwrap()
-        .set_modified(older)
-        .unwrap();
+    set_mtime(&stale_fresh, older);
     let refused_stale = difftexr(
         &dir.0,
         &["log", "stale.log", "--map", "paper.v2.difftexr-map"],
@@ -1455,12 +1500,7 @@ fn log_subcommand_rewrites_in_place_supports_map_flag_and_preserves_non_utf8() {
     assert!(stale_msg.contains("newer than"), "{stale_msg}");
     assert_eq!(fs::read(&stale_fresh).unwrap(), raw_log);
 
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&log_path)
-        .unwrap()
-        .set_modified(older)
-        .unwrap();
+    set_mtime(&log_path, older);
     let refused_rewritten_stale = difftexr(&dir.0, &["log", "paper.v2.log"]);
     assert!(!refused_rewritten_stale.status.success());
     let rewritten_stale_msg = String::from_utf8_lossy(&refused_rewritten_stale.stderr);

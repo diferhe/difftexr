@@ -831,15 +831,21 @@ fn rewrite_log(file: &Path, map: Option<&Path>) -> Result<()> {
 
 /// Writes `text` to a temporary file next to `path` and then renames it, so
 /// that a program reading `path` never sees a half-written file. When `path`
-/// already exists as a file, its permissions are kept.
+/// already exists as a file, its permissions are kept, and if it already holds
+/// the exact same bytes, it is left untouched without updating its timestamp.
 fn write_atomically(path: &Path, text: &[u8]) -> Result<()> {
     let name = path
         .file_name()
         .context("the output path has no file name")?;
-    let existing_permissions = fs::metadata(path)
-        .ok()
-        .filter(fs::Metadata::is_file)
-        .map(|m| m.permissions());
+    let existing_metadata = fs::metadata(path).ok().filter(fs::Metadata::is_file);
+    if existing_metadata
+        .as_ref()
+        .is_some_and(|m| m.len() == text.len() as u64)
+        && fs::read(path).is_ok_and(|existing| existing == text)
+    {
+        return Ok(());
+    }
+    let existing_permissions = existing_metadata.map(|m| m.permissions());
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let temporary = path.with_file_name(format!(
         ".{}.{}.{}.difftexr-tmp",
@@ -1358,5 +1364,37 @@ mod tests {
         let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn write_atomically_leaves_unchanged_file_untouched() {
+        let dir =
+            std::env::temp_dir().join(format!("difftexr-unchanged-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("same.tex");
+        fs::write(&target, b"same contents").unwrap();
+        let older = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&target)
+            .unwrap()
+            .set_modified(older)
+            .unwrap();
+        #[cfg(unix)]
+        let ino_before = {
+            use std::os::unix::fs::MetadataExt;
+            fs::metadata(&target).unwrap().ino()
+        };
+
+        write_atomically(&target, b"same contents").unwrap();
+        let mtime_after = fs::metadata(&target).unwrap().modified().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(fs::metadata(&target).unwrap().ino(), ino_before);
+        }
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(mtime_after, older);
     }
 }

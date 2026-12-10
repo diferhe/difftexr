@@ -144,10 +144,15 @@ an error, so run `difftexr log` even when `pdflatex` exits with a non-zero
 status. Like `difftexr synctex`, `difftexr log` rewrites the file in place
 (keeping its permissions) because compiling replaces `diff.log` on every run
 and editors look for it at that path. Running `difftexr log` again on an
-already rewritten log leaves the file untouched. If `diff.tex` or
-`diff.difftexr-map` is newer than `diff.log`, for example after `--watch`
-writes a new output before `pdflatex` runs again, `difftexr log` refuses to
-translate the stale log until `diff.tex` is compiled again.
+already rewritten log leaves the file untouched. `difftexr -o` also leaves
+`diff.tex` and `diff.difftexr-map` untouched when their bytes do not change, so
+rerunning `difftexr` without changes does not advance their timestamps. If
+`diff.tex` or `diff.difftexr-map` is newer than `diff.log` by more than two
+seconds, for example after `--watch` writes a new output before `pdflatex` runs
+again, `difftexr log` refuses to translate the stale log until `diff.tex` is
+compiled again. The two-second margin allows for file systems with coarse
+timestamps, so regenerating `diff.tex` within two seconds after compiling is
+not detected.
 
 Only entries that refer to `diff.tex` change. Packages and other files stay as
 they are. Lines of `diff.tex` that come from deleted text or markup map to the

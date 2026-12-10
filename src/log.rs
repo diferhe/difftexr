@@ -34,13 +34,16 @@
 //!   at `diff.tex` rather than at the main file.
 //!
 //! [`check_freshness`] refuses a log file when the line map or the generated
-//! document is newer than the log, so that an old log is not translated with a
-//! map written after the last compilation.
+//! document is newer than the log by more than [`FRESHNESS_TOLERANCE`] (two
+//! seconds), so that an old log is not translated with a map written after the
+//! last compilation. The two-second margin allows for file systems with coarse
+//! modification times, with the limit that regenerating `diff.tex` within two
+//! seconds after compiling is not detected by timestamps alone.
 //!
-//! This tracking has three limits. TeX does not escape parentheses in its log,
-//! so unbalanced parentheses printed by `\typeout` or `\message` can throw off
-//! the `(file ...)` nesting. A file path or line-number phrase that TeX wraps
-//! across a 79-column line break is not recognised. Finally, when an
+//! This tracking has three further limits. TeX does not escape parentheses in
+//! its log, so unbalanced parentheses printed by `\typeout` or `\message` can
+//! throw off the `(file ...)` nesting. A file path or line-number phrase that
+//! TeX wraps across a 79-column line break is not recognised. Finally, when an
 //! environment is opened in one file and reported as unclosed in another file,
 //! the `on input line` number of `\begin` is mapped with the file of the error
 //! in `difftexr texpresso`, or kept pointing at `diff.tex` in `difftexr log`
@@ -50,6 +53,7 @@ use std::cell::Cell;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use crate::project::tidy;
 use crate::synctex::LineMap;
@@ -98,15 +102,31 @@ pub(crate) trait Lookup {
     /// line of `source`.
     fn real_line(&self, source: &Path, marked: usize) -> Option<usize>;
 
+    /// Maps a 1-based marked-up line range `start..=end` in an inline phrase to
+    /// the corresponding 1-based lines of `source`.
+    fn real_line_range(&self, source: &Path, start: usize, end: usize) -> Option<(usize, usize)> {
+        let r1 = self.real_line(source, start);
+        let r2 = self.real_line(source, end);
+        r1.zip(r2)
+    }
+
     /// Records that a line number in a tracked diagnostic could not be parsed.
     fn unmapped_number(&self) {}
 }
 
-/// Checks that `log_file` is not older than `map_file` or `map.output`.
+/// How much newer the line map or generated `.tex` file may be than the `.log`
+/// file before [`check_freshness`] treats the log as stale. Two seconds covers
+/// file systems that round modification times to whole or two-second ticks.
+const FRESHNESS_TOLERANCE: Duration = Duration::from_secs(2);
+
+/// Checks that `map_file` and `map.output` are not newer than `log_file` by
+/// more than [`FRESHNESS_TOLERANCE`] (two seconds).
 ///
 /// If `difftexr -o` or `difftexr --watch` updates `diff.tex` and its line map
 /// after TeX last compiled `diff.tex`, translating the older log with the new
-/// map would give wrong line numbers.
+/// map would give wrong line numbers. Allowing up to two seconds avoids false
+/// refusals across file systems with coarse timestamp precision, at the cost of
+/// not catching a regeneration that happens within two seconds after compiling.
 pub fn check_freshness(log_file: &Path, map_file: &Path, map: &LineMap) -> Result<(), String> {
     let log_mtime = fs::metadata(log_file)
         .and_then(|m| m.modified())
@@ -124,7 +144,7 @@ pub fn check_freshness(log_file: &Path, map_file: &Path, map: &LineMap) -> Resul
                 map_file.display()
             )
         })?;
-    if map_mtime > log_mtime {
+    if is_newer_past_tolerance(map_mtime, log_mtime) {
         return Err(format!(
             "the line map {} is newer than {}, so compile {} again first",
             map_file.display(),
@@ -133,7 +153,7 @@ pub fn check_freshness(log_file: &Path, map_file: &Path, map: &LineMap) -> Resul
         ));
     }
     if let Ok(output_mtime) = fs::metadata(&map.output).and_then(|m| m.modified())
-        && output_mtime > log_mtime
+        && is_newer_past_tolerance(output_mtime, log_mtime)
     {
         return Err(format!(
             "{} is newer than {}, so compile it again first",
@@ -142,6 +162,12 @@ pub fn check_freshness(log_file: &Path, map_file: &Path, map: &LineMap) -> Resul
         ));
     }
     Ok(())
+}
+
+fn is_newer_past_tolerance(candidate: SystemTime, reference: SystemTime) -> bool {
+    candidate
+        .duration_since(reference)
+        .is_ok_and(|delta| delta > FRESHNESS_TOLERANCE)
 }
 
 /// Rewrites a TeX `.log` file so that errors and warnings in the generated
@@ -354,6 +380,23 @@ impl Lookup for MapLookup<'_> {
     fn real_line(&self, source: &Path, marked: usize) -> Option<usize> {
         let (file_idx, real) = self.locate(marked)?;
         (self.map.files[file_idx] == source).then_some(real)
+    }
+
+    fn real_line_range(&self, source: &Path, start: usize, end: usize) -> Option<(usize, usize)> {
+        let r1 = self.real_line(source, start)?;
+        let r2 = self.real_line(source, end)?;
+        let (lo, hi) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        for marked in lo..=hi {
+            let (file_idx, _) = self.locate(marked)?;
+            if self.map.files[file_idx] != source {
+                return None;
+            }
+        }
+        Some((r1, r2))
     }
 }
 
@@ -702,6 +745,23 @@ impl Lookup for ProbeLookup<'_> {
 
     fn real_line(&self, _source: &Path, marked: usize) -> Option<usize> {
         self.record_line(marked)
+    }
+
+    fn real_line_range(&self, _source: &Path, start: usize, end: usize) -> Option<(usize, usize)> {
+        let r1 = self.record_line(start);
+        let r2 = self.record_line(end);
+        let (Some(r1), Some(r2)) = (r1, r2) else {
+            return None;
+        };
+        let (lo, hi) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        for marked in lo..=hi {
+            let _ = self.record_line(marked);
+        }
+        (!self.unmapped_or_conflict.get()).then_some((r1, r2))
     }
 
     fn unmapped_number(&self) {
@@ -1297,11 +1357,9 @@ fn match_inline_phrase(
                 let n2 = &tail2[..d2];
                 let consumed = prefix.len() + d1 + sep.len() + d2;
                 let replacement = active_file.and_then(|source| {
-                    let r1 = map_digits(n1, source, lookup);
-                    let r2 = map_digits(n2, source, lookup);
-                    let (Some(r1), Some(r2)) = (r1, r2) else {
-                        return None;
-                    };
+                    let m1 = parse_digits(n1, lookup);
+                    let m2 = parse_digits(n2, lookup);
+                    let (r1, r2) = lookup.real_line_range(source, m1?, m2?)?;
                     let mut buf = Vec::with_capacity(consumed + 4);
                     write_ascii_decimal(&mut buf, prefix, r1);
                     buf.extend_from_slice(sep);
@@ -1354,11 +1412,16 @@ fn match_inline_phrase(
     None
 }
 
-fn map_digits(digits: &[u8], source: &Path, lookup: &impl Lookup) -> Option<usize> {
-    let Some(marked) = parse_usize(digits) else {
+fn parse_digits(digits: &[u8], lookup: &impl Lookup) -> Option<usize> {
+    let parsed = parse_usize(digits);
+    if parsed.is_none() {
         lookup.unmapped_number();
-        return None;
-    };
+    }
+    parsed
+}
+
+fn map_digits(digits: &[u8], source: &Path, lookup: &impl Lookup) -> Option<usize> {
+    let marked = parse_digits(digits, lookup)?;
     lookup.real_line(source, marked)
 }
 
@@ -1641,6 +1704,7 @@ LaTeX Warning: Still in intro on input line 4.\n\
     #[test]
     fn wraps_unclear_cross_file_and_out_of_range_numbers_in_generated_file_marker() {
         // Lines 7--8 cross from ch/intro.tex into ch/methods.tex.
+        // Lines 3--10 start and end in main.tex while crossing both chapters.
         // Line 5 (`\begin{itemize}`) is in ch/intro.tex while `l.10` is in main.tex.
         // Line 999 is beyond the end of the line map.
         // Each unmapped block inside `(./diff.tex` is wrapped in `(/work/diff.tex`
@@ -1650,6 +1714,7 @@ LaTeX Warning: Still in intro on input line 4.\n\
 LaTeX Warning: Before root open on input line 5.\n\
 (./diff.tex\n\
 Overfull \\hbox (4.0pt too wide) in paragraph at lines 7--8\n\
+Overfull \\hbox (6.0pt too wide) in paragraph at lines 3--10\n\
 ! LaTeX Error: \\begin{itemize} on input line 5 ended by \\end{document}.\n\
 l.10 \\end{document}\n\
 ./diff.tex:999: Stale error.\n\
@@ -1665,6 +1730,7 @@ LaTeX Warning: Before root open on input line 5.\n\
 (/work/new/main.tex\n\
 (/work/diff.tex\n\
 Overfull \\hbox (4.0pt too wide) in paragraph at lines 7--8\n\
+Overfull \\hbox (6.0pt too wide) in paragraph at lines 3--10\n\
 ! LaTeX Error: \\begin{itemize} on input line 5 ended by \\end{document}.\n\
 l.10 \\end{document}\n\
 ./diff.tex:999: Stale error.\n\
@@ -1871,21 +1937,28 @@ l.9 \\bad\n\
                 .unwrap();
         };
 
-        // When the log is at least as new as both files, freshness passes.
+        // When the log is at least as new as both files, or within the
+        // two-second tolerance, freshness passes.
         set_mtime(&output_path, base);
         set_mtime(&map_path, base);
         set_mtime(&log_path, base);
         assert!(check_freshness(&log_path, &map_path, &map).is_ok());
 
-        // A regenerated map that is newer than the log is refused.
         set_mtime(&map_path, base + Duration::from_secs(2));
+        set_mtime(&output_path, base + Duration::from_secs(2));
+        assert!(check_freshness(&log_path, &map_path, &map).is_ok());
+
+        // A regenerated map that is newer than the log by more than two
+        // seconds is refused.
+        set_mtime(&output_path, base);
+        set_mtime(&map_path, base + Duration::from_millis(2001));
         let err = check_freshness(&log_path, &map_path, &map).unwrap_err();
         assert!(err.contains("newer than"), "{err}");
 
-        // A regenerated diff.tex that is newer than the log is refused even if
-        // the map timestamp was not newer.
+        // A regenerated diff.tex that is newer than the log by more than two
+        // seconds is refused even if the map timestamp was not newer.
         set_mtime(&map_path, base);
-        set_mtime(&output_path, base + Duration::from_secs(2));
+        set_mtime(&output_path, base + Duration::from_millis(2001));
         let err = check_freshness(&log_path, &map_path, &map).unwrap_err();
         assert!(err.contains("newer than"), "{err}");
 
