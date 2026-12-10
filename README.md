@@ -122,6 +122,42 @@ added or unchanged text leads to its line; clicking deleted text leads to
 the place where it was removed. `difftexr synctex` must run again after each
 compilation, because compiling replaces the SyncTeX file.
 
+## TeX logs
+
+When `pdflatex` compiles `diff.tex`, errors and warnings in `diff.log` point
+at `diff.tex` and its marked-up line numbers. `difftexr log` rewrites
+`diff.log` in place using the same `diff.difftexr-map` file as
+`difftexr synctex`, so that editors and tools that read TeX's log (such as
+vimtex, latexmk, TeXstudio and VS Code LaTeX Workshop) jump to the files you
+edit:
+
+```sh
+difftexr --git HEAD --flatten main.tex -o diff.tex
+pdflatex -interaction=nonstopmode diff.tex
+difftexr log diff.log
+```
+
+Pass `--map FILE` when the log file sits in another directory than
+`diff.difftexr-map`, for example after `pdflatex -output-directory=build`.
+`pdflatex -interaction=nonstopmode` still writes `diff.log` when TeX stops on
+an error, so run `difftexr log` even when `pdflatex` exits with a non-zero
+status. Like `difftexr synctex`, `difftexr log` rewrites the file in place
+because compiling replaces `diff.log` on every run and editors look for it at
+that path. Running `difftexr log` again on an already rewritten log leaves it
+unchanged.
+
+Only entries that refer to `diff.tex` change. Packages and other files stay as
+they are. Lines of `diff.tex` that come from deleted text or markup map to the
+nearest line of the new version, as for SyncTeX. With `--flatten`,
+`difftexr log` replaces `(./diff.tex` with the main file of the new version,
+rewrites `file:line:` headers to name the real file directly, and wraps errors
+and warnings from an inlined file in `(file` and `)` markers so that log
+readers take that file from TeX's file stack. When a mapping is unclear, such
+as a line range that spans two inlined files, the line number is left as it
+is. Unbalanced parentheses printed by the document, or a file path or phrase
+that TeX wraps across a 79-column line break, can keep a file or line number
+from being recognised.
+
 ## Live preview with texpresso
 
 [texpresso](https://github.com/let-def/texpresso) renders a LaTeX
@@ -186,6 +222,13 @@ for example [watchexec](https://github.com/watchexec/watchexec):
 
 ```sh
 watchexec --watch diff.tex -- sh -c 'tectonic --synctex diff.tex && difftexr synctex diff.synctex.gz'
+```
+
+With `pdflatex`, `difftexr log` can translate `diff.log` in the same command,
+including runs that fail with a TeX error:
+
+```sh
+watchexec --watch diff.tex -- sh -c 'pdflatex -synctex=1 -interaction=nonstopmode diff.tex && difftexr synctex diff.synctex.gz; difftexr log diff.log'
 ```
 
 For live preview in [texpresso](https://github.com/let-def/texpresso), use

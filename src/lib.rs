@@ -14,6 +14,7 @@ mod commands;
 mod diff;
 pub mod graphics;
 mod lex;
+pub mod log;
 mod markup;
 mod math;
 mod parse;

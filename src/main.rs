@@ -13,7 +13,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, ValueEnum};
 use difftexr::project::{self, Disk, Files, Flattened, GitRevision, directory_of};
 use difftexr::synctex::{self, LineMap};
-use difftexr::{graphics, proxy};
+use difftexr::{graphics, log, proxy};
 use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
@@ -179,6 +179,19 @@ enum Tool {
         file: PathBuf,
         /// The line map that `difftexr -o` wrote next to its output. By
         /// default it is next to the SyncTeX file, with the same name and the
+        /// extension .difftexr-map.
+        #[arg(long)]
+        map: Option<PathBuf>,
+    },
+    /// Make the TeX log of a compiled result point at the files you edit,
+    /// so that an editor jumps from errors and warnings to those files.
+    ///
+    /// Run it after each compilation of the output of `difftexr -o`.
+    Log {
+        /// The TeX log file, such as diff.log.
+        file: PathBuf,
+        /// The line map that `difftexr -o` wrote next to its output. By
+        /// default it is next to the log file, with the same name and the
         /// extension .difftexr-map.
         #[arg(long)]
         map: Option<PathBuf>,
@@ -514,6 +527,10 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             rewrite_synctex(file, map.as_deref())?;
             return Ok(ExitCode::SUCCESS);
         }
+        Some(Tool::Log { file, map }) => {
+            rewrite_log(file, map.as_deref())?;
+            return Ok(ExitCode::SUCCESS);
+        }
         Some(Tool::Texpresso {
             git,
             markup,
@@ -720,7 +737,8 @@ fn compare(
     })
 }
 
-/// Writes the result and, next to it, the line map for `difftexr synctex`.
+/// Writes the result and, next to it, the line map for `difftexr synctex`
+/// and `difftexr log`.
 fn write_result(output: &Path, comparison: &Comparison) -> Result<()> {
     write_atomically(output, comparison.text.as_bytes())?;
     let map_file = map_path(output);
@@ -738,14 +756,15 @@ fn write_result(output: &Path, comparison: &Comparison) -> Result<()> {
 }
 
 /// Returns where the line map for `file` goes: the same directory and name,
-/// with `.tex`, `.synctex` or `.synctex.gz` replaced by `.difftexr-map`. So
-/// `paper.v2.tex` and `paper.v2.synctex.gz` share `paper.v2.difftexr-map`.
+/// with `.tex`, `.log`, `.synctex` or `.synctex.gz` replaced by
+/// `.difftexr-map`. So `paper.v2.tex`, `paper.v2.log` and
+/// `paper.v2.synctex.gz` share `paper.v2.difftexr-map`.
 fn map_path(file: &Path) -> PathBuf {
     let name = file
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let stem = [".synctex.gz", ".synctex", ".tex"]
+    let stem = [".synctex.gz", ".synctex", ".tex", ".log"]
         .iter()
         .find_map(|suffix| name.strip_suffix(suffix))
         .unwrap_or(&name);
@@ -789,6 +808,20 @@ fn rewrite_synctex(file: &Path, map: Option<&Path>) -> Result<()> {
         rewritten.into_bytes()
     };
     write_atomically(file, &bytes)
+}
+
+/// Rewrites a TeX log file in place so that errors and warnings in the
+/// generated document point at the files of the new version.
+fn rewrite_log(file: &Path, map: Option<&Path>) -> Result<()> {
+    let map_file = map.map_or_else(|| map_path(file), Path::to_owned);
+    let map_text = fs::read_to_string(&map_file)
+        .with_context(|| format!("cannot read the line map {}", map_file.display()))?;
+    let map = LineMap::parse(&map_text).map_err(|e| anyhow!("{}: {e}", map_file.display()))?;
+
+    let bytes = fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
+    let rewritten = log::rewrite(&bytes, &map, &directory_of(file))
+        .map_err(|e| anyhow!("{}: {e}", file.display()))?;
+    write_atomically(file, &rewritten)
 }
 
 /// Writes `text` to a temporary file next to `path` and then renames it, so
