@@ -52,7 +52,7 @@
 use std::cell::Cell;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::project::tidy;
@@ -172,8 +172,10 @@ fn is_newer_past_tolerance(candidate: SystemTime, reference: SystemTime) -> bool
 
 /// Rewrites a TeX `.log` file so that errors and warnings in the generated
 /// document (`map.output`) point at the files in `map`. Relative paths in the
-/// log are resolved against `base`, the directory of the log file, or against
-/// the directory of `map.output` when TeX wrote the log elsewhere.
+/// log are matched against `base` (the directory of the log file), the
+/// directory of `map.output`, the current directory, or a trailing relative
+/// path of `map.output` when TeX ran with `-output-directory` from a parent
+/// directory.
 ///
 /// Bytes that are not valid UTF-8 are preserved unchanged. Running `rewrite`
 /// again on an already rewritten log with the same line map returns the input
@@ -339,14 +341,20 @@ impl MapLookup<'_> {
         if name.is_empty() {
             return false;
         }
-        let candidate = self.base.join(name);
+        let path = Path::new(name);
+        if path.is_absolute() || is_windows_drive_path(name.as_bytes()) {
+            return resolve_path(path) == self.generated;
+        }
+        let candidate = self.base.join(path);
         if resolve_path(&candidate) == self.generated {
             return true;
         }
-        !Path::new(name).is_absolute()
-            && !candidate.exists()
-            && (resolve_path(&self.output_dir.join(name)) == self.generated
-                || resolve_path(Path::new(name)) == self.generated)
+        !candidate.exists()
+            && (resolve_path(&self.output_dir.join(path)) == self.generated
+                || resolve_path(path) == self.generated
+                || has_relative_suffix(self.generated, path)
+                || (self.map.output.is_absolute()
+                    && has_relative_suffix(&tidy(&self.map.output), path)))
     }
 }
 
@@ -491,6 +499,36 @@ fn resolve_path(path: &Path) -> PathBuf {
     let mut result = std::fs::canonicalize(&existing).unwrap_or(existing);
     result.extend(rest.iter().rev());
     tidy(&result)
+}
+
+/// Returns true if `relative`, after tidying `.` and internal `..` segments, is
+/// a non-empty relative path of normal components that forms a suffix of
+/// `generated`.
+fn has_relative_suffix(generated: &Path, relative: &Path) -> bool {
+    if relative.is_absolute() {
+        return false;
+    }
+    let tidied = tidy(relative);
+    let mut suffix = Vec::new();
+    for component in tidied.components() {
+        match component {
+            Component::Normal(part) => suffix.push(part),
+            _ => return false,
+        }
+    }
+    if suffix.is_empty() {
+        return false;
+    }
+    let mut generated_parts = generated.components();
+    for &expected in suffix.iter().rev() {
+        let Some(Component::Normal(actual)) = generated_parts.next_back() else {
+            return false;
+        };
+        if actual != expected {
+            return false;
+        }
+    }
+    true
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1963,5 +2001,45 @@ l.9 \\bad\n\
         assert!(err.contains("newer than"), "{err}");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn matches_relative_subpath_from_another_working_directory() {
+        let map = LineMap {
+            output: PathBuf::from("/project/sub/diff.tex"),
+            files: vec![
+                PathBuf::from("/project/new/main.tex"),
+                PathBuf::from("/project/new/ch/intro.tex"),
+            ],
+            lines: vec![(0, 1), (0, 2), (1, 5), (0, 4)],
+        };
+
+        for logged_name in ["sub/diff.tex", "./sub/diff.tex", "other/../sub/./diff.tex"] {
+            let log = format!(
+                "This is pdfTeX\n({logged_name}\n{logged_name}:3: Undefined control sequence.\nl.3 \\bad\n)\n"
+            );
+            let out = String::from_utf8(
+                rewrite(log.as_bytes(), &map, Path::new("/project/build")).unwrap(),
+            )
+            .unwrap();
+            assert!(out.contains("(/project/new/main.tex\n"), "{out}");
+            assert!(
+                out.contains("/project/new/ch/intro.tex:5: Undefined control sequence.\nl.5 \\bad"),
+                "{out}"
+            );
+        }
+
+        // Relative names that are not a normal suffix, and absolute names that
+        // point elsewhere, are still rejected.
+        for wrong_name in [
+            "other/diff.tex",
+            "/elsewhere/sub/diff.tex",
+            "../../sub/diff.tex",
+        ] {
+            let log = format!("({wrong_name}\n! Bad.\nl.1 \\bad\n)\n");
+            let err =
+                rewrite(log.as_bytes(), &map, Path::new("/unrelated/deep/build")).unwrap_err();
+            assert!(err.contains("does not mention"), "{wrong_name}: {err}");
+        }
     }
 }

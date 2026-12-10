@@ -739,20 +739,56 @@ fn compare(
 
 /// Writes the result and, next to it, the line map for `difftexr synctex`
 /// and `difftexr log`.
+///
+/// The output and its map are written as a pair. When neither changed, both
+/// files are left untouched so that their modification times stay as they are.
+/// When either changed, for example when an included file was renamed without
+/// changing the flattened text, both are written so that `output` gets a new
+/// modification time and watchers recompile it.
 fn write_result(output: &Path, comparison: &Comparison) -> Result<()> {
-    write_atomically(output, comparison.text.as_bytes())?;
+    let text_bytes = comparison.text.as_bytes();
     let map_file = map_path(output);
     match &comparison.line_map {
-        Some(map) => write_atomically(&map_file, map.to_text().as_bytes())?,
+        Some(map) => {
+            let map_text = map.to_text();
+            let map_bytes = map_text.as_bytes();
+            if file_has_bytes(output, text_bytes) && file_has_bytes(&map_file, map_bytes) {
+                return Ok(());
+            }
+            write_atomically(output, text_bytes)?;
+            write_atomically(&map_file, map_bytes)?;
+        }
         // A map from an earlier run would point at the wrong lines.
         None => {
-            if map_file.exists() {
-                fs::remove_file(&map_file)
-                    .with_context(|| format!("cannot remove {}", map_file.display()))?;
+            let map_absent = matches!(
+                fs::symlink_metadata(&map_file),
+                Err(error) if error.kind() == io::ErrorKind::NotFound
+            );
+            if file_has_bytes(output, text_bytes) && map_absent {
+                return Ok(());
+            }
+            write_atomically(output, text_bytes)?;
+            if !map_absent {
+                match fs::remove_file(&map_file) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("cannot remove {}", map_file.display()));
+                    }
+                }
             }
         }
     }
     Ok(())
+}
+
+fn file_has_bytes(path: &Path, expected: &[u8]) -> bool {
+    fs::metadata(path)
+        .ok()
+        .filter(fs::Metadata::is_file)
+        .is_some_and(|m| m.len() == expected.len() as u64)
+        && fs::read(path).is_ok_and(|existing| existing == expected)
 }
 
 /// Returns where the line map for `file` goes: the same directory and name,
@@ -831,21 +867,15 @@ fn rewrite_log(file: &Path, map: Option<&Path>) -> Result<()> {
 
 /// Writes `text` to a temporary file next to `path` and then renames it, so
 /// that a program reading `path` never sees a half-written file. When `path`
-/// already exists as a file, its permissions are kept, and if it already holds
-/// the exact same bytes, it is left untouched without updating its timestamp.
+/// already exists as a file, its permissions are kept.
 fn write_atomically(path: &Path, text: &[u8]) -> Result<()> {
     let name = path
         .file_name()
         .context("the output path has no file name")?;
-    let existing_metadata = fs::metadata(path).ok().filter(fs::Metadata::is_file);
-    if existing_metadata
-        .as_ref()
-        .is_some_and(|m| m.len() == text.len() as u64)
-        && fs::read(path).is_ok_and(|existing| existing == text)
-    {
-        return Ok(());
-    }
-    let existing_permissions = existing_metadata.map(|m| m.permissions());
+    let existing_permissions = fs::metadata(path)
+        .ok()
+        .filter(fs::Metadata::is_file)
+        .map(|m| m.permissions());
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let temporary = path.with_file_name(format!(
         ".{}.{}.{}.difftexr-tmp",
@@ -1367,34 +1397,100 @@ mod tests {
     }
 
     #[test]
-    fn write_atomically_leaves_unchanged_file_untouched() {
-        let dir =
-            std::env::temp_dir().join(format!("difftexr-unchanged-test-{}", std::process::id()));
+    fn write_result_updates_output_and_map_as_a_pair() {
+        let dir = std::env::temp_dir().join(format!("difftexr-pair-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let target = dir.join("same.tex");
-        fs::write(&target, b"same contents").unwrap();
+
+        let output = dir.join("diff.tex");
+        let map_file = map_path(&output);
         let older = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&target)
-            .unwrap()
-            .set_modified(older)
-            .unwrap();
-        #[cfg(unix)]
-        let ino_before = {
-            use std::os::unix::fs::MetadataExt;
-            fs::metadata(&target).unwrap().ino()
+        let set_mtime = |path: &Path, time: std::time::SystemTime| {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
         };
 
-        write_atomically(&target, b"same contents").unwrap();
-        let mtime_after = fs::metadata(&target).unwrap().modified().unwrap();
+        let first = Comparison {
+            text: "\\documentclass{article}\n\\begin{document}\nWords.\n\\end{document}\n"
+                .to_owned(),
+            sources: Vec::new(),
+            line_map: Some(LineMap {
+                output: output.clone(),
+                files: vec![dir.join("main.tex"), dir.join("ch/intro.tex")],
+                lines: vec![(0, 1), (0, 2), (1, 1), (0, 4)],
+            }),
+        };
+        write_result(&output, &first).unwrap();
+        set_mtime(&output, older);
+        set_mtime(&map_file, older);
+        #[cfg(unix)]
+        let (out_ino, map_ino) = {
+            use std::os::unix::fs::MetadataExt;
+            (
+                fs::metadata(&output).unwrap().ino(),
+                fs::metadata(&map_file).unwrap().ino(),
+            )
+        };
+
+        // When neither the output nor the map changed, both stay untouched.
+        write_result(&output, &first).unwrap();
+        assert_eq!(fs::metadata(&output).unwrap().modified().unwrap(), older);
+        assert_eq!(fs::metadata(&map_file).unwrap().modified().unwrap(), older);
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            assert_eq!(fs::metadata(&target).unwrap().ino(), ino_before);
+            assert_eq!(fs::metadata(&output).unwrap().ino(), out_ino);
+            assert_eq!(fs::metadata(&map_file).unwrap().ino(), map_ino);
         }
+
+        // When only the map changed, such as after renaming an included file
+        // with `--flatten`, both files are rewritten so `output` gets a new
+        // modification time.
+        let renamed = Comparison {
+            text: first.text.clone(),
+            sources: Vec::new(),
+            line_map: Some(LineMap {
+                output: output.clone(),
+                files: vec![dir.join("main.tex"), dir.join("ch/renamed.tex")],
+                lines: vec![(0, 1), (0, 2), (1, 1), (0, 4)],
+            }),
+        };
+        write_result(&output, &renamed).unwrap();
+        assert!(fs::metadata(&output).unwrap().modified().unwrap() > older);
+        assert!(fs::metadata(&map_file).unwrap().modified().unwrap() > older);
+        assert!(
+            fs::read_to_string(&map_file)
+                .unwrap()
+                .contains("ch/renamed.tex")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_ne!(fs::metadata(&output).unwrap().ino(), out_ino);
+            assert_ne!(fs::metadata(&map_file).unwrap().ino(), map_ino);
+        }
+
+        // Dropping the map while keeping the same text also rewrites `output`
+        // and removes the stale map, and a repeat without changes leaves
+        // `output` untouched.
+        set_mtime(&output, older);
+        let without_map = Comparison {
+            text: first.text,
+            sources: Vec::new(),
+            line_map: None,
+        };
+        write_result(&output, &without_map).unwrap();
+        assert!(!map_file.exists());
+        assert!(fs::metadata(&output).unwrap().modified().unwrap() > older);
+
+        set_mtime(&output, older);
+        write_result(&output, &without_map).unwrap();
+        assert_eq!(fs::metadata(&output).unwrap().modified().unwrap(), older);
+
         let _ = fs::remove_dir_all(&dir);
-        assert_eq!(mtime_after, older);
     }
 }

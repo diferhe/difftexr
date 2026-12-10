@@ -1435,6 +1435,41 @@ fn log_subcommand_rewrites_in_place_supports_map_flag_and_preserves_non_utf8() {
         String::from_utf8_lossy(&build_rewritten)
     );
 
+    // `--map` also works when TeX ran `pdflatex -output-directory=build sub/paper.v2.tex`
+    // from the project root and `difftexr log` runs from a separate directory.
+    fs::create_dir_all(dir.0.join("sub")).unwrap();
+    stdout(&difftexr(
+        &dir.0,
+        &[
+            "--flatten",
+            "old/main.tex",
+            "new/main.tex",
+            "-o",
+            "sub/paper.v2.tex",
+        ],
+    ));
+    let sub_log = dir.0.join("build/sub.v2.log");
+    fs::write(
+        &sub_log,
+        format!(
+            "This is pdfTeX\n(sub/paper.v2.tex\nsub/paper.v2.tex:{marked_target}: Undefined control sequence.\nl.{marked_target} \\bad\n)\n"
+        ),
+    )
+    .unwrap();
+    let elsewhere = dir.0.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    stdout(&difftexr(
+        &elsewhere,
+        &[
+            "log",
+            "../build/sub.v2.log",
+            "--map",
+            "../sub/paper.v2.difftexr-map",
+        ],
+    ));
+    let sub_rewritten = fs::read_to_string(&sub_log).unwrap();
+    assert!(sub_rewritten.contains(&expected_err), "{sub_rewritten}");
+
     // Rerunning the same `difftexr -o` command when nothing changed leaves
     // `paper.v2.tex` and `paper.v2.difftexr-map` untouched, so a build tool
     // that skips recompiling keeps a valid log that `difftexr log` accepts.
@@ -1732,4 +1767,160 @@ fn log_subcommand_translates_real_pdflatex_errors_with_and_without_flatten() {
         flat_fle.bytes().filter(|&b| b == b')').count(),
         "parentheses became unbalanced in:\n{flat_fle}"
     );
+
+    // Real `pdflatex -output-directory=build sub/diff.tex` from the project
+    // root followed by `difftexr log` from another directory also translates
+    // the subpath in the log.
+    fs::create_dir_all(flat.0.join("sub")).unwrap();
+    fs::create_dir_all(flat.0.join("build")).unwrap();
+    let elsewhere = flat.0.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    stdout(&difftexr(
+        &flat.0,
+        &[
+            "--style",
+            "cfont",
+            "--flatten",
+            "old/main.tex",
+            "new/main.tex",
+            "-o",
+            "sub/diff.tex",
+        ],
+    ));
+    assert!(run_pdflatex(
+        &flat.0,
+        &[
+            "-file-line-error",
+            "-interaction=nonstopmode",
+            "-output-directory=build",
+            "sub/diff.tex",
+        ]
+    ));
+    stdout(&difftexr(
+        &elsewhere,
+        &[
+            "log",
+            "../build/diff.log",
+            "--map",
+            "../sub/diff.difftexr-map",
+        ],
+    ));
+    let sub_fle = fs::read_to_string(flat.0.join("build/diff.log")).unwrap();
+    assert!(
+        sub_fle.contains(&format!(
+            "{}:5: Undefined control sequence.",
+            intro_canon.display()
+        )),
+        "{sub_fle}"
+    );
+}
+
+#[test]
+fn watch_and_output_update_both_files_when_an_included_file_is_renamed() {
+    let dir = TempDir::new();
+    dir.write("old/main.tex", MAIN);
+    dir.write("old/ch/intro.tex", "Old words.\n");
+    dir.write("new/main.tex", MAIN);
+    dir.write("new/ch/intro.tex", "New words.\n");
+
+    let output = dir.0.join("diff.tex");
+    let map_file = dir.0.join("diff.difftexr-map");
+    let older = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    let set_mtime = |path: &Path, time: std::time::SystemTime| {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    };
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .args([
+            "--watch",
+            "--flatten",
+            "old/main.tex",
+            "new/main.tex",
+            "-o",
+            "diff.tex",
+        ])
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let read_tex = || fs::read_to_string(&output).unwrap_or_default();
+    let read_map = || fs::read_to_string(&map_file).unwrap_or_default();
+    let first =
+        wait_for(|| read_tex().contains("\\DIFadd{New }") && read_map().contains("intro.tex"));
+    assert!(first, "watch did not write the initial output and map");
+
+    let initial_bytes = fs::read(&output).unwrap();
+    set_mtime(&output, older);
+    set_mtime(&map_file, older);
+    #[cfg(unix)]
+    let ino_before = {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(&output).unwrap().ino()
+    };
+
+    // Rename the included chapter and update `\input` without changing its
+    // contents, so the flattened `diff.tex` bytes stay identical while the
+    // line map points at the new file name.
+    fs::rename(
+        dir.0.join("new/ch/intro.tex"),
+        dir.0.join("new/ch/renamed.tex"),
+    )
+    .unwrap();
+    dir.write(
+        "new/main.tex",
+        &MAIN.replace("\\input{ch/intro}", "\\input{ch/renamed}"),
+    );
+
+    let updated = wait_for(|| read_map().contains("renamed.tex"));
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    assert!(updated, "watch did not update the map: {}", read_map());
+    assert_eq!(fs::read(&output).unwrap(), initial_bytes);
+    assert!(
+        fs::metadata(&output).unwrap().modified().unwrap() > older,
+        "diff.tex did not get a new modification time when the map changed"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_ne!(
+            fs::metadata(&output).unwrap().ino(),
+            ino_before,
+            "diff.tex was not rewritten when the map changed"
+        );
+    }
+
+    // One-shot `difftexr -o` behaves the same way when only the map changes.
+    set_mtime(&output, older);
+    set_mtime(&map_file, older);
+    fs::rename(
+        dir.0.join("new/ch/renamed.tex"),
+        dir.0.join("new/ch/third.tex"),
+    )
+    .unwrap();
+    dir.write(
+        "new/main.tex",
+        &MAIN.replace("\\input{ch/intro}", "\\input{ch/third}"),
+    );
+    stdout(&difftexr(
+        &dir.0,
+        &[
+            "--flatten",
+            "old/main.tex",
+            "new/main.tex",
+            "-o",
+            "diff.tex",
+        ],
+    ));
+    assert_eq!(fs::read(&output).unwrap(), initial_bytes);
+    assert!(read_map().contains("third.tex"));
+    assert!(fs::metadata(&output).unwrap().modified().unwrap() > older);
+    assert!(fs::metadata(&map_file).unwrap().modified().unwrap() > older);
 }
