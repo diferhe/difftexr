@@ -142,9 +142,12 @@ Pass `--map FILE` when the log file sits in another directory than
 `pdflatex -interaction=nonstopmode` still writes `diff.log` when TeX stops on
 an error, so run `difftexr log` even when `pdflatex` exits with a non-zero
 status. Like `difftexr synctex`, `difftexr log` rewrites the file in place
-because compiling replaces `diff.log` on every run and editors look for it at
-that path. Running `difftexr log` again on an already rewritten log leaves it
-unchanged.
+(keeping its permissions) because compiling replaces `diff.log` on every run
+and editors look for it at that path. Running `difftexr log` again on an
+already rewritten log leaves the file untouched. If `diff.tex` or
+`diff.difftexr-map` is newer than `diff.log`, for example after `--watch`
+writes a new output before `pdflatex` runs again, `difftexr log` refuses to
+translate the stale log until `diff.tex` is compiled again.
 
 Only entries that refer to `diff.tex` change. Packages and other files stay as
 they are. Lines of `diff.tex` that come from deleted text or markup map to the
@@ -152,11 +155,13 @@ nearest line of the new version, as for SyncTeX. With `--flatten`,
 `difftexr log` replaces `(./diff.tex` with the main file of the new version,
 rewrites `file:line:` headers to name the real file directly, and wraps errors
 and warnings from an inlined file in `(file` and `)` markers so that log
-readers take that file from TeX's file stack. When a mapping is unclear, such
-as a line range that spans two inlined files, the line number is left as it
-is. Unbalanced parentheses printed by the document, or a file path or phrase
-that TeX wraps across a 79-column line break, can keep a file or line number
-from being recognised.
+readers take that file from TeX's file stack. When a diagnostic inside
+`diff.tex` has an unclear mapping, such as a line range that spans two inlined
+files, `difftexr log` wraps it in `(diff.tex` and `)` markers and leaves its
+line numbers unchanged so that log readers still point at `diff.tex`.
+Unbalanced parentheses printed by the document, or a file path or phrase that
+TeX wraps across a 79-column line break, can keep a file or line number from
+being recognised.
 
 ## Live preview with texpresso
 

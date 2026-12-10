@@ -26,10 +26,16 @@
 //!   the real source file directly, and wraps diagnostics from an inlined file
 //!   in `(file` and `)` markers so that log readers take that file from the
 //!   `(file ...)` stack.
-//! * When a mapping is unclear, the line number is left unchanged. That
-//!   includes numbers outside any tracked file, numbers beyond the end of the
-//!   line map, and ranges or messages within one diagnostic that span two
-//!   different inlined files.
+//! * When a mapping is unclear, the line number is left unchanged. Outside any
+//!   tracked file, nothing changes. Inside the generated document, a
+//!   diagnostic whose numbers lie beyond the line map or span two different
+//!   inlined files is wrapped in `(file` and `)` markers for the generated
+//!   document itself, so that log readers still point those unchanged numbers
+//!   at `diff.tex` rather than at the main file.
+//!
+//! [`check_freshness`] refuses a log file when the line map or the generated
+//! document is newer than the log, so that an old log is not translated with a
+//! map written after the last compilation.
 //!
 //! This tracking has three limits. TeX does not escape parentheses in its log,
 //! so unbalanced parentheses printed by `\typeout` or `\message` can throw off
@@ -37,11 +43,12 @@
 //! across a 79-column line break is not recognised. Finally, when an
 //! environment is opened in one file and reported as unclosed in another file,
 //! the `on input line` number of `\begin` is mapped with the file of the error
-//! in `difftexr texpresso`, or left unchanged in `difftexr log` if the two
-//! lines came from different inlined files.
+//! in `difftexr texpresso`, or kept pointing at `diff.tex` in `difftexr log`
+//! when the two lines came from different inlined files.
 
 use std::cell::Cell;
 use std::fmt::Write as _;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::project::tidy;
@@ -90,6 +97,51 @@ pub(crate) trait Lookup {
     /// Maps a 1-based marked-up line number in an inline phrase to the 1-based
     /// line of `source`.
     fn real_line(&self, source: &Path, marked: usize) -> Option<usize>;
+
+    /// Records that a line number in a tracked diagnostic could not be parsed.
+    fn unmapped_number(&self) {}
+}
+
+/// Checks that `log_file` is not older than `map_file` or `map.output`.
+///
+/// If `difftexr -o` or `difftexr --watch` updates `diff.tex` and its line map
+/// after TeX last compiled `diff.tex`, translating the older log with the new
+/// map would give wrong line numbers.
+pub fn check_freshness(log_file: &Path, map_file: &Path, map: &LineMap) -> Result<(), String> {
+    let log_mtime = fs::metadata(log_file)
+        .and_then(|m| m.modified())
+        .map_err(|e| {
+            format!(
+                "cannot read modification time of {}: {e}",
+                log_file.display()
+            )
+        })?;
+    let map_mtime = fs::metadata(map_file)
+        .and_then(|m| m.modified())
+        .map_err(|e| {
+            format!(
+                "cannot read modification time of {}: {e}",
+                map_file.display()
+            )
+        })?;
+    if map_mtime > log_mtime {
+        return Err(format!(
+            "the line map {} is newer than {}, so compile {} again first",
+            map_file.display(),
+            log_file.display(),
+            map.output.display()
+        ));
+    }
+    if let Ok(output_mtime) = fs::metadata(&map.output).and_then(|m| m.modified())
+        && output_mtime > log_mtime
+    {
+        return Err(format!(
+            "{} is newer than {}, so compile it again first",
+            map.output.display(),
+            log_file.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Rewrites a TeX `.log` file so that errors and warnings in the generated
@@ -98,14 +150,14 @@ pub(crate) trait Lookup {
 /// the directory of `map.output` when TeX wrote the log elsewhere.
 ///
 /// Bytes that are not valid UTF-8 are preserved unchanged. Running `rewrite`
-/// again on an already rewritten log for the same document returns the input
-/// unchanged.
+/// again on an already rewritten log with the same line map returns the input
+/// unchanged, while running it with a changed line map returns an error.
 pub fn rewrite(log: &[u8], map: &LineMap, base: &Path) -> Result<Vec<u8>, String> {
     if map.files.is_empty() {
         return Err("the line map names no source files".to_owned());
     }
     let generated = resolve_path(&map.output);
-    let digest = output_digest(&generated);
+    let digest = map_digest(map, &generated);
     if let Some(result) = check_existing_footer(log, &digest, &generated) {
         return result;
     }
@@ -142,15 +194,21 @@ pub fn rewrite(log: &[u8], map: &LineMap, base: &Path) -> Result<Vec<u8>, String
         let probe = probe_block(block, &state, &lookup);
 
         match probe.target {
-            BlockTarget::Switch(file_idx) => {
-                switch_virtual_file(&mut state, &mut out, nl, map, file_idx);
+            BlockTarget::Mapped(file_idx) => {
+                switch_virtual_path(
+                    &mut state,
+                    &mut out,
+                    nl,
+                    lookup.root_file(),
+                    &map.files[file_idx],
+                );
                 for &line in block {
                     let rewritten = rewrite_line(line, &mut state, &lookup);
                     out.extend_from_slice(&rewritten);
                 }
             }
-            BlockTarget::Ambiguous => {
-                close_virtual_file(&mut state, &mut out, nl);
+            BlockTarget::Generated => {
+                switch_virtual_path(&mut state, &mut out, nl, lookup.root_file(), &generated);
                 let passthrough = UnmappedLookup(&lookup);
                 for &line in block {
                     let rewritten = rewrite_line(line, &mut state, &passthrough);
@@ -186,10 +244,20 @@ pub fn rewrite(log: &[u8], map: &LineMap, base: &Path) -> Result<Vec<u8>, String
     Ok(out)
 }
 
-fn output_digest(generated: &Path) -> String {
-    blake3::hash(generated.as_os_str().as_encoded_bytes())
-        .to_hex()
-        .to_string()
+fn map_digest(map: &LineMap, generated: &Path) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(generated.as_os_str().as_encoded_bytes());
+    hasher.update(b"\0");
+    for file in &map.files {
+        let resolved = resolve_path(file);
+        hasher.update(resolved.as_os_str().as_encoded_bytes());
+        hasher.update(b"\0");
+    }
+    for &(file, line) in &map.lines {
+        hasher.update(&file.to_le_bytes());
+        hasher.update(&line.to_le_bytes());
+    }
+    hasher.finalize().to_hex().to_string()
 }
 
 fn check_existing_footer(
@@ -214,7 +282,7 @@ fn check_existing_footer(
     }
     if rest.len() == 64 && rest.iter().all(u8::is_ascii_hexdigit) {
         return Some(Err(format!(
-            "the log file was already rewritten for another document, not {}",
+            "the log file was already rewritten with a different line map than the current map for {}",
             generated.display()
         )));
     }
@@ -385,10 +453,10 @@ fn resolve_path(path: &Path) -> PathBuf {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BlockTarget {
     /// All line numbers in the block belong to `map.files[index]`.
-    Switch(usize),
-    /// Line numbers in the block disagree on which file they come from, or an
-    /// error's own line number lies outside the line map.
-    Ambiguous,
+    Mapped(usize),
+    /// At least one line number in the block cannot map cleanly to the same
+    /// source file, so the block stays unmapped under a `(diff.tex` marker.
+    Generated,
     /// The block contains no line numbers for the generated document.
     Keep,
 }
@@ -580,35 +648,31 @@ fn probe_initial_state(state: &StreamState) -> StreamState {
 
 struct ProbeLookup<'a> {
     inner: &'a MapLookup<'a>,
-    primary: Cell<Option<Result<usize, ()>>>,
-    inline_first: Cell<Option<usize>>,
-    inline_conflict: Cell<bool>,
+    seen_file: Cell<Option<usize>>,
+    unmapped_or_conflict: Cell<bool>,
 }
 
 impl<'a> ProbeLookup<'a> {
     fn new(inner: &'a MapLookup<'a>) -> Self {
         Self {
             inner,
-            primary: Cell::new(None),
-            inline_first: Cell::new(None),
-            inline_conflict: Cell::new(false),
+            seen_file: Cell::new(None),
+            unmapped_or_conflict: Cell::new(false),
         }
     }
 
-    fn record_primary(&self, marked: usize) -> Option<usize> {
+    fn record_line(&self, marked: usize) -> Option<usize> {
         match self.inner.locate(marked) {
             Some((file_idx, real)) => {
-                if let Some(Ok(prev)) = self.primary.get()
-                    && prev != file_idx
-                {
-                    self.primary.set(Some(Err(())));
-                } else if self.primary.get() != Some(Err(())) {
-                    self.primary.set(Some(Ok(file_idx)));
+                match self.seen_file.get() {
+                    None => self.seen_file.set(Some(file_idx)),
+                    Some(prev) if prev != file_idx => self.unmapped_or_conflict.set(true),
+                    Some(_) => {}
                 }
                 Some(real)
             }
             None => {
-                self.primary.set(Some(Err(())));
+                self.unmapped_or_conflict.set(true);
                 None
             }
         }
@@ -627,23 +691,21 @@ impl Lookup for ProbeLookup<'_> {
         _source: &Path,
         marked: usize,
     ) -> (Option<PathBuf>, Option<Vec<u8>>, Option<usize>) {
-        let real = self.record_primary(marked);
+        let real = self.record_line(marked);
         let owner = real.map(|_| PathBuf::from(PROBE_PATH));
         (owner, None, real)
     }
 
     fn l_line(&self, _source: &Path, marked: usize) -> Option<usize> {
-        self.record_primary(marked)
+        self.record_line(marked)
     }
 
     fn real_line(&self, _source: &Path, marked: usize) -> Option<usize> {
-        let (file_idx, real) = self.inner.locate(marked)?;
-        match self.inline_first.get() {
-            None => self.inline_first.set(Some(file_idx)),
-            Some(prev) if prev != file_idx => self.inline_conflict.set(true),
-            Some(_) => {}
-        }
-        Some(real)
+        self.record_line(marked)
+    }
+
+    fn unmapped_number(&self) {
+        self.unmapped_or_conflict.set(true);
     }
 }
 
@@ -654,14 +716,12 @@ fn probe_block(block: &[&[u8]], state: &StreamState, lookup: &MapLookup<'_>) -> 
     for &line in block {
         let _ = rewrite_line(line, &mut sim, &probe);
     }
-    let target = match probe.primary.get() {
-        Some(Ok(file_idx)) => BlockTarget::Switch(file_idx),
-        Some(Err(())) => BlockTarget::Ambiguous,
-        None if probe.inline_conflict.get() => BlockTarget::Ambiguous,
-        None => match probe.inline_first.get() {
-            Some(file_idx) => BlockTarget::Switch(file_idx),
-            None => BlockTarget::Keep,
-        },
+    let target = if probe.unmapped_or_conflict.get() {
+        BlockTarget::Generated
+    } else if let Some(file_idx) = probe.seen_file.get() {
+        BlockTarget::Mapped(file_idx)
+    } else {
+        BlockTarget::Keep
     };
     ProbeOutcome {
         target,
@@ -669,14 +729,14 @@ fn probe_block(block: &[&[u8]], state: &StreamState, lookup: &MapLookup<'_>) -> 
     }
 }
 
-fn switch_virtual_file(
+fn switch_virtual_path(
     state: &mut StreamState,
     out: &mut Vec<u8>,
     nl: &[u8],
-    map: &LineMap,
-    file_idx: usize,
+    root_file: &Path,
+    target: &Path,
 ) {
-    let desired = (file_idx != 0).then(|| map.files[file_idx].as_path());
+    let desired = (target != root_file).then_some(target);
     let current = match state.stack.last() {
         Some(Paren::VirtualFile(path)) => Some(path.as_path()),
         _ => None,
@@ -685,11 +745,11 @@ fn switch_virtual_file(
         return;
     }
     close_virtual_file(state, out, nl);
-    if let Some(target) = desired {
+    if let Some(path) = desired {
         out.push(b'(');
-        out.extend_from_slice(&paren_file_bytes(target));
+        out.extend_from_slice(&paren_file_bytes(path));
         out.extend_from_slice(nl);
-        state.stack.push(Paren::VirtualFile(target.to_owned()));
+        state.stack.push(Paren::VirtualFile(path.to_owned()));
     }
 }
 
@@ -821,15 +881,18 @@ pub(crate) fn rewrite_line(line: &[u8], state: &mut StreamState, lookup: &impl L
                     None => state.stack_file().map(Path::to_owned),
                 };
                 state.echo = Echo::Continuation;
-                if let Some(source) = target
-                    && let Some(marked) = parse_usize(&body[2..digits_end])
-                    && let Some(real) = lookup.l_line(&source, marked)
-                {
-                    let mut out = Vec::with_capacity(line.len());
-                    write_ascii_decimal(&mut out, b"l.", real);
-                    out.extend_from_slice(&body[digits_end..]);
-                    out.extend_from_slice(ending);
-                    return out;
+                if let Some(source) = target {
+                    let Some(marked) = parse_usize(&body[2..digits_end]) else {
+                        lookup.unmapped_number();
+                        return line.to_vec();
+                    };
+                    if let Some(real) = lookup.l_line(&source, marked) {
+                        let mut out = Vec::with_capacity(line.len());
+                        write_ascii_decimal(&mut out, b"l.", real);
+                        out.extend_from_slice(&body[digits_end..]);
+                        out.extend_from_slice(ending);
+                        return out;
+                    }
                 }
                 return line.to_vec();
             }
@@ -980,7 +1043,10 @@ fn try_file_line(body: &[u8], state: &mut StreamState, lookup: &impl Lookup) -> 
             let number = &body[after1..colon2];
             let (owner, replacement_file, mapped) = match parse_usize(number) {
                 Some(marked) => lookup.file_line(&source, marked),
-                None => (Some(source), None, None),
+                None => {
+                    lookup.unmapped_number();
+                    (None, None, None)
+                }
             };
             state.pending_error = Some(owner);
             let rest = match &state.pending_error {
@@ -1231,8 +1297,11 @@ fn match_inline_phrase(
                 let n2 = &tail2[..d2];
                 let consumed = prefix.len() + d1 + sep.len() + d2;
                 let replacement = active_file.and_then(|source| {
-                    let r1 = parse_usize(n1).and_then(|marked| lookup.real_line(source, marked))?;
-                    let r2 = parse_usize(n2).and_then(|marked| lookup.real_line(source, marked))?;
+                    let r1 = map_digits(n1, source, lookup);
+                    let r2 = map_digits(n2, source, lookup);
+                    let (Some(r1), Some(r2)) = (r1, r2) else {
+                        return None;
+                    };
                     let mut buf = Vec::with_capacity(consumed + 4);
                     write_ascii_decimal(&mut buf, prefix, r1);
                     buf.extend_from_slice(sep);
@@ -1246,9 +1315,7 @@ fn match_inline_phrase(
             }
             let consumed = prefix.len() + d1;
             let replacement = active_file
-                .and_then(|source| {
-                    parse_usize(n1).and_then(|marked| lookup.real_line(source, marked))
-                })
+                .and_then(|source| map_digits(n1, source, lookup))
                 .map(|real| {
                     let mut buf = Vec::with_capacity(consumed + 4);
                     write_ascii_decimal(&mut buf, prefix, real);
@@ -1274,9 +1341,7 @@ fn match_inline_phrase(
             let n1 = &after_prefix[..d1];
             let consumed = prefix.len() + d1;
             let replacement = active_file
-                .and_then(|source| {
-                    parse_usize(n1).and_then(|marked| lookup.real_line(source, marked))
-                })
+                .and_then(|source| map_digits(n1, source, lookup))
                 .map(|real| {
                     let mut buf = Vec::with_capacity(consumed + 4);
                     write_ascii_decimal(&mut buf, prefix, real);
@@ -1287,6 +1352,14 @@ fn match_inline_phrase(
     }
 
     None
+}
+
+fn map_digits(digits: &[u8], source: &Path, lookup: &impl Lookup) -> Option<usize> {
+    let Some(marked) = parse_usize(digits) else {
+        lookup.unmapped_number();
+        return None;
+    };
+    lookup.real_line(source, marked)
 }
 
 fn parse_usize(digits: &[u8]) -> Option<usize> {
@@ -1566,10 +1639,13 @@ LaTeX Warning: Still in intro on input line 4.\n\
     }
 
     #[test]
-    fn leaves_unclear_cross_file_and_out_of_range_numbers_unchanged() {
+    fn wraps_unclear_cross_file_and_out_of_range_numbers_in_generated_file_marker() {
         // Lines 7--8 cross from ch/intro.tex into ch/methods.tex.
         // Line 5 (`\begin{itemize}`) is in ch/intro.tex while `l.10` is in main.tex.
         // Line 999 is beyond the end of the line map.
+        // Each unmapped block inside `(./diff.tex` is wrapped in `(/work/diff.tex`
+        // so that log readers attribute its unchanged numbers to diff.tex, while
+        // a clean warning after them returns to main.tex.
         let raw = "\
 LaTeX Warning: Before root open on input line 5.\n\
 (./diff.tex\n\
@@ -1579,6 +1655,7 @@ l.10 \\end{document}\n\
 ./diff.tex:999: Stale error.\n\
 l.999 \\stale\n\
 LaTeX Warning: Out of range on input line 999.\n\
+LaTeX Warning: Clean main warning on input line 10.\n\
 )\n\
 LaTeX Warning: After root close on input line 5.\n";
 
@@ -1586,12 +1663,15 @@ LaTeX Warning: After root close on input line 5.\n";
         let expected = "\
 LaTeX Warning: Before root open on input line 5.\n\
 (/work/new/main.tex\n\
+(/work/diff.tex\n\
 Overfull \\hbox (4.0pt too wide) in paragraph at lines 7--8\n\
 ! LaTeX Error: \\begin{itemize} on input line 5 ended by \\end{document}.\n\
-l.5 \\end{document}\n\
+l.10 \\end{document}\n\
 ./diff.tex:999: Stale error.\n\
 l.999 \\stale\n\
 LaTeX Warning: Out of range on input line 999.\n\
+)\n\
+LaTeX Warning: Clean main warning on input line 5.\n\
 )\n\
 LaTeX Warning: After root close on input line 5.\n";
 
@@ -1736,12 +1816,12 @@ l.9 \\bad\n\
     }
 
     #[test]
-    fn refuses_a_log_for_another_document() {
+    fn refuses_a_log_for_another_document_or_an_updated_map() {
         let raw = b"(./other.tex\n! Bad.\nl.2 \\bad\n)\n";
         let err = rewrite(raw, &single_map(), Path::new("/work")).unwrap_err();
         assert!(err.contains("diff.tex"), "{err}");
 
-        // It also refuses a log that was already rewritten for another document.
+        // It refuses a log that was already rewritten for another document.
         let once = rewrite(b"(./diff.tex\n)\n", &single_map(), Path::new("/work")).unwrap();
         let other_map = LineMap {
             output: PathBuf::from("/work/elsewhere.tex"),
@@ -1750,5 +1830,65 @@ l.9 \\bad\n\
         };
         let err = rewrite(&once, &other_map, Path::new("/work")).unwrap_err();
         assert!(err.contains("elsewhere.tex"), "{err}");
+
+        // It also refuses an already rewritten log when the line map for the
+        // same output path has changed.
+        let mut updated_map = single_map();
+        updated_map.lines.push((0, 7));
+        let err = rewrite(&once, &updated_map, Path::new("/work")).unwrap_err();
+        assert!(err.contains("different line map"), "{err}");
+    }
+
+    #[test]
+    fn check_freshness_refuses_logs_older_than_the_map_or_generated_output() {
+        use std::time::{Duration, SystemTime};
+
+        let dir =
+            std::env::temp_dir().join(format!("difftexr-log-freshness-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let output_path = dir.join("diff.tex");
+        let map_path = dir.join("diff.difftexr-map");
+        let log_path = dir.join("diff.log");
+        fs::write(&output_path, "\\documentclass{article}\n").unwrap();
+        fs::write(&map_path, "map").unwrap();
+        fs::write(&log_path, "(./diff.tex\n)\n").unwrap();
+
+        let map = LineMap {
+            output: output_path.clone(),
+            files: vec![dir.join("new.tex")],
+            lines: vec![(0, 1)],
+        };
+
+        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let set_mtime = |path: &Path, time: SystemTime| {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        };
+
+        // When the log is at least as new as both files, freshness passes.
+        set_mtime(&output_path, base);
+        set_mtime(&map_path, base);
+        set_mtime(&log_path, base);
+        assert!(check_freshness(&log_path, &map_path, &map).is_ok());
+
+        // A regenerated map that is newer than the log is refused.
+        set_mtime(&map_path, base + Duration::from_secs(2));
+        let err = check_freshness(&log_path, &map_path, &map).unwrap_err();
+        assert!(err.contains("newer than"), "{err}");
+
+        // A regenerated diff.tex that is newer than the log is refused even if
+        // the map timestamp was not newer.
+        set_mtime(&map_path, base);
+        set_mtime(&output_path, base + Duration::from_secs(2));
+        let err = check_freshness(&log_path, &map_path, &map).unwrap_err();
+        assert!(err.contains("newer than"), "{err}");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

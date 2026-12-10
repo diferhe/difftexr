@@ -818,28 +818,56 @@ fn rewrite_log(file: &Path, map: Option<&Path>) -> Result<()> {
         .with_context(|| format!("cannot read the line map {}", map_file.display()))?;
     let map = LineMap::parse(&map_text).map_err(|e| anyhow!("{}: {e}", map_file.display()))?;
 
+    log::check_freshness(file, &map_file, &map).map_err(|e| anyhow!("{}: {e}", file.display()))?;
+
     let bytes = fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
     let rewritten = log::rewrite(&bytes, &map, &directory_of(file))
         .map_err(|e| anyhow!("{}: {e}", file.display()))?;
+    if rewritten == bytes {
+        return Ok(());
+    }
     write_atomically(file, &rewritten)
 }
 
 /// Writes `text` to a temporary file next to `path` and then renames it, so
-/// that a program reading `path` never sees a half-written file.
+/// that a program reading `path` never sees a half-written file. When `path`
+/// already exists as a file, its permissions are kept.
 fn write_atomically(path: &Path, text: &[u8]) -> Result<()> {
     let name = path
         .file_name()
         .context("the output path has no file name")?;
+    let existing_permissions = fs::metadata(path)
+        .ok()
+        .filter(fs::Metadata::is_file)
+        .map(|m| m.permissions());
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let temporary = path.with_file_name(format!(
-        ".{}.{}.difftexr-tmp",
+        ".{}.{}.{}.difftexr-tmp",
         name.to_string_lossy(),
-        std::process::id()
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    fs::write(&temporary, text)
-        .and_then(|()| {
-            fs::rename(&temporary, path).inspect_err(|_| {
-                let _ = fs::remove_file(&temporary);
-            })
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if let Some(permissions) = &existing_permissions {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(permissions.mode());
+    }
+    let mut file = options
+        .open(&temporary)
+        .with_context(|| format!("cannot write {}", path.display()))?;
+    let finish = (|| -> io::Result<()> {
+        file.write_all(text)?;
+        if let Some(permissions) = existing_permissions {
+            file.set_permissions(permissions)?;
+        }
+        drop(file);
+        fs::rename(&temporary, path)
+    })();
+    finish
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
         })
         .with_context(|| format!("cannot write {}", path.display()))
 }
@@ -1312,5 +1340,23 @@ mod tests {
             .collect();
         let _ = fs::remove_dir_all(&dir);
         assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomically_keeps_existing_file_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("difftexr-perms-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("secret.log");
+        fs::write(&target, b"before").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+
+        write_atomically(&target, b"after").unwrap();
+        let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(mode, 0o600);
     }
 }

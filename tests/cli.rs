@@ -1346,6 +1346,11 @@ fn log_subcommand_rewrites_in_place_supports_map_flag_and_preserves_non_utf8() {
     );
     let log_path = dir.0.join("paper.v2.log");
     fs::write(&log_path, &raw_log).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&log_path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
 
     // `difftexr log` finds `paper.v2.difftexr-map` from `paper.v2.log` and
     // ignores an invalid DIFFTEXR_TIME_LIMIT in the environment.
@@ -1360,6 +1365,16 @@ fn log_subcommand_rewrites_in_place_supports_map_flag_and_preserves_non_utf8() {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&log_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "rewriting changed 0600 permissions to {mode:o}"
+        );
+    }
 
     let once = fs::read(&log_path).unwrap();
     let intro_canon = fs::canonicalize(dir.0.join("new/ch/intro.tex")).unwrap();
@@ -1379,8 +1394,22 @@ fn log_subcommand_rewrites_in_place_supports_map_flag_and_preserves_non_utf8() {
         String::from_utf8_lossy(&once)
     );
 
-    // Running `difftexr log` a second time leaves the file byte-for-byte unchanged.
-    stdout(&difftexr(&dir.0, &["log", "paper.v2.log"]));
+    // Running `difftexr log` a second time does not write the file at all.
+    #[cfg(unix)]
+    let inode_before = {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let ino = fs::metadata(&log_path).unwrap().ino();
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o500)).unwrap();
+        ino
+    };
+    let second = difftexr(&dir.0, &["log", "paper.v2.log"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(fs::metadata(&log_path).unwrap().ino(), inode_before);
+    }
+    stdout(&second);
     let twice = fs::read(&log_path).unwrap();
     assert_eq!(once, twice);
 
@@ -1404,6 +1433,40 @@ fn log_subcommand_rewrites_in_place_supports_map_flag_and_preserves_non_utf8() {
             .any(|w| w == expected_err.as_bytes()),
         "{}",
         String::from_utf8_lossy(&build_rewritten)
+    );
+
+    // When `paper.v2.tex` and its map are regenerated after the log was written,
+    // `difftexr log` refuses the stale log (both fresh and already rewritten).
+    let older = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    let stale_fresh = dir.0.join("stale.log");
+    fs::write(&stale_fresh, &raw_log).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&stale_fresh)
+        .unwrap()
+        .set_modified(older)
+        .unwrap();
+    let refused_stale = difftexr(
+        &dir.0,
+        &["log", "stale.log", "--map", "paper.v2.difftexr-map"],
+    );
+    assert!(!refused_stale.status.success());
+    let stale_msg = String::from_utf8_lossy(&refused_stale.stderr);
+    assert!(stale_msg.contains("newer than"), "{stale_msg}");
+    assert_eq!(fs::read(&stale_fresh).unwrap(), raw_log);
+
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&log_path)
+        .unwrap()
+        .set_modified(older)
+        .unwrap();
+    let refused_rewritten_stale = difftexr(&dir.0, &["log", "paper.v2.log"]);
+    assert!(!refused_rewritten_stale.status.success());
+    let rewritten_stale_msg = String::from_utf8_lossy(&refused_rewritten_stale.stderr);
+    assert!(
+        rewritten_stale_msg.contains("newer than"),
+        "{rewritten_stale_msg}"
     );
 
     // `difftexr log` refuses a log file that belongs to another document.
