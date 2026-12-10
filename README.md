@@ -137,36 +137,34 @@ pdflatex -interaction=nonstopmode diff.tex
 difftexr log diff.log
 ```
 
-Pass `--map FILE` when the log file sits in another directory than
-`diff.difftexr-map`, for example after `pdflatex -output-directory=build`.
-`pdflatex -interaction=nonstopmode` still writes `diff.log` when TeX stops on
-an error, so run `difftexr log` even when `pdflatex` exits with a non-zero
-status. Like `difftexr synctex`, `difftexr log` rewrites the file in place
-(keeping its permissions) because compiling replaces `diff.log` on every run
-and editors look for it at that path. Running `difftexr log` again on an
-already rewritten log leaves the file untouched. `difftexr -o` writes
-`diff.tex` and `diff.difftexr-map` as a pair and leaves both untouched when
-neither changes, so rerunning `difftexr` without changes keeps their
-timestamps. If `diff.tex` or `diff.difftexr-map` is newer than `diff.log` by
-more than two seconds, for example after `--watch` writes a new output before `pdflatex` runs
-again, `difftexr log` refuses to translate the stale log until `diff.tex` is
-compiled again. The two-second margin allows for file systems with coarse
-timestamps, so regenerating `diff.tex` within two seconds after compiling is
-not detected.
+Run it even when `pdflatex` stops on an error, because the log is still
+written. Pass `--map FILE` when the log is in another directory than the map,
+for example after `pdflatex -output-directory=build`.
 
-Only entries that refer to `diff.tex` change. Packages and other files stay as
-they are. Lines of `diff.tex` that come from deleted text or markup map to the
-nearest line of the new version, as for SyncTeX. With `--flatten`,
-`difftexr log` replaces `(./diff.tex` with the main file of the new version,
-rewrites `file:line:` headers to name the real file directly, and wraps errors
-and warnings from an inlined file in `(file` and `)` markers so that log
-readers take that file from TeX's file stack. When a diagnostic inside
-`diff.tex` has an unclear mapping, such as a line range that spans two inlined
-files, `difftexr log` wraps it in `(diff.tex` and `)` markers and leaves its
-line numbers unchanged so that log readers still point at `diff.tex`.
-Unbalanced parentheses printed by the document, or a file path or phrase that
-TeX wraps across a 79-column line break, can keep a file or line number from
-being recognised.
+Like `difftexr synctex`, it rewrites the file in place and keeps its
+permissions, because compiling replaces `diff.log` each time and editors look
+for it under that name. A second run on the same log changes nothing.
+
+`difftexr log` refuses a log that is older than `diff.tex` or the map by more
+than two seconds. That happens when `--watch` writes a new version and
+`pdflatex` has not run again yet. The margin allows for file systems that
+store whole seconds, so a new version written within two seconds after the
+compilation is not noticed. To keep reruns from looking newer, `difftexr -o`
+leaves `diff.tex` and the map untouched when neither of them changed.
+
+Only lines that refer to `diff.tex` change. Lines of `diff.tex` that come
+from deleted text or from markup map to the nearest line of the new version,
+as for SyncTeX. With `--flatten`, one line of `diff.tex` can come from an
+included file. Log readers take the file of `l.42` or `on input line 42` from
+the `(file` and `)` markers that TeX writes when it opens and closes a file.
+So `difftexr log` names the main file in place of `(./diff.tex`, and wraps
+each error or warning from an included file in markers for that file. When
+the lines of one message come from two files, its numbers stay unchanged, and
+the message is wrapped in markers for `diff.tex`.
+
+Some numbers are not recognised. That happens when the document prints
+unbalanced parentheses, which confuses the file markers, or when TeX breaks a
+file name or a phrase across two lines of the log.
 
 ## Live preview with texpresso
 
@@ -205,14 +203,14 @@ and style with environment variables:
 | `DIFFTEXR_TIME_LIMIT`  | seconds per preview update across changed files, or `0` for no limit | `2` |
 | `DIFFTEXR_TEXPRESSO`   | the texpresso program to start           | `texpresso` |
 
-Line numbers of TeX errors and warnings in texpresso's output and log are
-translated back to the files you edit, using the file from a `file:line:`
-error or from TeX's `(file ...)` log markers. When difftexr cannot tell which
-file TeX was reading, it leaves the line number as it is. Unbalanced
-parentheses printed by the document, or a long file path that TeX wraps across
-a line break, can make the `(file ...)` nesting wrong. The git revision is
-resolved once at startup, so new commits do not shift the baseline during a
-session.
+Line numbers in TeX's errors and warnings, in texpresso's output and log,
+are translated to the files you edit. The file comes from a `file:line:`
+error or from the `(file` markers in the log, as described in
+[TeX logs](#tex-logs). When difftexr cannot tell which file TeX was reading,
+it leaves the number as it is.
+
+The git revision is resolved once at startup, so new commits do not shift the
+baseline during a session.
 
 ## Live preview with other viewers
 
