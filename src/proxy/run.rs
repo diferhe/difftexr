@@ -45,9 +45,9 @@ const GRACE_PERIOD: Duration = Duration::from_millis(500);
 /// Something that arrived on one of the two input streams.
 enum Event {
     /// A line from the editor, or `None` when the editor closed its side.
-    Editor(Option<String>),
+    Editor(Option<Vec<u8>>),
     /// A line from texpresso, or `None` when texpresso ended.
-    Texpresso(Option<String>),
+    Texpresso(Option<Vec<u8>>),
     /// An image of the headless preview: its header line, line break and
     /// body, exactly as texpresso wrote them.
     TexpressoImage(Vec<u8>),
@@ -95,11 +95,13 @@ pub fn run(
 
     // Writing to texpresso happens on its own thread, so that a texpresso
     // that is slow to read never stops the proxy from reading.
-    let (to_texpresso, lines_for_texpresso) = mpsc::channel::<String>();
+    let (to_texpresso, lines_for_texpresso) = mpsc::channel::<Vec<u8>>();
     let writer = thread::spawn(move || {
         let mut stdin = child_stdin;
         for line in lines_for_texpresso {
-            if writeln!(stdin, "{line}")
+            if stdin
+                .write_all(&line)
+                .and_then(|()| stdin.write_all(b"\n"))
                 .and_then(|()| stdin.flush())
                 .is_err()
             {
@@ -130,14 +132,17 @@ pub fn run(
     while let Ok(first) = events.recv() {
         for event in std::iter::once(first).chain(events.try_iter()) {
             match event {
-                Event::Editor(Some(line)) => match wire::parse(&line, format) {
+                Event::Editor(Some(line)) => match wire::parse_bytes(&line, format) {
                     Ok(value) => messages.extend(session.handle_editor(value)),
                     Err(_) => messages.push(Message::RawToTexpresso(line)),
                 },
                 Event::Editor(None) => editor_closed = true,
-                Event::Texpresso(Some(line)) => match wire::parse(&line, format) {
+                Event::Texpresso(Some(mut line)) => match wire::parse_bytes(&line, format) {
                     Ok(value) => messages.extend(session.handle_texpresso(value)),
-                    Err(_) => messages.push(Message::RawToEditor(format!("{line}\n").into_bytes())),
+                    Err(_) => {
+                        line.push(b'\n');
+                        messages.push(Message::RawToEditor(line));
+                    }
                 },
                 Event::TexpressoImage(bytes) => {
                     messages.push(Message::RawToEditor(translate_image(&session, bytes)));
@@ -167,18 +172,17 @@ pub fn run(
     Ok(status.code().unwrap_or(if editor_closed { 0 } else { 1 }))
 }
 
-/// Reads lines until the end of `input` and hands each to `send`, then
-/// `None`. Invalid UTF-8 is replaced. Stops early if `send` fails.
-fn read_lines<E>(mut input: impl BufRead, send: impl Fn(Option<String>) -> Result<(), E>) {
+/// Reads lines as raw bytes until the end of `input` and hands each (without
+/// its line break) to `send`, then `None`. Stops early if `send` fails.
+fn read_lines<E>(mut input: impl BufRead, mut send: impl FnMut(Option<Vec<u8>>) -> Result<(), E>) {
     let mut line = Vec::new();
     loop {
         line.clear();
         match input.read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => break,
             Ok(_) => {
-                let text = String::from_utf8_lossy(&line);
-                let text = text.trim_end_matches(['\n', '\r']).to_owned();
-                if send(Some(text)).is_err() {
+                pop_line_end(&mut line);
+                if send(Some(line.clone())).is_err() {
                     return;
                 }
             }
@@ -212,8 +216,8 @@ fn read_texpresso(mut input: impl BufRead, events: &Sender<Event>) {
                 Event::TexpressoImage(bytes)
             }
             None => {
-                let text = String::from_utf8_lossy(&line);
-                Event::Texpresso(Some(text.trim_end_matches(['\n', '\r']).to_owned()))
+                pop_line_end(&mut line);
+                Event::Texpresso(Some(line.clone()))
             }
         };
         if events.send(event).is_err() {
@@ -223,13 +227,19 @@ fn read_texpresso(mut input: impl BufRead, events: &Sender<Event>) {
     let _ = events.send(Event::Texpresso(None));
 }
 
+fn pop_line_end(line: &mut Vec<u8>) {
+    while matches!(line.last(), Some(b'\n' | b'\r')) {
+        line.pop();
+    }
+}
+
 /// Returns the length of the image data that follows `line`, if `line` is
 /// the header of an image of the headless preview.
 fn image_length(line: &[u8]) -> Option<usize> {
     if !line.starts_with(b"[\"preview-image\"") {
         return None;
     }
-    let header = wire::parse(std::str::from_utf8(line).ok()?.trim_end(), Format::Json).ok()?;
+    let header = wire::parse_bytes(line, Format::Json).ok()?;
     let length = header.args().first()?.member("byteLength")?.as_int()?;
     usize::try_from(length).ok()
 }
@@ -243,7 +253,7 @@ fn translate_image(session: &Session, bytes: Vec<u8>) -> Vec<u8> {
     };
     let header = std::str::from_utf8(&bytes[..end])
         .ok()
-        .and_then(|line| wire::parse(line.trim_end_matches('\r'), Format::Json).ok());
+        .and_then(|line| wire::parse_bytes(line.as_bytes(), Format::Json).ok());
     let Some(header) = header else {
         return bytes;
     };
@@ -256,7 +266,7 @@ fn translate_image(session: &Session, bytes: Vec<u8>) -> Vec<u8> {
 fn deliver(
     messages: &mut Vec<Message>,
     format: Format,
-    to_texpresso: &Sender<String>,
+    to_texpresso: &Sender<Vec<u8>>,
     to_editor: &mut impl Write,
 ) -> io::Result<()> {
     for message in messages.drain(..) {
@@ -264,7 +274,7 @@ fn deliver(
             // If texpresso has ended, the writer has stopped, and the next
             // event says so.
             Message::ToTexpresso(value) => {
-                let _ = to_texpresso.send(wire::print(&value, format));
+                let _ = to_texpresso.send(wire::print(&value, format).into_bytes());
             }
             Message::ToEditor(value) => writeln!(to_editor, "{}", wire::print(&value, format))?,
             Message::RawToTexpresso(line) => {
@@ -300,7 +310,7 @@ mod tests {
             Event::TexpressoImage(bytes) => assert_eq!(bytes[header.len() + 1..], body),
             _ => panic!("the image was not read whole"),
         }
-        assert!(matches!(&events[1], Event::Texpresso(Some(line)) if line == "[\"flush\"]"));
+        assert!(matches!(&events[1], Event::Texpresso(Some(line)) if line == b"[\"flush\"]"));
         assert!(matches!(&events[2], Event::Texpresso(None)));
     }
 
@@ -310,5 +320,37 @@ mod tests {
         assert_eq!(root_argument(&list), Some("main.tex"));
         assert_eq!(include_dirs(&list), [PathBuf::from("build")]);
         assert_eq!(root_argument(&args(&["-I", "build"])), None);
+    }
+
+    #[test]
+    fn reads_literal_non_utf8_bytes_without_replacement() {
+        let raw = b"(append out \"caf\xe9X\\n\")\r\n(truncate out 5)\n";
+
+        let mut editor_lines = Vec::new();
+        read_lines(raw.as_slice(), |line| -> Result<(), ()> {
+            editor_lines.push(line);
+            Ok(())
+        });
+        assert_eq!(
+            editor_lines,
+            [
+                Some(b"(append out \"caf\xe9X\\n\")".to_vec()),
+                Some(b"(truncate out 5)".to_vec()),
+                None,
+            ]
+        );
+
+        let (sender, events) = mpsc::channel();
+        read_texpresso(raw.as_slice(), &sender);
+        let events: Vec<Event> = events.try_iter().collect();
+        assert!(matches!(
+            &events[0],
+            Event::Texpresso(Some(line)) if line == b"(append out \"caf\xe9X\\n\")"
+        ));
+        assert!(matches!(
+            &events[1],
+            Event::Texpresso(Some(line)) if line == b"(truncate out 5)"
+        ));
+        assert!(matches!(&events[2], Event::Texpresso(None)));
     }
 }
