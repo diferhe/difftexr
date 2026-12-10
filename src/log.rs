@@ -345,14 +345,25 @@ impl MapLookup<'_> {
         if path.is_absolute() || is_windows_drive_path(name.as_bytes()) {
             return resolve_path(path) == self.generated;
         }
-        let candidate = self.base.join(path);
-        if resolve_path(&candidate) == self.generated {
+        let in_base = self.base.join(path);
+        let base_resolved = resolve_path(&in_base);
+        if base_resolved == self.generated {
             return true;
         }
-        !candidate.exists()
-            && (resolve_path(&self.output_dir.join(path)) == self.generated
-                || resolve_path(path) == self.generated
-                || has_relative_suffix(self.generated, path)
+        if in_base.exists() || base_resolved.exists() {
+            return false;
+        }
+        let in_output = self.output_dir.join(path);
+        let out_resolved = resolve_path(&in_output);
+        if out_resolved == self.generated {
+            return true;
+        }
+        let cwd_resolved = resolve_path(path);
+        if cwd_resolved == self.generated {
+            return true;
+        }
+        !(in_output.exists() || out_resolved.exists() || path.exists() || cwd_resolved.exists())
+            && (has_relative_suffix(self.generated, path)
                 || (self.map.output.is_absolute()
                     && has_relative_suffix(&tidy(&self.map.output), path)))
     }
@@ -2041,5 +2052,63 @@ l.9 \\bad\n\
                 rewrite(log.as_bytes(), &map, Path::new("/unrelated/deep/build")).unwrap_err();
             assert!(err.contains("does not mention"), "{wrong_name}: {err}");
         }
+    }
+
+    #[test]
+    fn suffix_fallback_skips_relative_names_that_exist_at_another_base() {
+        let raw_dir =
+            std::env::temp_dir().join(format!("difftexr-log-suffix-guard-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&raw_dir);
+        fs::create_dir_all(&raw_dir).unwrap();
+        let dir = fs::canonicalize(&raw_dir).unwrap();
+
+        let generated_tex = dir.join("sub/diff.tex");
+        let build_dir = dir.join("build");
+        fs::create_dir_all(generated_tex.parent().unwrap()).unwrap();
+        fs::create_dir_all(&build_dir).unwrap();
+        fs::write(&generated_tex, "\\documentclass{article}\n").unwrap();
+
+        let main_tex = dir.join("new/main.tex");
+        let intro_tex = dir.join("new/ch/intro.tex");
+        let map = LineMap {
+            output: generated_tex.clone(),
+            files: vec![main_tex.clone(), intro_tex.clone()],
+            lines: vec![(0, 1), (1, 5), (0, 4)],
+        };
+
+        let mixed_log = format!(
+            "This is pdfTeX\n({}\n(sub/diff.tex\nsub/diff.tex:2: Undefined control sequence.\nl.2 \\otherbad\n)\n{}:2: Undefined control sequence.\nl.2 \\realbad\n)\n",
+            generated_tex.display(),
+            generated_tex.display()
+        );
+
+        // When `sub/diff.tex` exists inside the log directory or inside the
+        // map directory as a different file, `(sub/diff.tex` is left untouched
+        // while diagnostics of the generated document still translate.
+        for unrelated in [build_dir.join("sub/diff.tex"), dir.join("sub/sub/diff.tex")] {
+            fs::create_dir_all(unrelated.parent().unwrap()).unwrap();
+            fs::write(&unrelated, "Unrelated.\n").unwrap();
+
+            let out = String::from_utf8(rewrite(mixed_log.as_bytes(), &map, &build_dir).unwrap())
+                .unwrap();
+            assert!(
+                out.contains(
+                    "(sub/diff.tex\nsub/diff.tex:2: Undefined control sequence.\nl.2 \\otherbad\n)"
+                ),
+                "unrelated file at {} was wrongly translated:\n{out}",
+                unrelated.display()
+            );
+            assert!(
+                out.contains(&format!(
+                    "{}:5: Undefined control sequence.\nl.5 \\realbad",
+                    intro_tex.display()
+                )),
+                "{out}"
+            );
+
+            fs::remove_file(&unrelated).unwrap();
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

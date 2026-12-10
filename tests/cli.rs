@@ -1470,6 +1470,40 @@ fn log_subcommand_rewrites_in_place_supports_map_flag_and_preserves_non_utf8() {
     let sub_rewritten = fs::read_to_string(&sub_log).unwrap();
     assert!(sub_rewritten.contains(&expected_err), "{sub_rewritten}");
 
+    // If an unrelated `sub/paper.v2.tex` exists in the current directory (for
+    // example after `\input{sub/paper.v2.tex}` from `other/`), the suffix
+    // fallback does not translate that other file's errors with our map.
+    let other_dir = dir.0.join("other");
+    dir.write("other/sub/paper.v2.tex", "Unrelated included file.\n");
+    let sub_generated_canon = fs::canonicalize(dir.0.join("sub/paper.v2.tex")).unwrap();
+    let mixed_log = dir.0.join("build/mixed.v2.log");
+    fs::write(
+        &mixed_log,
+        format!(
+            "This is pdfTeX\n({}\n(sub/paper.v2.tex\nsub/paper.v2.tex:{marked_target}: Undefined control sequence.\nl.{marked_target} \\otherbad\n)\n{}:{marked_target}: Undefined control sequence.\nl.{marked_target} \\bad\n)\n",
+            sub_generated_canon.display(),
+            sub_generated_canon.display(),
+        ),
+    )
+    .unwrap();
+    stdout(&difftexr(
+        &other_dir,
+        &[
+            "log",
+            "../build/mixed.v2.log",
+            "--map",
+            "../sub/paper.v2.difftexr-map",
+        ],
+    ));
+    let mixed_rewritten = fs::read_to_string(&mixed_log).unwrap();
+    assert!(
+        mixed_rewritten.contains(&format!(
+            "(sub/paper.v2.tex\nsub/paper.v2.tex:{marked_target}: Undefined control sequence.\nl.{marked_target} \\otherbad\n)"
+        )),
+        "unrelated sub/paper.v2.tex in current directory was wrongly translated:\n{mixed_rewritten}"
+    );
+    assert!(mixed_rewritten.contains(&expected_err), "{mixed_rewritten}");
+
     // Rerunning the same `difftexr -o` command when nothing changed leaves
     // `paper.v2.tex` and `paper.v2.difftexr-map` untouched, so a build tool
     // that skips recompiling keeps a valid log that `difftexr log` accepts.
