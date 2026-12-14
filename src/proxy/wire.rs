@@ -11,6 +11,9 @@ use std::fmt::Write as _;
 pub enum Value {
     List(Vec<Value>),
     Str(String),
+    /// A quoted string whose bytes are not valid UTF-8, such as half of a
+    /// split multi-byte character.
+    Bytes(Vec<u8>),
     Int(i64),
     Float(f64),
     /// A bare word such as `open`, `t` or `nil`. In JSON these are strings,
@@ -71,6 +74,23 @@ impl Value {
         }
     }
 
+    pub fn as_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Value::Str(text) => Some(text.as_bytes()),
+            Value::Bytes(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    /// Builds a string value from raw bytes, keeping valid UTF-8 as
+    /// [`Value::Str`] and invalid UTF-8 as [`Value::Bytes`].
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        match String::from_utf8(bytes) {
+            Ok(text) => Self::Str(text),
+            Err(error) => Self::Bytes(error.into_bytes()),
+        }
+    }
+
     pub fn as_int(&self) -> Option<i64> {
         match self {
             Value::Int(n) => Some(*n),
@@ -92,11 +112,11 @@ impl Value {
     }
 }
 
-/// Parses one message.
-pub fn parse(line: &str, format: Format) -> Result<Value, String> {
+/// Parses one message from its raw wire bytes.
+pub fn parse_bytes(line: &[u8], format: Format) -> Result<Value, String> {
     let mut parser = Parser {
-        chars: line.char_indices().peekable(),
-        text: line,
+        bytes: line,
+        pos: 0,
         depth: 0,
     };
     let value = match format {
@@ -104,10 +124,17 @@ pub fn parse(line: &str, format: Format) -> Result<Value, String> {
         Format::Json => parser.json()?,
     };
     parser.skip_space();
-    match parser.chars.peek() {
-        None => Ok(value),
-        Some(&(i, _)) => Err(format!("unexpected text at byte {i}")),
+    if parser.pos == parser.bytes.len() {
+        Ok(value)
+    } else {
+        Err(format!("unexpected text at byte {}", parser.pos))
     }
+}
+
+/// Parses one message.
+#[cfg(test)]
+pub fn parse(line: &str, format: Format) -> Result<Value, String> {
+    parse_bytes(line.as_bytes(), format)
 }
 
 /// Writes one message, without the line break.
@@ -143,14 +170,15 @@ fn print_sexp(value: &Value, out: &mut String) {
         }
         Value::Str(text) => {
             out.push('"');
-            for c in text.chars() {
-                match c {
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    '"' => out.push_str("\\\""),
-                    '\\' => out.push_str("\\\\"),
-                    _ => out.push(c),
+            write_sexp_str(text, out);
+            out.push('"');
+        }
+        Value::Bytes(bytes) => {
+            out.push('"');
+            for chunk in bytes.utf8_chunks() {
+                write_sexp_str(chunk.valid(), out);
+                for &byte in chunk.invalid() {
+                    let _ = write!(out, "\\{byte:03o}");
                 }
             }
             out.push('"');
@@ -162,6 +190,19 @@ fn print_sexp(value: &Value, out: &mut String) {
             let _ = write!(out, "{f:?}");
         }
         Value::Symbol(name) => out.push_str(name),
+    }
+}
+
+fn write_sexp_str(text: &str, out: &mut String) {
+    for c in text.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            _ => out.push(c),
+        }
     }
 }
 
@@ -190,6 +231,7 @@ fn print_json(value: &Value, out: &mut String) {
             out.push(']');
         }
         Value::Str(text) => write_json_str(text, out),
+        Value::Bytes(bytes) => write_json_str(&String::from_utf8_lossy(bytes), out),
         Value::Int(n) => {
             let _ = write!(out, "{n}");
         }
@@ -226,12 +268,22 @@ fn write_json_str(text: &str, out: &mut String) {
 const MAX_DEPTH: usize = 128;
 
 struct Parser<'a> {
-    chars: std::iter::Peekable<std::str::CharIndices<'a>>,
-    text: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
     depth: usize,
 }
 
 impl Parser<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn next(&mut self) -> Option<u8> {
+        let byte = self.peek()?;
+        self.pos += 1;
+        Some(byte)
+    }
+
     fn descend<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
         if self.depth >= MAX_DEPTH {
             return Err("message nesting is too deep".to_owned());
@@ -243,23 +295,24 @@ impl Parser<'_> {
     }
 
     fn skip_space(&mut self) {
-        while self.chars.peek().is_some_and(|&(_, c)| c.is_whitespace()) {
-            self.chars.next();
+        while self.peek().is_some_and(|b| b.is_ascii_whitespace()) {
+            self.pos += 1;
         }
     }
 
     fn sexp(&mut self) -> Result<Value, String> {
         self.skip_space();
-        let &(start, c) = self.chars.peek().ok_or_else(ended)?;
-        match c {
-            '(' => self.descend(|parser| {
-                parser.chars.next();
+        let start = self.pos;
+        let b = self.peek().ok_or_else(ended)?;
+        match b {
+            b'(' => self.descend(|parser| {
+                parser.pos += 1;
                 let mut items = Vec::new();
                 loop {
                     parser.skip_space();
-                    match parser.chars.peek() {
-                        Some(&(_, ')')) => {
-                            parser.chars.next();
+                    match parser.peek() {
+                        Some(b')') => {
+                            parser.pos += 1;
                             return Ok(Value::List(items));
                         }
                         Some(_) => items.push(parser.sexp()?),
@@ -267,21 +320,18 @@ impl Parser<'_> {
                     }
                 }
             }),
-            '"' => self.sexp_string(),
-            ')' => Err(format!("unexpected ) at byte {start}")),
+            b'"' => self.sexp_string(),
+            b')' => Err(format!("unexpected ) at byte {start}")),
             _ => {
-                let mut end = start;
-                while let Some(&(i, c)) = self.chars.peek() {
-                    if c.is_whitespace() || c == '(' || c == ')' || c == '"' {
+                while let Some(b) = self.peek() {
+                    if b.is_ascii_whitespace() || matches!(b, b'(' | b')' | b'"') {
                         break;
                     }
-                    end = i + c.len_utf8();
-                    self.chars.next();
+                    self.pos += 1;
                 }
-                if end == start {
-                    return Err(format!("unexpected character at byte {start}"));
-                }
-                Ok(atom(&self.text[start..end]))
+                let word = std::str::from_utf8(&self.bytes[start..self.pos])
+                    .map_err(|_| format!("invalid UTF-8 at byte {start}"))?;
+                Ok(atom(word))
             }
         }
     }
@@ -294,67 +344,65 @@ impl Parser<'_> {
     /// line break is dropped together with that character. Before any other
     /// character, the backslash is dropped and the character is kept.
     fn sexp_string(&mut self) -> Result<Value, String> {
-        self.chars.next();
+        self.pos += 1;
         let mut bytes = Vec::new();
         loop {
-            let (_, c) = self.chars.next().ok_or_else(ended)?;
-            match c {
-                '"' => return Ok(Value::Str(String::from_utf8_lossy(&bytes).into_owned())),
-                '\\' => {
-                    let (_, escaped) = self.chars.next().ok_or_else(ended)?;
+            let b = self.next().ok_or_else(ended)?;
+            match b {
+                b'"' => return Ok(Value::from_bytes(bytes)),
+                b'\\' => {
+                    let escaped = self.next().ok_or_else(ended)?;
                     match escaped {
-                        'n' => bytes.push(b'\n'),
-                        'r' => bytes.push(b'\r'),
-                        't' => bytes.push(b'\t'),
-                        ' ' | '\t' | '\n' | '\r' => {}
-                        '0'..='7' => {
-                            let mut value = escaped as u32 - '0' as u32;
+                        b'n' => bytes.push(b'\n'),
+                        b'r' => bytes.push(b'\r'),
+                        b't' => bytes.push(b'\t'),
+                        b' ' | b'\t' | b'\n' | b'\r' => {}
+                        b'0'..=b'7' => {
+                            let mut value = u32::from(escaped - b'0');
                             for _ in 0..2 {
-                                match self.chars.peek() {
-                                    Some(&(_, digit @ '0'..='7')) => {
-                                        value = value * 8 + (digit as u32 - '0' as u32);
-                                        self.chars.next();
+                                match self.peek() {
+                                    Some(digit @ b'0'..=b'7') => {
+                                        value = value * 8 + u32::from(digit - b'0');
+                                        self.pos += 1;
                                     }
                                     _ => break,
                                 }
                             }
                             bytes.push(value as u8);
                         }
-                        other => {
-                            let mut encoded = [0; 4];
-                            bytes.extend_from_slice(other.encode_utf8(&mut encoded).as_bytes());
-                        }
+                        other => bytes.push(other),
                     }
                 }
-                _ => {
-                    let mut encoded = [0; 4];
-                    bytes.extend_from_slice(c.encode_utf8(&mut encoded).as_bytes());
-                }
+                _ => bytes.push(b),
             }
         }
     }
 
     /// Reads a quoted JSON string. The parser must be at the opening quote.
-    fn string(&mut self) -> Result<Value, String> {
-        self.chars.next();
-        let mut text = String::new();
+    fn json_string(&mut self) -> Result<Value, String> {
+        self.pos += 1;
+        let mut bytes = Vec::new();
         loop {
-            let (_, c) = self.chars.next().ok_or_else(ended)?;
-            match c {
-                '"' => return Ok(Value::Str(text)),
-                '\\' => {
-                    let (_, escaped) = self.chars.next().ok_or_else(ended)?;
+            let b = self.next().ok_or_else(ended)?;
+            match b {
+                b'"' => return Ok(Value::from_bytes(bytes)),
+                b'\\' => {
+                    let escaped = self.next().ok_or_else(ended)?;
                     match escaped {
-                        'n' => text.push('\n'),
-                        'r' => text.push('\r'),
-                        't' => text.push('\t'),
-                        'b' => text.push('\u{8}'),
-                        'f' => text.push('\u{c}'),
-                        'u' => text.push(self.unicode_escape()?),
-                        other => text.push(other),
+                        b'n' => bytes.push(b'\n'),
+                        b'r' => bytes.push(b'\r'),
+                        b't' => bytes.push(b'\t'),
+                        b'b' => bytes.push(0x08),
+                        b'f' => bytes.push(0x0c),
+                        b'u' => {
+                            let mut encoded = [0; 4];
+                            let text = self.unicode_escape()?.encode_utf8(&mut encoded);
+                            bytes.extend_from_slice(text.as_bytes());
+                        }
+                        other => bytes.push(other),
                     }
                 }
-                _ => text.push(c),
+                _ => bytes.push(b),
             }
         }
     }
@@ -365,16 +413,17 @@ impl Parser<'_> {
         let read_hex = |parser: &mut Self| -> Result<u32, String> {
             let mut value = 0;
             for _ in 0..4 {
-                let (_, c) = parser.chars.next().ok_or_else(ended)?;
-                value = value * 16 + c.to_digit(16).ok_or("bad \\u escape")?;
+                let b = parser.next().ok_or_else(ended)?;
+                let digit = char::from(b).to_digit(16).ok_or("bad \\u escape")?;
+                value = value * 16 + digit;
             }
             Ok(value)
         };
         let first = read_hex(self)?;
         if (0xd800..0xdc00).contains(&first) {
-            let backslash = self.chars.next().map(|(_, c)| c);
-            let u = self.chars.next().map(|(_, c)| c);
-            if backslash != Some('\\') || u != Some('u') {
+            let backslash = self.next();
+            let u = self.next();
+            if backslash != Some(b'\\') || u != Some(b'u') {
                 return Err("unpaired surrogate in \\u escape".to_owned());
             }
             let second = read_hex(self)?;
@@ -389,22 +438,27 @@ impl Parser<'_> {
 
     fn json(&mut self) -> Result<Value, String> {
         self.skip_space();
-        let &(start, c) = self.chars.peek().ok_or_else(ended)?;
-        match c {
-            '[' => self.descend(Self::json_array),
-            '{' => self.descend(Self::json_object),
-            '"' => self.string(),
+        let start = self.pos;
+        let b = self.peek().ok_or_else(ended)?;
+        match b {
+            b'[' => self.descend(Self::json_array),
+            b'{' => self.descend(Self::json_object),
+            b'"' => self.json_string(),
             _ => {
-                let mut end = start;
-                while let Some(&(i, c)) = self.chars.peek() {
-                    if c.is_whitespace() || matches!(c, ',' | ']' | '[' | '}' | '{' | ':') {
+                while let Some(b) = self.peek() {
+                    if b.is_ascii_whitespace()
+                        || matches!(b, b',' | b']' | b'[' | b'}' | b'{' | b':')
+                    {
                         break;
                     }
-                    end = i + c.len_utf8();
-                    self.chars.next();
+                    self.pos += 1;
                 }
-                Ok(match &self.text[start..end] {
-                    "" => return Err(format!("unexpected character at byte {start}")),
+                if self.pos == start {
+                    return Err(format!("unexpected character at byte {start}"));
+                }
+                let word = std::str::from_utf8(&self.bytes[start..self.pos])
+                    .map_err(|_| format!("invalid UTF-8 at byte {start}"))?;
+                Ok(match word {
                     "true" => Value::Symbol("t".to_owned()),
                     "false" => Value::Symbol("nil".to_owned()),
                     word => atom(word),
@@ -415,20 +469,21 @@ impl Parser<'_> {
 
     /// Reads a JSON array starting at `[`.
     fn json_array(&mut self) -> Result<Value, String> {
-        self.chars.next();
+        self.pos += 1;
         let mut items = Vec::new();
         self.skip_space();
-        if let Some(&(_, ']')) = self.chars.peek() {
-            self.chars.next();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
             return Ok(Value::List(items));
         }
         loop {
             items.push(self.json()?);
             self.skip_space();
-            match self.chars.next() {
-                Some((_, ',')) => {}
-                Some((_, ']')) => return Ok(Value::List(items)),
-                Some((i, _)) => return Err(format!("expected , or ] at byte {i}")),
+            let i = self.pos;
+            match self.next() {
+                Some(b',') => {}
+                Some(b']') => return Ok(Value::List(items)),
+                Some(_) => return Err(format!("expected , or ] at byte {i}")),
                 None => return Err(ended()),
             }
         }
@@ -436,35 +491,41 @@ impl Parser<'_> {
 
     /// Reads a JSON object starting at `{`.
     fn json_object(&mut self) -> Result<Value, String> {
-        self.chars.next();
+        self.pos += 1;
         let mut members = Vec::new();
         self.skip_space();
-        if let Some(&(_, '}')) = self.chars.peek() {
-            self.chars.next();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
             return Ok(Value::Object(members));
         }
         loop {
             self.skip_space();
-            let key = match self.chars.peek() {
-                Some(&(_, '"')) => match self.string()? {
+            let key_pos = self.pos;
+            let key = match self.peek() {
+                Some(b'"') => match self.json_string()? {
                     Value::Str(key) => key,
-                    _ => unreachable!("string() returns strings"),
+                    Value::Bytes(_) => {
+                        return Err(format!("invalid UTF-8 key at byte {key_pos}"));
+                    }
+                    _ => unreachable!("json_string() returns string values"),
                 },
-                Some(&(i, _)) => return Err(format!("expected a key at byte {i}")),
+                Some(_) => return Err(format!("expected a key at byte {key_pos}")),
                 None => return Err(ended()),
             };
             self.skip_space();
-            match self.chars.next() {
-                Some((_, ':')) => {}
-                Some((i, _)) => return Err(format!("expected : at byte {i}")),
+            let colon_pos = self.pos;
+            match self.next() {
+                Some(b':') => {}
+                Some(_) => return Err(format!("expected : at byte {colon_pos}")),
                 None => return Err(ended()),
             }
             members.push((key, self.json()?));
             self.skip_space();
-            match self.chars.next() {
-                Some((_, ',')) => {}
-                Some((_, '}')) => return Ok(Value::Object(members)),
-                Some((i, _)) => return Err(format!("expected , or }} at byte {i}")),
+            let sep_pos = self.pos;
+            match self.next() {
+                Some(b',') => {}
+                Some(b'}') => return Ok(Value::Object(members)),
+                Some(_) => return Err(format!("expected , or }} at byte {sep_pos}")),
                 None => return Err(ended()),
             }
         }
@@ -488,11 +549,11 @@ fn atom(word: &str) -> Value {
 
 /// Decodes standard base64, ignoring whitespace. Returns `None` for invalid
 /// input.
-pub fn decode_base64(text: &str) -> Option<Vec<u8>> {
+pub fn decode_base64(text: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     let mut buffer = 0u32;
     let mut bits = 0;
-    for c in text.bytes() {
+    for &c in text {
         let value = match c {
             b'A'..=b'Z' => c - b'A',
             b'a'..=b'z' => c - b'a' + 26,
@@ -544,6 +605,10 @@ mod tests {
     fn reads_texpresso_escapes_in_s_expressions() {
         let value = parse(r#"(open "a" "\303\251\x\ y")"#, Format::Sexp).unwrap();
         assert_eq!(value.args()[1].as_str(), Some("éxy"));
+
+        let raw = parse(r#"(append out "\3031")"#, Format::Sexp).unwrap();
+        assert_eq!(raw.args()[1].as_bytes(), Some(&[0xc3, b'1'][..]));
+        assert_eq!(print(&raw, Format::Sexp), r#"(append out "\3031")"#);
     }
 
     #[test]
@@ -568,9 +633,9 @@ mod tests {
 
     #[test]
     fn decodes_base64() {
-        assert_eq!(decode_base64("aGVsbG8=").unwrap(), b"hello");
-        assert_eq!(decode_base64("aGVs\nbG8h").unwrap(), b"hello!");
-        assert!(decode_base64("a*b").is_none());
+        assert_eq!(decode_base64(b"aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(decode_base64(b"aGVs\nbG8h").unwrap(), b"hello!");
+        assert!(decode_base64(b"a*b").is_none());
     }
 
     #[test]
@@ -580,5 +645,22 @@ mod tests {
         assert!(parse(&deep_json, Format::Json).is_err());
         let deep_sexp = format!("{}{}", "(".repeat(200), ")".repeat(200));
         assert!(parse(&deep_sexp, Format::Sexp).is_err());
+    }
+
+    #[test]
+    fn reads_literal_non_utf8_bytes_from_the_wire() {
+        let sexp_val = parse_bytes(b"(append out \"caf\xe9X\\n\")", Format::Sexp).unwrap();
+        assert_eq!(sexp_val.args()[1], Value::Bytes(b"caf\xe9X\n".to_vec()));
+        assert_eq!(
+            print(&sexp_val, Format::Sexp),
+            r#"(append out "caf\351X\n")"#
+        );
+
+        let json_val =
+            parse_bytes(b"[\"append\", \"out\", \"caf\xe9X\\n\"]", Format::Json).unwrap();
+        assert_eq!(json_val.args()[1], Value::Bytes(b"caf\xe9X\n".to_vec()));
+
+        assert!(parse_bytes(b"(open \xe9)", Format::Sexp).is_err());
+        assert!(parse_bytes(b"[{\"\xe9\": 1}]", Format::Json).is_err());
     }
 }

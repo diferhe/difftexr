@@ -16,11 +16,15 @@
 //! * Line numbers in SyncTeX messages refer to the marked-up text on
 //!   texpresso's side and to the real text on the editor's side. The proxy
 //!   translates them in both directions.
+//! * Line numbers of TeX errors and warnings in texpresso's `out` and `log`
+//!   streams are translated back to the real text when the proxy can tell
+//!   which tracked file TeX was reading.
 //!
 //! [`Session`] holds this logic without any input or output, so that it can
 //! be tested on its own.
 
 mod buffer;
+mod log;
 mod run;
 mod wire;
 
@@ -39,8 +43,9 @@ use wire::{Format, Value};
 enum Message {
     ToTexpresso(Value),
     ToEditor(Value),
-    /// A line that is passed on to texpresso exactly as it came.
-    RawToTexpresso(String),
+    /// A line that is passed on to texpresso exactly as it came, without its
+    /// line break.
+    RawToTexpresso(Vec<u8>),
     /// Bytes that are passed on to the editor exactly as they came, such as
     /// an image of the headless preview.
     RawToEditor(Vec<u8>),
@@ -65,6 +70,8 @@ struct Session {
     files: BTreeMap<PathBuf, Tracked>,
     /// Files whose marked-up version must be sent again.
     dirty: BTreeSet<PathBuf>,
+    /// The state of texpresso's `out` and `log` streams.
+    streams: log::Streams,
 }
 
 /// A file whose marked-up version texpresso gets.
@@ -106,6 +113,7 @@ impl Session {
             format,
             files: BTreeMap::new(),
             dirty: BTreeSet::new(),
+            streams: log::Streams::default(),
         }
     }
 
@@ -161,13 +169,10 @@ impl Session {
                 if args.len() == 2
                     && (self.files.contains_key(&source) || !source.starts_with("..")) =>
             {
-                let Some(data) = args[1].as_str() else {
-                    return vec![Message::ToTexpresso(message)];
-                };
                 let bytes = if verb == "open" {
-                    Some(data.as_bytes().to_vec())
+                    args[1].as_bytes().map(<[u8]>::to_vec)
                 } else {
-                    wire::decode_base64(data)
+                    args[1].as_bytes().and_then(wire::decode_base64)
                 };
                 let Some(bytes) = bytes else {
                     return vec![Message::ToTexpresso(message)];
@@ -401,21 +406,19 @@ impl Session {
             }
             // texpresso read a source file, so that name needs markup too.
             Some("input-file") => {
-                if let Some(name) = args.get(1).and_then(Value::as_str) {
-                    let name = name.to_owned();
-                    if let Some(source) = self.source_of(&name)
-                        && self.root_dir.join(&source).is_file()
-                    {
-                        let wire_name = self.wire_name(Path::new(&name));
-                        let known = self
-                            .files
-                            .get(&source)
-                            .is_some_and(|t| t.names.contains(&wire_name));
-                        let tracked = self.track(source.clone(), wire_name.clone());
-                        tracked.latest_name = Some(wire_name);
-                        if !known {
-                            self.dirty.insert(source);
-                        }
+                if let Some(name) = args.get(1).and_then(Value::as_str)
+                    && let Some(source) = self.source_of(name)
+                    && self.root_dir.join(&source).is_file()
+                {
+                    let wire_name = self.wire_name(Path::new(name));
+                    let known = self
+                        .files
+                        .get(&source)
+                        .is_some_and(|t| t.names.contains(&wire_name));
+                    let tracked = self.track(source.clone(), wire_name.clone());
+                    tracked.latest_name = Some(wire_name);
+                    if !known {
+                        self.dirty.insert(source);
                     }
                 }
                 vec![Message::ToEditor(message)]
@@ -425,6 +428,12 @@ impl Session {
             Some("reset-sync") => {
                 self.dirty.extend(self.files.keys().cloned());
                 vec![Message::ToEditor(message)]
+            }
+            Some("append" | "truncate" | "append-lines" | "truncate-lines") => {
+                let mut streams = std::mem::take(&mut self.streams);
+                let messages = streams.handle(message, self.format, self);
+                self.streams = streams;
+                messages
             }
             _ => vec![Message::ToEditor(message)],
         }
@@ -608,21 +617,46 @@ impl Session {
     }
 }
 
+impl log::Lookup for Session {
+    fn tracked_source(&self, name: &str) -> Option<PathBuf> {
+        if let Some(source) = self.source_of(name)
+            && self.files.contains_key(&source)
+        {
+            return Some(source);
+        }
+        self.files
+            .iter()
+            .find(|(_, tracked)| {
+                tracked.names.contains(name) || tracked.editor_name.as_deref() == Some(name)
+            })
+            .map(|(source, _)| source.clone())
+    }
+
+    fn real_line(&self, source: &Path, marked: usize) -> Option<usize> {
+        if marked == 0 {
+            return None;
+        }
+        self.files
+            .get(source)
+            .map(|tracked| tracked.real_line(marked))
+    }
+}
+
 /// Applies an edit message to `buffer`, with the arguments that texpresso
 /// expects. Returns false if the message is malformed or the edit invalid.
 fn apply_edit(buffer: &mut Buffer, verb: &str, args: &[Value]) -> bool {
     let int = |i: usize| args.get(i).and_then(Value::as_int);
-    let text = |i: usize| args.get(i).and_then(Value::as_str);
+    let bytes = |i: usize| args.get(i).and_then(Value::as_bytes);
     match (verb, args.len()) {
-        ("change", 4) => match (int(1), int(2), text(3)) {
+        ("change", 4) => match (int(1), int(2), bytes(3)) {
             (Some(offset), Some(length), Some(data)) => buffer.change(offset, length, data),
             _ => false,
         },
-        ("change-lines", 4) => match (int(1), int(2), text(3)) {
+        ("change-lines", 4) => match (int(1), int(2), bytes(3)) {
             (Some(line), Some(count), Some(data)) => buffer.change_lines(line, count, data),
             _ => false,
         },
-        ("change-range", 6) => match (int(1), int(2), int(3), int(4), text(5)) {
+        ("change-range", 6) => match (int(1), int(2), int(3), int(4), bytes(5)) {
             (Some(sl), Some(sc), Some(el), Some(ec), Some(data)) => {
                 buffer.change_range(sl, sc, el, ec, data)
             }

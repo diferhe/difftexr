@@ -122,6 +122,50 @@ added or unchanged text leads to its line; clicking deleted text leads to
 the place where it was removed. `difftexr synctex` must run again after each
 compilation, because compiling replaces the SyncTeX file.
 
+## TeX logs
+
+When `pdflatex` compiles `diff.tex`, errors and warnings in `diff.log` point
+at `diff.tex` and its marked-up line numbers. `difftexr log` rewrites
+`diff.log` in place using the same `diff.difftexr-map` file as
+`difftexr synctex`, so that editors and tools that read TeX's log (such as
+vimtex, latexmk, TeXstudio and VS Code LaTeX Workshop) jump to the files you
+edit:
+
+```sh
+difftexr --git HEAD --flatten main.tex -o diff.tex
+pdflatex -interaction=nonstopmode diff.tex
+difftexr log diff.log
+```
+
+Run it even when `pdflatex` stops on an error, because the log is still
+written. Pass `--map FILE` when the log is in another directory than the map,
+for example after `pdflatex -output-directory=build`.
+
+Like `difftexr synctex`, it rewrites the file in place and keeps its
+permissions, because compiling replaces `diff.log` each time and editors look
+for it under that name. A second run on the same log changes nothing.
+
+`difftexr log` refuses a log that is older than `diff.tex` or the map by more
+than two seconds. That happens when `--watch` writes a new version and
+`pdflatex` has not run again yet. The margin allows for file systems that
+store whole seconds, so a new version written within two seconds after the
+compilation is not noticed. To keep reruns from looking newer, `difftexr -o`
+leaves `diff.tex` and the map untouched when neither of them changed.
+
+Only lines that refer to `diff.tex` change. Lines of `diff.tex` that come
+from deleted text or from markup map to the nearest line of the new version,
+as for SyncTeX. With `--flatten`, one line of `diff.tex` can come from an
+included file. Log readers take the file of `l.42` or `on input line 42` from
+the `(file` and `)` markers that TeX writes when it opens and closes a file.
+So `difftexr log` names the main file in place of `(./diff.tex`, and wraps
+each error or warning from an included file in markers for that file. When
+the lines of one message come from two files, its numbers stay unchanged, and
+the message is wrapped in markers for `diff.tex`.
+
+Some numbers are not recognised. That happens when the document prints
+unbalanced parentheses, which confuses the file markers, or when TeX breaks a
+file name or a phrase across two lines of the log.
+
 ## Live preview with texpresso
 
 [texpresso](https://github.com/let-def/texpresso) renders a LaTeX
@@ -159,9 +203,14 @@ and style with environment variables:
 | `DIFFTEXR_TIME_LIMIT`  | seconds per preview update across changed files, or `0` for no limit | `2` |
 | `DIFFTEXR_TEXPRESSO`   | the texpresso program to start           | `texpresso` |
 
-Messages in texpresso's log, such as the line of a TeX error, refer to the
-marked-up text, not to the file you edit. The git revision is resolved once at
-startup, so new commits do not shift the baseline during a session.
+Line numbers in TeX's errors and warnings, in texpresso's output and log,
+are translated to the files you edit. The file comes from a `file:line:`
+error or from the `(file` markers in the log, as described in
+[TeX logs](#tex-logs). When difftexr cannot tell which file TeX was reading,
+it leaves the number as it is.
+
+The git revision is resolved once at startup, so new commits do not shift the
+baseline during a session.
 
 ## Live preview with other viewers
 
@@ -181,6 +230,13 @@ for example [watchexec](https://github.com/watchexec/watchexec):
 
 ```sh
 watchexec --watch diff.tex -- sh -c 'tectonic --synctex diff.tex && difftexr synctex diff.synctex.gz'
+```
+
+With `pdflatex`, `difftexr log` can translate `diff.log` in the same command,
+including runs that fail with a TeX error:
+
+```sh
+watchexec --watch diff.tex -- sh -c 'pdflatex -synctex=1 -interaction=nonstopmode diff.tex && difftexr synctex diff.synctex.gz; difftexr log diff.log'
 ```
 
 For live preview in [texpresso](https://github.com/let-def/texpresso), use
