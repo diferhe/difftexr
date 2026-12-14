@@ -98,7 +98,7 @@ jobs:
   history:
     name: add to the history
     needs: bench
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -152,7 +152,7 @@ jobs:
   # Nix and the benchmark binaries are installed only after a cache miss.
   latexdiff:
     name: compare with upstream latexdiff
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -214,6 +214,7 @@ jobs:
   # The regular page publishes as soon as history is ready.
   deploy:
     needs: history
+    if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/bench-pages.yml
     with:
       reason: history
@@ -227,7 +228,7 @@ jobs:
   # A failed upstream job leaves the regular publication unaffected.
   deploy-latexdiff:
     needs: [history, latexdiff]
-    if: always() && needs.latexdiff.outputs.updated == 'true' && (needs.history.result == 'success' || needs.history.result == 'skipped')
+    if: always() && github.ref == 'refs/heads/main' && needs.history.result == 'success' && needs.latexdiff.outputs.updated == 'true'
     uses: ./.github/workflows/bench-pages.yml
     with:
       reason: latexdiff
