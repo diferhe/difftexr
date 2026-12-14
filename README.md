@@ -458,6 +458,7 @@ arrive. Pull request comments and summaries show difftexr only.
 To run a small comparison locally:
 
 ```sh
+nix run .#bench -- -n 30 -r 2 -j results.json
 nix run .#bench-latexdiff -- -n 30 -r 2 -c -j latexdiff.json
 nix run .#bench-report -- html results.json /dev/null latexdiff.json > report.html
 ```

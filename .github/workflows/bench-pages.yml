@@ -29,6 +29,9 @@ jobs:
       - uses: cachix/install-nix-action@v31
       - name: Build the page
         run: |
+          # The `if` conditions compare without regard to case, so a branch
+          # named Main would pass them. This check is exact.
+          [[ $GITHUB_REF == refs/heads/main ]] || { echo "Only main may publish the page, not $GITHUB_REF." >&2; exit 1; }
           git fetch -q origin bench-history
           git worktree add -q --detach "$RUNNER_TEMP/history" FETCH_HEAD
           mkdir site

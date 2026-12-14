@@ -121,6 +121,9 @@ jobs:
         env:
           RUN: ${{ runner.temp }}/run/results.json
         run: |
+          # The `if` conditions compare without regard to case, so a branch
+          # named Main would pass them. This check is exact.
+          [[ $GITHUB_REF == refs/heads/main ]] || { echo "Only main may write the history, not $GITHUB_REF." >&2; exit 1; }
           git config --global user.name 'github-actions[bot]'
           git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
           for attempt in 1 2 3 4 5; do
@@ -187,6 +190,9 @@ jobs:
         env:
           KEY: ${{ steps.cache.outputs.key }}
         run: |
+          # The `if` conditions compare without regard to case, so a branch
+          # named Main would pass them. This check is exact.
+          [[ $GITHUB_REF == refs/heads/main ]] || { echo "Only main may write the history, not $GITHUB_REF." >&2; exit 1; }
           test "$(jq -r '.meta.key' "$RUNNER_TEMP/latexdiff.json")" = "$KEY"
           git config --global user.name 'github-actions[bot]'
           git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
