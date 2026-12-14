@@ -441,28 +441,36 @@ runners of GitHub are noisy. On main, the workflow adds the run to the
 100 commits, at <https://diferhe.github.io/difftexr/>.
 
 The Pages report also compares difftexr with latexdiff and latexdiff-fast.
-That comparison has its own difftexr measurements from the same machine and
-interleaved rounds. It names the measured commit, date, CPU and tool versions.
-It runs separately on main, only when its cache key has no results on
-`bench-history`. The key covers the suite, including the shared document
-generator and image contents, the paragraph count, the latexdiff version,
-the measurement script, the fast variant's package definition and the Nix
-lock file. Changing difftexr alone keeps the saved comparison. The
-`force_latexdiff` input of `workflow_dispatch` replaces it with a new
-measurement. The regular page
-publishes without waiting for this job and publishes again when new results
-arrive. PR summaries and comments keep their difftexr comparison.
+Times from different machines cannot be compared, so this comparison times
+difftexr again, in the same rounds and on the same machine as latexdiff. The
+page names the commit, the date, the CPU and the versions that were measured.
 
-`nix run .#bench-latexdiff -- -n 30 -r 2 -c -j latexdiff.json` runs a small
-local comparison. The default is 300 paragraphs and two timed rounds without
-a warm-up. Each upstream call has a 40 second limit, set with `-t`. A timeout
-is saved as a lower bound. Other errors keep their exit code and log. The
-difftexr calls have a limit of five seconds or `-t`, whichever is smaller.
-The optional `-c` checks the outputs with pdflatex outside the timed interval
-and records compile failures without stopping the comparison. Render it with
-`nix run .#bench-report -- html results.json history.json latexdiff.json`.
-Use `/dev/null` for an absent history. The upstream section appears only when
-its key and suite match `results.json`.
+latexdiff is slow, so the comparison does not run for every commit. It runs
+on main only when `bench-history` has no results for its key. The key
+changes when the documents change (the paragraph count, the document
+generator and the images), and also when the latexdiff version, the
+measurement script, the package of the fast variant or the Nix lock file
+change. A change to difftexr alone keeps the saved results. To measure again
+anyway, start the workflow by hand with `force_latexdiff`. The regular page
+does not wait for this job, and it is published again when new results
+arrive. Pull request comments and summaries show difftexr only.
+
+To run a small comparison locally:
+
+```sh
+nix run .#bench-latexdiff -- -n 30 -r 2 -c -j latexdiff.json
+nix run .#bench-report -- html results.json /dev/null latexdiff.json > report.html
+```
+
+Without options, it uses 300 paragraphs and two timed rounds, without a
+warm-up round. Each latexdiff call may take up to 40 seconds, which `-t`
+changes. A call that takes longer is recorded as "more than 40 s". Other
+errors are recorded with their exit code and log. Each difftexr call may take
+up to five seconds, or `-t` if that is smaller. With `-c`, each output is
+also compiled with pdflatex, outside the timed part, and a failed compilation
+is recorded without stopping the comparison. The report shows the comparison
+only when its key and suite match those of `results.json`. Pass `/dev/null`
+in place of `history.json` when there is no history.
 
 The fast variant is built from the pinned upstream latexdiff 1.4.0 release,
 matching the current TeX Live version. It inlines the upstream fast algorithm,
