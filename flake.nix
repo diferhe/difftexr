@@ -19,6 +19,7 @@
     {
       packages = forAllSystems (pkgs: rec {
         difftexr = pkgs.callPackage ./nix/package.nix { };
+        latexdiff-fast = pkgs.callPackage ./nix/latexdiff-fast.nix { };
         default = difftexr;
       });
 
@@ -29,6 +30,7 @@
         in
         {
           inherit difftexr;
+          latexdiff-fast = self.packages.${pkgs.stdenv.hostPlatform.system}.latexdiff-fast;
           fixtures = pkgs.callPackage ./nix/check-fixtures.nix { inherit difftexr; };
         }
       );
@@ -55,6 +57,15 @@
           bench-report = {
             type = "app";
             program = pkgs.lib.getExe bench-report;
+          };
+          bench-latexdiff = {
+            type = "app";
+            program = pkgs.lib.getExe (
+              pkgs.callPackage ./nix/bench-latexdiff.nix {
+                difftexr = self.packages.${pkgs.stdenv.hostPlatform.system}.difftexr;
+                commit = self.rev or self.dirtyRev or "unknown";
+              }
+            );
           };
         }
       );
