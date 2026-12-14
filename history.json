@@ -1,6 +1,14 @@
 {
   "entries": [
     {
+      "commit": "28d71a0b5121badcdaede2edb72f7f981a38f3fe",
+      "date": "2026-12-14T16:21:26Z",
+      "cpu": "AMD EPYC 9V45 96-Core Processor",
+      "suite": "3c0245567e2f",
+      "difftexr": 11.539,
+      "markup": 0.7667459227425555
+    },
+    {
       "commit": "5df902f5302002dcf39357c98a0452ea299ea872",
       "date": "2026-12-09T17:20:23Z",
       "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
