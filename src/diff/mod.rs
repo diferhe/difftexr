@@ -31,7 +31,7 @@ use crate::align::{
 };
 use crate::commands::{self, EnvClass, Safety};
 use crate::graphics::OldImage;
-use crate::graphics::pairing::{Mark, Marks};
+use crate::graphics::pairing::{Mark, Marks, OldVersion};
 use crate::markup::{Context, Writer};
 use crate::parse::{ArgKind, Command, Env, Node, NodeKind};
 
@@ -373,9 +373,12 @@ impl<'a> Differ<'a> {
     /// \DIFgraphicsnext%DIFAUXCMD
     /// \DIFaddFL{\includegraphics{fig}}
     /// ```
+    ///
+    /// If the image replaces an old one, the prefix line shows that one too
+    /// (see [`Self::prefix_line`]).
     fn prefixed_image(&mut self, mark: &Mark, space: Range<usize>) {
         self.uses_graphics = true;
-        self.out.auxiliary_line("\\DIFgraphicsnext");
+        self.prefix_line(mark.old_when_added.clone());
         // An image command makes no link, so no `\DIFlinksnext` comes
         // between `\DIFgraphicsnext` and the `\DIFaddFL` that ends it.
         self.out.open_added(Context { float: true }, "");
@@ -417,29 +420,7 @@ impl<'a> Differ<'a> {
         // it would make latexrevise join the restored command with what
         // follows.
         self.out.begin_added(cx);
-        let both = self.old_images_dir.clone().zip(mark.old_file.clone());
-        match both {
-            Some((dir, old)) => {
-                let name = format!("{}{}", old.digest, old.extension);
-                let options = old_options(&mark.options, mark.starred);
-                let options = if options.is_empty() {
-                    String::new()
-                } else {
-                    format!("[{options}]")
-                };
-                self.out.auxiliary_line(&format!(
-                    "\\DIFgraphicsboth{{\\DIFgraphicsold{options}{{{dir}/{name}}}}}"
-                ));
-                if !self.old_images.iter().any(|image| image.name == name) {
-                    self.old_images.push(OldImage {
-                        source: old.path,
-                        digest: old.digest,
-                        name,
-                    });
-                }
-            }
-            None => self.out.auxiliary_line("\\DIFgraphicsnext"),
-        }
+        self.prefix_line(mark.old_when_shared.clone());
         // As in `prefixed_image`, the image makes no link.
         self.out.open_added(wrapper, "");
         self.out
@@ -451,6 +432,36 @@ impl<'a> Differ<'a> {
             self.out.close();
         }
         self.out.end_added(cx);
+    }
+
+    /// Writes the line that marks the image in the next `\DIFaddFL`. With a
+    /// directory for copies of old images, an image that replaces `old` is
+    /// shown next to it, and `old` is listed for copying:
+    ///
+    /// ```tex
+    /// \DIFgraphicsboth{\DIFgraphicsold[page=2]{difftexr-graphics/<digest>.pdf}}%DIFAUXCMD
+    /// ```
+    fn prefix_line(&mut self, old: Option<OldVersion>) {
+        let Some((dir, old)) = self.old_images_dir.clone().zip(old) else {
+            self.out.auxiliary_line("\\DIFgraphicsnext");
+            return;
+        };
+        let name = format!("{}{}", old.digest, old.extension);
+        let options = if old.options.is_empty() {
+            String::new()
+        } else {
+            format!("[{}]", old.options)
+        };
+        self.out.auxiliary_line(&format!(
+            "\\DIFgraphicsboth{{\\DIFgraphicsold{options}{{{dir}/{name}}}}}"
+        ));
+        if !self.old_images.iter().any(|image| image.name == name) {
+            self.old_images.push(OldImage {
+                source: old.path,
+                digest: old.digest,
+                name,
+            });
+        }
     }
 
     /// Returns, for each new item of a changed region and for the end of the
@@ -1080,65 +1091,5 @@ impl<'a> Differ<'a> {
             }
             EnvClass::Math | EnvClass::Verbatim | EnvClass::Opaque => false,
         }
-    }
-}
-
-/// Returns the options of an image that also apply to its old version
-/// shown next to it: `page`, `trim`, `viewport`, `clip` and `angle`, with
-/// plain values. Sizes are left out, because the old image is set at the
-/// height of the new one. An entry whose value uses a macro is left out
-/// too, because it may not work in the new preamble, and the other entries
-/// are kept. A value in braces, such as `trim={1 2 3 4}`, is kept. The
-/// options come in the normal form of [`crate::graphics::Signature`], without
-/// comments. `starred` stands for `\includegraphics*`, which starts with
-/// clipping on, so `clip` goes first and a later `clip=false` still counts.
-fn old_options(options: &[String], starred: bool) -> String {
-    let mut kept = Vec::new();
-    if starred {
-        kept.push("clip".to_owned());
-    }
-    let Some(text) = options.first() else {
-        return kept.join(",");
-    };
-    for entry in crate::graphics::split_top_level(text, ',')
-        .into_iter()
-        .map(str::trim)
-    {
-        let key = entry.split('=').next().unwrap_or("").trim();
-        let plain = !entry.contains(['\\', '%', '#', '[', ']']) && crate::graphics::balanced(entry);
-        if plain && matches!(key, "page" | "trim" | "viewport" | "clip" | "angle") {
-            kept.push(entry.to_owned());
-        }
-    }
-    kept.join(",")
-}
-
-#[cfg(test)]
-mod old_options_tests {
-    use super::old_options;
-
-    #[test]
-    fn keeps_plain_page_and_crop_options_only() {
-        let options = |text: &str, starred| old_options(&[text.to_owned()], starred);
-        assert_eq!(
-            options("width=\\linewidth,page=2,trim=1 2 3 4,clip", false),
-            "page=2,trim=1 2 3 4,clip"
-        );
-        assert_eq!(options("angle=-90,height=2cm", false), "angle=-90");
-        assert_eq!(
-            options("viewport={0 0 10 10},page=\\p", false),
-            "viewport={0 0 10 10}"
-        );
-        assert_eq!(
-            options("trim={1 2 3 4},clip,trim={1 2", false),
-            "trim={1 2 3 4},clip"
-        );
-        // The comma after `\}` is inside the value of `alt`.
-        assert_eq!(options("alt={\\},trim={x},y},clip", false), "clip");
-        assert_eq!(
-            options("trim=1 2 3 4,clip=false", true),
-            "clip,trim=1 2 3 4,clip=false"
-        );
-        assert_eq!(old_options(&[], true), "clip");
     }
 }

@@ -262,10 +262,21 @@ files that `\includegraphics` loads in each version, by their contents. With
   again the next time it runs. A very small image is shown at least 1em high
   next to its old version. Of the old options, only `page`, `trim`,
   `viewport`, `clip` and `angle` are used, and only if their values use no
-  macros. An image whose name or options changed is framed but shown without
-  its old version. Options that differ only in spaces, line breaks and
-  comments count as the same. Without `--output`, `both` works like
-  `new-only`.
+  macros. Options that differ only in spaces, line breaks and comments count
+  as the same. Without `--output`, `both` works like `new-only`.
+- With `both`, an image whose name or options changed is also shown next to
+  the old image that it replaces. To find that old image, difftexr lines up
+  the images of both versions in the order in which they stand. Images whose
+  name and options stayed the same line up with each other. Between two of
+  them, the old images with a name or options that are gone are paired in
+  order with the new images with a name or options that are new. Each new
+  image that gets a frame is shown next to the old image that it is paired
+  with. So when a figure gets a new file with another name and other
+  contents, the old figure is shown next to it, whether or not its caption
+  changed too. A new image without an old one to pair with is only framed.
+  Nothing is shown next to an image if its old version would look the same:
+  the same file with the same `page`, `trim`, `viewport`, `clip` and
+  `angle`, as when only the width changed.
 - EPS images are compared like the others. To show an old EPS image, pdfTeX
   converts its copy with epstopdf while the output compiles, which needs
   Ghostscript and shell escape (TeX Live allows this conversion by default).

@@ -278,8 +278,9 @@ cli_enum!(GraphicsArg => difftexr::GraphicsMarkup {
     /// text. An image whose file was only renamed gets no frame.
     NewOnly,
     /// Also show the old image, crossed out, next to a new one whose file
-    /// changed. This needs --output, because the old images are copied next
-    /// to the output.
+    /// changed, or next to a new image that takes its place with another
+    /// name. This needs --output, because the old images are copied next to
+    /// the output.
     Both,
     /// Do not look at image files. Images are compared as text.
     None,
