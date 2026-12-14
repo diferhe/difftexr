@@ -440,6 +440,55 @@ runners of GitHub are noisy. On main, the workflow adds the run to the
 `bench-history` branch and publishes the page, with the history of the last
 100 commits, at <https://diferhe.github.io/difftexr/>.
 
+The Pages report also compares difftexr with latexdiff and latexdiff-fast.
+That comparison has its own difftexr measurements from the same machine and
+interleaved rounds. It names the measured commit, date, CPU and tool versions.
+It runs separately on main, only when its cache key has no results on
+`bench-history`. The key covers the suite, including the shared document
+generator and image contents, the paragraph count, the latexdiff version,
+the measurement script, the fast variant's package definition and the Nix
+lock file. Changing difftexr alone keeps the saved comparison. The
+`force_latexdiff` input of `workflow_dispatch` replaces it with a new
+measurement. The regular page
+publishes without waiting for this job and publishes again when new results
+arrive. PR summaries and comments keep their difftexr comparison.
+
+`nix run .#bench-latexdiff -- -n 30 -r 2 -c -j latexdiff.json` runs a small
+local comparison. The default is 300 paragraphs and two timed rounds without
+a warm-up. Each upstream call has a 40 second limit, set with `-t`. A timeout
+is saved as a lower bound. Other errors keep their exit code and log. The
+difftexr calls have a limit of five seconds or `-t`, whichever is smaller.
+The optional `-c` checks the outputs with pdflatex outside the timed interval
+and records compile failures without stopping the comparison. Render it with
+`nix run .#bench-report -- html results.json history.json latexdiff.json`.
+Use `/dev/null` for an absent history. The upstream section appears only when
+its key and suite match `results.json`.
+
+The fast variant is built from the pinned upstream latexdiff 1.4.0 release,
+matching the current TeX Live version. It inlines the upstream fast algorithm,
+which calls Unix `diff` and can produce different markup. See the
+[upstream distribution](https://github.com/ftilmann/latexdiff/tree/1.4.0).
+The options below apply to both upstream variants.
+
+| Case | Upstream options |
+| --- | --- |
+| baseline | `-t UNDERLINE --graphics-markup=none` |
+| graphics | `-t UNDERLINE --graphics-markup=new-only` |
+| graphics-both | `-t UNDERLINE --graphics-markup=both` |
+| cfont | `-t CFONT --graphics-markup=none` |
+| fine-math | `-t UNDERLINE --graphics-markup=none --math-markup=fine` |
+| generic-driver | Baseline options on the document with `\DocumentMetadata` |
+| flatten | Baseline options with `--flatten` on the split document |
+| git | `latexdiff-vc --git --force -r HEAD` with baseline options and `--fast` for the fast variant |
+
+These are the closest options, with some differences in behaviour. Upstream
+uses coarse math markup by default, while difftexr uses whole equations.
+Upstream graphics modes detect changes in image commands, so they do not
+mark changed image contents at the same path in these documents. The
+citation modes and custom colours have no direct equivalent in this mapping
+and are omitted. The page shows median times and the median of the paired
+ratios as the speedup. It labels timeouts and errors explicitly.
+
 ## License
 
 Copyright (C) 2026 mmazelanik
