@@ -35,8 +35,8 @@ input_file: tests/fixtures/links-generic-driver-late/new.tex
     \if@tempswa\let\DIF@linkcolor\DIF@linkcolor@set\fi}{%
     \let\DIF@linkcolor\DIF@linkcolor@generic}\fi}
 \makeatother
-\ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}\uwave{#1}}}
-\ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\sout{#1}}}
+\ProvideDocumentCommand\DIFadd{+m}{{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}\relax \uwave{#1}}}
+\ProvideDocumentCommand\DIFdel{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\relax \sout{#1}}}
 \providecommand\DIFaddbegin{}
 \providecommand\DIFaddend{}
 \providecommand\DIFdelbegin{}
@@ -47,8 +47,8 @@ input_file: tests/fixtures/links-generic-driver-late/new.tex
 \providecommand\DIFaddendFL{}
 \providecommand\DIFdelbeginFL{}
 \providecommand\DIFdelendFL{}
-\ProvideDocumentCommand\DIFaddFL{+m}{{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}#1}}
-\ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}#1}}
+\ProvideDocumentCommand\DIFaddFL{+m}{{\DIFlinkcolor{DIF@addcolor}\color{DIF@addcolor}\relax #1}}
+\ProvideDocumentCommand\DIFdelFL{+m}{{\DIFlinkcolor{DIF@delcolor}\color{DIF@delcolor}\relax #1}}
 \makeatletter
 \AtBeginDocument{\@ifpackageloaded{hyperref}{\pdfstringdefDisableCommands{%
   \let\DIFlinksnext\@empty

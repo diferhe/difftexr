@@ -111,7 +111,7 @@ def mark: if . == "slower" or . == "faster" then "**\(.)**" else . end;
 
 def comparison_cell($tool):
   if .compare then
-    "\(.base[$tool].fastest | ms) → \(.[$tool].fastest | ms), \(pct(.compare[$tool].ratio; 1)) | \(.compare[$tool].verdict | mark)"
+    "\(.base[$tool].median | ms) → \(.[$tool].median | ms), \(pct(.[$tool].median; .base[$tool].median)) | \(.compare[$tool].verdict | mark)"
   else "new in this pull request | –" end;
 
 def comparison:
@@ -125,7 +125,7 @@ def comparison:
     "|---|---:|---|---:|---|",
     (.cases[] | "| \(.name) | \(comparison_cell("difftexr")) | \(comparison_cell("pdflatex")) |"),
     "",
-    "Times are those of the fastest run. The change is the median of the ratios from each round. A case counts as slower or faster when that median moves by more than 5 % and "
+    "Times are the medians of the rounds, and the change compares them. The verdict pairs each round of this pull request with the same round of the base instead, which removes most of the noise that the two share. A case counts as slower or faster when the median of the ratios from each round moves by more than 5 % and "
     + (if .needed > .meta.rounds then "enough rounds point the same way for a sign test at the 5 % level, which \(.meta.rounds) rounds are too few for."
        else "at least \(.needed) of the \(.meta.rounds) rounds point the same way (a sign test at the 5 % level)." end)
     + " Uncertain means a large change on which the rounds do not agree.";

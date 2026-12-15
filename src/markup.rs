@@ -472,9 +472,12 @@ pub fn preamble_extension(
     graphics: bool,
 ) -> String {
     let colours = add.definition("DIF@addcolor") + &del.definition("DIF@delcolor");
+    // `\color` ends with `\ignorespaces`, which would drop a space at the
+    // start of the marked text, as in `\DIFaddFL{ with}`. The `\relax` stops
+    // it and does nothing else, also in mathematics.
     let (add, del) = (
-        "\\DIFlinkcolor{DIF@addcolor}\\color{DIF@addcolor}",
-        "\\DIFlinkcolor{DIF@delcolor}\\color{DIF@delcolor}",
+        "\\DIFlinkcolor{DIF@addcolor}\\color{DIF@addcolor}\\relax ",
+        "\\DIFlinkcolor{DIF@delcolor}\\color{DIF@delcolor}\\relax ",
     );
     let packages = match style {
         // Loading ulem again with different options would be an error, so
