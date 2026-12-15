@@ -128,6 +128,27 @@ td.faster { color: var(--faster); font-weight: 500; }
     <div class="table-wrap"><table id="compare-table"></table></div>
   </section>
 
+  <section class="panel" aria-labelledby="h-latexdiff" id="latexdiff" hidden>
+    <h2 id="h-latexdiff">Comparison with upstream latexdiff</h2>
+    <p>These tools ran in the same interleaved rounds on one machine. The difftexr
+      times here come from that comparison. They may differ from the run above.</p>
+    <div class="facts" id="latexdiff-facts"></div>
+    <div class="key" id="key-latexdiff"></div>
+    <div class="chart" id="chart-latexdiff"></div>
+    <p class="note">Bars and times show medians. Speedups show how many times
+      faster difftexr is, using the median of ratios from paired rounds.
+      A timeout uses its time limit as a lower bound.
+      The table reports how many rounds timed out. Errors have no speedup.
+      Only the comparison is timed. Output compilation is optional and its result is shown below.</p>
+    <div class="table-wrap"><table id="latexdiff-table"></table></div>
+    <p class="note">All upstream cases use UNDERLINE except cfont, which uses CFONT.
+      Math uses the upstream default of coarse except fine-math. Graphics modes
+      are the closest options. Upstream marks changes in image commands and does
+      not detect changed image contents at the same path. The fast variant uses
+      Unix diff and may produce different markup. Citation modes and custom
+      colours have no direct equivalent here and are omitted.</p>
+  </section>
+
   <section class="panel" aria-labelledby="h-history" id="history" hidden>
     <h2 id="h-history">Over time</h2>
     <p class="note">Each point is one commit on main, measured on the runner
@@ -140,6 +161,7 @@ td.faster { color: var(--faster); font-weight: 500; }
     <h3 class="note" style="margin:8px 0 0">How much longer a diff takes to compile than its source (median over the cases)</h3>
     <div class="chart" id="chart-history-markup"></div>
   </section>
+
 </div>
 <div class="tip" id="tip" hidden></div>
 
@@ -239,21 +261,22 @@ if (DATA.runUrl) {
 
 // A horizontal bar chart with one row per case. `bars` gives the bars of a
 // row from top to bottom, each with a tick at its median if `tick` is set,
-// and `right` and `text` give the label and the tooltip of the row.
-function barChart(id, { bars, right, text, unit }) {
-  const rowH = 14 * bars(baseline).length + 14, labelW = 128, valueW = 92, top = 8, axisH = 24, W = 900;
+// and `right` and `text` give the label and the tooltip of the row. `rows`
+// gives the rows, which are the cases unless another list is passed.
+function barChart(id, { bars, right, text, unit, rows = cases }) {
+  const rowH = 14 * bars(rows[0]).length + 14, labelW = 128, valueW = 92, top = 8, axisH = 24, W = 900;
   const plotW = W - labelW - valueW - 12;
-  const max = Math.max(...cases.flatMap(c => bars(c).flatMap(b => [b.v, b.tick])).filter(Number.isFinite));
+  const max = Math.max(1, ...rows.flatMap(c => bars(c).flatMap(b => [b.v, b.tick])).filter(Number.isFinite));
   const step = niceStep(max), domain = Math.ceil(max / step) * step;
   const x = v => labelW + v / domain * plotW;
-  const H = top + cases.length * rowH + axisH;
+  const H = top + rows.length * rowH + axisH;
   const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${id}: times per case` });
   for (let t = 0; t <= domain + 1e-9; t += step) {
-    svg.append(el("line", { class: "grid", x1: x(t), x2: x(t), y1: top, y2: top + cases.length * rowH }));
+    svg.append(el("line", { class: "grid", x1: x(t), x2: x(t), y1: top, y2: top + rows.length * rowH }));
     const label = unit === "s" ? (t / 1000).toFixed(t % 1000 ? 1 : 0) + " s" : +t.toFixed(1) + " ms";
     svg.append(el("text", { x: x(t), y: H - 6, "text-anchor": "middle" }, label));
   }
-  cases.forEach((c, i) => {
+  rows.forEach((c, i) => {
     const y = top + i * rowH, g = el("g", { class: "row", tabindex: 0 });
     g.append(el("rect", { class: "hit", x: 0, y, width: W, height: rowH, rx: 4 }));
     g.append(el("text", { class: "name", x: labelW - 10, y: y + rowH / 2 + 4, "text-anchor": "end" }, c.name));
@@ -390,6 +413,79 @@ if (comparing) {
       row.append(html("td", fmt(c.base[tool].median), "num"), html("td", fmt(c[tool].median), "num"),
         html("td", change(c, tool), "num"), html("td", cmp.verdict, verdictClass(cmp.verdict) ?? "verdict"));
     }
+    body.append(row);
+  }
+  table.append(body);
+}
+
+// The upstream comparison has its own difftexr samples and machine metadata.
+if (DATA.latexdiff?.cases.length) {
+  const upstream = DATA.latexdiff, m = upstream.meta;
+  $("latexdiff").hidden = false;
+  $("latexdiff-facts").textContent =
+    `commit ${short(m.commit)} · ${m.date.replace("T", " ")} · ${m.difftexr_version} · ` +
+    `latexdiff ${m.latexdiff_version} · ${m.system}, ${m.processors} processors, ${m.cpu || "unknown CPU"} · ` +
+    `${m.paragraphs} paragraphs · ${m.rounds} timed rounds, no warm-up · ${m.timeout} s upstream limit`;
+  const names = ["difftexr", "latexdiff", "latexdiff-fast"];
+  const colors = ["var(--bar)", "var(--bar-base)", "var(--bar-src)"];
+  const median = values => {
+    const sorted = [...values].sort((a, b) => a - b), n = sorted.length;
+    return n % 2 ? sorted[(n - 1) / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+  };
+  const summary = samples => {
+    if (samples.some(s => s.status === "error")) return { value: null, label: "error" };
+    const timeouts = samples.filter(s => s.status === "timeout");
+    const value = median(samples.map(s => s.status === "timeout" ? s.limit : s.elapsed));
+    const prefix = timeouts.length === samples.length ? "> " : timeouts.length ? "≥ " : "";
+    return { value, label: prefix + fmt(value), timeouts: timeouts.length };
+  };
+  const speedup = (c, tool) => {
+    const samples = c.tools[tool].samples, base = c.tools.difftexr.samples;
+    if ([...samples, ...base].some(s => s.status === "error") || base.some(s => s.status !== "measured")) return "–";
+    const ratios = samples.map(s => {
+      const paired = base.find(b => b.round === s.round);
+      return (s.status === "timeout" ? s.limit : s.elapsed) / paired.elapsed;
+    });
+    const prefix = samples.every(s => s.status === "timeout") ? "> " : samples.some(s => s.status === "timeout") ? "≥ " : "";
+    return prefix + median(ratios).toFixed(1) + "×";
+  };
+  key("key-latexdiff", [["", "difftexr"], ["base", "latexdiff"], ["src", "latexdiff-fast"]]);
+  barChart("chart-latexdiff", {
+    rows: upstream.cases,
+    bars: c => names.map((tool, i) => ({ v: summary(c.tools[tool].samples).value, h: 12, fill: colors[i] })),
+    right: () => [""],
+    text: c => c.name + "\n" + names.map(tool => {
+      const samples = c.tools[tool].samples, s = summary(samples);
+      const limit = samples.find(s => s.status === "timeout")?.limit / 1000;
+      return `${tool}: ${s.label}` + (s.timeouts ? ` (${s.timeouts}/${samples.length} rounds exceeded ${limit} s)` : "");
+    }).join("\n"),
+    unit: "s",
+  });
+  const table = $("latexdiff-table"), head = html("thead"), header = html("tr");
+  for (const label of ["Case and upstream options", ...names, "Speedup vs latexdiff", "Speedup vs fast"]) {
+    header.append(html("th", label, label.startsWith("Case") ? null : "num"));
+  }
+  head.append(header);
+  table.append(head);
+  const body = html("tbody");
+  for (const c of upstream.cases) {
+    const row = html("tr"), name = html("td");
+    name.append(html("code", c.name), html("div", c.options, "opts"));
+    if (c.name === "git") name.append(html("div", "latexdiff-vc --git -r HEAD, with --fast for the fast variant", "opts"));
+    row.append(name);
+    for (const tool of names) {
+      const samples = c.tools[tool].samples, s = summary(samples), cell = html("td", s.label, "num");
+      if (s.timeouts) cell.append(html("div", `${s.timeouts}/${samples.length} rounds > ${samples.find(s => s.status === "timeout").limit / 1000} s`, "opts"));
+      const failed = samples.filter(s => s.status === "error");
+      if (failed.length) {
+        cell.append(html("div", `${failed.length}/${samples.length} failed`, "opts"));
+        cell.title = failed.map(s => `Exit ${s.exit_code}: ${s.log || ""}`).join("\n");
+      }
+      const checked = samples.filter(s => s.compile !== "unchecked");
+      cell.append(html("div", checked.length ? `Compile: ${checked.filter(s => s.compile === "passed").length}/${checked.length} passed` : "Compile: unchecked", "opts"));
+      row.append(cell);
+    }
+    row.append(html("td", speedup(c, "latexdiff"), "num"), html("td", speedup(c, "latexdiff-fast"), "num"));
     body.append(row);
   }
   table.append(body);

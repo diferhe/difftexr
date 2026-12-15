@@ -14,6 +14,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      force_latexdiff:
+        description: Rerun the upstream comparison even if cached
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -93,7 +98,7 @@ jobs:
   history:
     name: add to the history
     needs: bench
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -116,6 +121,9 @@ jobs:
         env:
           RUN: ${{ runner.temp }}/run/results.json
         run: |
+          # The `if` conditions compare without regard to case, so a branch
+          # named Main would pass them. This check is exact.
+          [[ $GITHUB_REF == refs/heads/main ]] || { echo "Only main may write the history, not $GITHUB_REF." >&2; exit 1; }
           git config --global user.name 'github-actions[bot]'
           git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
           for attempt in 1 2 3 4 5; do
@@ -143,54 +151,95 @@ jobs:
           done
           exit 1
 
-  # The page is built from the history branch as it is when this job starts.
-  # If a newer run is waiting to deploy, GitHub may skip this one, which
-  # loses nothing, because the newer run builds the page from every entry.
-  deploy:
-    name: publish to Pages
-    needs: history
+  # Cache checks need only checkout, Bash and the standard runner tools.
+  # Nix and the benchmark binaries are installed only after a cache miss.
+  latexdiff:
+    name: compare with upstream latexdiff
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    permissions:
+      contents: write
     concurrency:
-      group: bench-pages
+      group: bench-latexdiff
       cancel-in-progress: false
+    outputs:
+      updated: ${{ steps.store.outputs.updated }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check stored results
+        id: cache
+        env:
+          FORCE: ${{ inputs.force_latexdiff || false }}
+        run: |
+          key=$(bash scripts/bench-latexdiff.sh -K)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          if [[ $FORCE != true ]] && git fetch -q origin bench-history && \
+              git cat-file -e "FETCH_HEAD:latexdiff/$key.json"; then
+            echo 'hit=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: cachix/install-nix-action@v31
+        if: steps.cache.outputs.hit != 'true'
+      - name: Run the upstream comparison
+        if: steps.cache.outputs.hit != 'true'
+        run: |
+          BENCH_COMMIT=$GITHUB_SHA nix run .#bench-latexdiff -- -j "$RUNNER_TEMP/latexdiff.json"
+      - name: Store the upstream comparison
+        id: store
+        if: steps.cache.outputs.hit != 'true'
+        env:
+          KEY: ${{ steps.cache.outputs.key }}
+        run: |
+          # The `if` conditions compare without regard to case, so a branch
+          # named Main would pass them. This check is exact.
+          [[ $GITHUB_REF == refs/heads/main ]] || { echo "Only main may write the history, not $GITHUB_REF." >&2; exit 1; }
+          test "$(jq -r '.meta.key' "$RUNNER_TEMP/latexdiff.json")" = "$KEY"
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for attempt in 1 2 3 4 5; do
+            rm -rf history
+            git worktree prune
+            if git fetch -q origin bench-history; then
+              git worktree add -q --detach history FETCH_HEAD
+            else
+              git worktree add -q --orphan history
+            fi
+            mkdir -p history/latexdiff
+            cp "$RUNNER_TEMP/latexdiff.json" "history/latexdiff/$KEY.json"
+            git -C history add -A
+            git -C history commit -qm "Compare suite $KEY with latexdiff"
+            if git -C history push -q origin HEAD:refs/heads/bench-history; then
+              echo 'updated=true' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo 'The history changed while this run added to it. Trying again.'
+            sleep $((attempt * 5))
+          done
+          exit 1
+
+  # The regular page publishes as soon as history is ready.
+  deploy:
+    needs: history
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/bench-pages.yml
+    with:
+      reason: history
     permissions:
       actions: read
       contents: read
       pages: write
       id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.first.outputs.page_url || steps.second.outputs.page_url }}
-    steps:
-      - uses: actions/checkout@v5
-      - uses: cachix/install-nix-action@v31
-      - name: Build the page
-        run: |
-          git fetch -q origin bench-history
-          git worktree add -q --detach "$RUNNER_TEMP/history" FETCH_HEAD
-          mkdir site
-          nix run .#bench-report -- html "$RUNNER_TEMP/history/latest.json" "$RUNNER_TEMP/history/history.json" > site/index.html
-          cp "$RUNNER_TEMP/history/latest.json" site/results.json
-          cp "$RUNNER_TEMP/history/history.json" site/history.json
-      # The artifact is named after the attempt, so that a rerun of this job
-      # does not find the artifact of an earlier attempt as well.
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: site/
-          name: github-pages-${{ github.run_attempt }}
-      # Right after the upload, the list of the run's artifacts that
-      # deploy-pages reads may not include it yet. If the first deploy fails,
-      # the second one tries again after that list has caught up.
-      - id: first
-        uses: actions/deploy-pages@v5
-        continue-on-error: true
-        with:
-          artifact_name: github-pages-${{ github.run_attempt }}
-      - if: steps.first.outcome == 'failure'
-        run: sleep 30
-      - id: second
-        if: steps.first.outcome == 'failure'
-        uses: actions/deploy-pages@v5
-        with:
-          artifact_name: github-pages-${{ github.run_attempt }}
+
+  # A cache miss publishes again after storing the new comparison.
+  # A failed upstream job leaves the regular publication unaffected.
+  deploy-latexdiff:
+    needs: [history, latexdiff]
+    if: always() && github.ref == 'refs/heads/main' && needs.history.result == 'success' && needs.latexdiff.outputs.updated == 'true'
+    uses: ./.github/workflows/bench-pages.yml
+    with:
+      reason: latexdiff
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write

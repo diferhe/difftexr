@@ -33,6 +33,13 @@ writeShellApplication {
   ];
   text = ''
     export BENCH_COMMIT=''${BENCH_COMMIT:-${commit}}
+    export BENCH_INPUTS=${../scripts/bench-inputs.sh}
+    export BENCH_LATEXDIFF_SCRIPT=${../scripts/bench-latexdiff.sh}
+    export BENCH_LATEXDIFF_VERSION=${
+      builtins.replaceStrings [ "\n" ] [ "" ] (builtins.readFile ./latexdiff-version)
+    }
+    export BENCH_FAST_PACKAGE=${./latexdiff-fast.nix}
+    export BENCH_FLAKE_LOCK=${../flake.lock}
     export BENCH_REPORT=${lib.getExe bench-report}
     exec bash ${../scripts/bench.sh} -i ${../tests/graphics-protocol} "$@"
   '';

@@ -1,0 +1,65 @@
+# Both callers rebuild from the current history branch under one deploy lock.
+name: Publish benchmark page
+on:
+  workflow_call:
+    inputs:
+      reason:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    concurrency:
+      group: bench-pages
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.first.outputs.page_url || steps.second.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - name: Build the page
+        run: |
+          # The `if` conditions compare without regard to case, so a branch
+          # named Main would pass them. This check is exact.
+          [[ $GITHUB_REF == refs/heads/main ]] || { echo "Only main may publish the page, not $GITHUB_REF." >&2; exit 1; }
+          git fetch -q origin bench-history
+          git worktree add -q --detach "$RUNNER_TEMP/history" FETCH_HEAD
+          mkdir site
+          key=$(jq -r '.meta.latexdiff_key // empty' "$RUNNER_TEMP/history/latest.json")
+          upstream="$RUNNER_TEMP/history/latexdiff/$key.json"
+          if [[ -z $key || ! -f $upstream ]]; then upstream=/dev/null; fi
+          nix run .#bench-report -- html "$RUNNER_TEMP/history/latest.json" "$RUNNER_TEMP/history/history.json" "$upstream" > site/index.html
+          if [[ $upstream != /dev/null ]]; then cp "$upstream" site/latexdiff.json; fi
+          cp "$RUNNER_TEMP/history/latest.json" site/results.json
+          cp "$RUNNER_TEMP/history/history.json" site/history.json
+      # The artifact is named after the attempt, so that a rerun of this job
+      # does not find the artifact of an earlier attempt as well.
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/
+          name: github-pages-${{ inputs.reason }}-${{ github.run_attempt }}
+      # Right after the upload, the list of the run's artifacts that
+      # deploy-pages reads may not include it yet. If the first deploy fails,
+      # the second one tries again after that list has caught up.
+      - id: first
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+        with:
+          artifact_name: github-pages-${{ inputs.reason }}-${{ github.run_attempt }}
+      - if: steps.first.outcome == 'failure'
+        run: sleep 30
+      - id: second
+        if: steps.first.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ inputs.reason }}-${{ github.run_attempt }}

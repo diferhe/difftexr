@@ -7,8 +7,8 @@
 #       prints the table, as the job summary shows it
 #   bench-report.sh comment RESULTS.json
 #       prints the comment for a pull request, from a run with -b
-#   bench-report.sh html RESULTS.json [HISTORY.json]
-#       prints the page, with the history if it is given
+#   bench-report.sh html RESULTS.json [HISTORY.json] [LATEXDIFF.json]
+#       prints the page, with history and upstream comparisons if given
 #   bench-report.sh history HISTORY.json RESULTS.json ORDER
 #       prints the history with the run added. ORDER is a file with the
 #       commits of main, newest first, as `git rev-list --first-parent`
@@ -25,6 +25,7 @@ here=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
 template=${BENCH_TEMPLATE:-$here/bench-report.html}
 
 # The jq functions that the reports share.
+# shellcheck disable=SC2016
 lib='
 def median: sort | if length % 2 == 1 then .[length / 2 | floor]
                    else (.[length / 2 - 1] + .[length / 2]) / 2 end;
@@ -166,8 +167,12 @@ page() {
   local data page marker='/*BENCH-DATA*/'
   # A "<" inside a string could close the script element, so it is written
   # as an escape, which means the same in JSON and in JavaScript.
-  data=$(jq -c --arg run "${BENCH_RUN_URL:-}" --slurpfile history "${2:-/dev/null}" "$lib"'
-    {results: compared, history: ($history[0] // null), runUrl: (if $run == "" then null else $run end)}
+  data=$(jq -c --arg run "${BENCH_RUN_URL:-}" --slurpfile history "${2:-/dev/null}" \
+    --slurpfile latexdiff "${3:-/dev/null}" "$lib"'
+    {results: compared, history: ($history[0] // null),
+      latexdiff: (if $latexdiff[0].meta.suite == .meta.suite
+        and $latexdiff[0].meta.key == .meta.latexdiff_key then $latexdiff[0] else null end),
+      runUrl: (if $run == "" then null else $run end)}
   ' "$1" | sed 's/</\\u003c/g')
   page=$(< "$template")
   printf '%s%s%s\n' "${page%%"$marker"*}" "$data" "${page#*"$marker"}"
@@ -201,7 +206,7 @@ history() {
 case ${1:-} in
   markdown) markdown "$2" ;;
   comment) comment "$2" ;;
-  html) page "$2" "${3:-}" ;;
+  html) page "$2" "${3:-}" "${4:-}" ;;
   history) history "$2" "$3" "$4" ;;
   *)
     echo "usage: bench-report.sh markdown|comment|html|history ..." >&2
