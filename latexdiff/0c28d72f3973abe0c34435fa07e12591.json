@@ -1,0 +1,546 @@
+{
+  "meta": {
+    "suite": "b16c2f12d17785c0",
+    "key": "0c28d72f3973abe0c34435fa07e12591",
+    "latexdiff_version": "1.4.0",
+    "commit": "4fedca107ef132304ec21dc5971dd57d07666cc2",
+    "date": "2026-12-15T07:24:15Z",
+    "system": "Linux x86_64",
+    "cpu": "AMD EPYC 7763 64-Core Processor",
+    "processors": 4,
+    "difftexr_version": "difftexr 0.1.0",
+    "paragraphs": 300,
+    "rounds": 2,
+    "timeout": 40
+  },
+  "cases": [
+    {
+      "name": "baseline",
+      "options": "-t UNDERLINE --graphics-markup=none",
+      "tools": {
+        "difftexr": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 19.334,
+              "limit": 5000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 18.677,
+              "limit": 5000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        },
+        "latexdiff": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 4342.887,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 4392.567,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        },
+        "latexdiff-fast": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 652.789,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 652.998,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "cfont",
+      "options": "-t CFONT --graphics-markup=none",
+      "tools": {
+        "difftexr": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 18.743,
+              "limit": 5000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 18.469,
+              "limit": 5000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        },
+        "latexdiff": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 4348.736,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 4404.551,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        },
+        "latexdiff-fast": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 648.976,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 643.285,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "fine-math",
+      "options": "-t UNDERLINE --graphics-markup=none --math-markup=fine",
+      "tools": {
+        "difftexr": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 18.778,
+              "limit": 5000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 18.524,
+              "limit": 5000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        },
+        "latexdiff": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 4287.305,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 4363.373,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        },
+        "latexdiff-fast": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 545.475,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 549.347,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "flatten",
+      "options": "-t UNDERLINE --graphics-markup=none --flatten",
+      "tools": {
+        "difftexr": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 20.361,
+              "limit": 5000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 20.009,
+              "limit": 5000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        },
+        "latexdiff": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 4484.559,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 4449.713,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        },
+        "latexdiff-fast": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 743.737,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 746.768,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "generic-driver",
+      "options": "-t UNDERLINE --graphics-markup=none",
+      "tools": {
+        "difftexr": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 18.966,
+              "limit": 5000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 18.766,
+              "limit": 5000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        },
+        "latexdiff": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 4355.563,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 4398.357,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        },
+        "latexdiff-fast": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 652.676,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 649.990,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "git",
+      "options": "-t UNDERLINE --graphics-markup=none",
+      "tools": {
+        "difftexr": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 31.644,
+              "limit": 5000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 31.723,
+              "limit": 5000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        },
+        "latexdiff": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 4504.503,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 4443.939,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        },
+        "latexdiff-fast": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 747.496,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 726.213,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "graphics",
+      "options": "-t UNDERLINE --graphics-markup=new-only",
+      "tools": {
+        "difftexr": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 36.220,
+              "limit": 5000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 31.483,
+              "limit": 5000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        },
+        "latexdiff": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 4429.649,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 4360.346,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        },
+        "latexdiff-fast": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 657.134,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 654.979,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "graphics-both",
+      "options": "-t UNDERLINE --graphics-markup=both",
+      "tools": {
+        "difftexr": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 32.465,
+              "limit": 5000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 31.650,
+              "limit": 5000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        },
+        "latexdiff": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 4360.018,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 4413.043,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        },
+        "latexdiff-fast": {
+          "samples": [
+            {
+              "round": 0,
+              "status": "measured",
+              "elapsed": 658.496,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            },
+            {
+              "round": 1,
+              "status": "measured",
+              "elapsed": 662.798,
+              "limit": 40000,
+              "exit_code": 0,
+              "compile": "unchecked"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
