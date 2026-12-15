@@ -1,6 +1,14 @@
 {
   "entries": [
     {
+      "commit": "4fedca107ef132304ec21dc5971dd57d07666cc2",
+      "date": "2026-12-15T07:23:25Z",
+      "cpu": "AMD EPYC 9V74 80-Core Processor",
+      "suite": "b16c2f12d17785c0",
+      "difftexr": 13.700,
+      "markup": 0.8090622182146077
+    },
+    {
       "commit": "73a05e764f02c678e7ef1b87b5fce928f5c468d2",
       "date": "2026-12-15T07:14:24Z",
       "cpu": "Intel(R) Xeon(R) 6975P-C",
