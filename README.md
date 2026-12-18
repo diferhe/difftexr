@@ -388,7 +388,7 @@ the output stays valid LaTeX:
 
 A browser-only web demo that runs difftexr in WebAssembly and compiles the
 marked-up output to PDF in the browser with BusyTeX lives in the separate
-`difftexr-web` repository.
+[difftexr-web](https://github.com/diferhe/difftexr-web) repository.
 
 ## Development
 

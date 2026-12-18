@@ -33,6 +33,9 @@ flate2 = { version = "1", optional = true }
 notify-debouncer-full = { version = "0.7", optional = true }
 similar = "3"
 
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+similar = { version = "3", features = ["wasm32_web_time"] }
+
 [dev-dependencies]
 insta = { version = "1", features = ["glob"] }
 proptest = "1"

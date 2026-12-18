@@ -4,10 +4,10 @@
 use std::hash::Hash;
 use std::ops::Range;
 use std::time::Duration;
-#[cfg(not(feature = "wasm-time"))]
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 use std::time::Instant;
 
-#[cfg(feature = "wasm-time")]
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 use similar::Instant;
 use similar::{Algorithm, DiffOp, DiffTag};
 
