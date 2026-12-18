@@ -51,4 +51,4 @@ jobs:
       - name: Check wasm32 library build
         run: nix develop --command cargo clippy --target wasm32-unknown-unknown --no-default-features -- --deny warnings
       - name: Verify wasm32 clock dependency
-        run: nix develop --command cargo tree --target wasm32-unknown-unknown --no-default-features -e normal -i web-time
+        run: nix develop --command cargo tree --target wasm32-unknown-unknown --no-default-features -e normal -i web-time | grep '^web-time '
