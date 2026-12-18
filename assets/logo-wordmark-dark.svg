@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 316 72" width="316" height="72">
+  <g transform="translate(4 4)">
+    <rect x="2" y="2" width="60" height="60" rx="14" fill="#1e232c" stroke="#364052" stroke-width="1.8"/>
+    <defs>
+    <mask id="difftexr-wm-dark-d-cut">
+      <rect x="-10" y="-10" width="84" height="84" fill="white"/>
+      <rect x="4" y="30.6" width="26.5" height="6.8" rx="3.4" transform="rotate(-12 17 34)" fill="black"/>
+    </mask>
+  </defs>
+  <g transform="translate(32 32) scale(0.78) translate(-32 -34.5)">
+    <g mask="url(#difftexr-wm-dark-d-cut)">
+      <path d="M 21.5 11.5 L 27.5 11.5 L 27.5 43.5 L 22 43.5 L 22 40.5 C 19.8 43.2 16.5 44.3 13.5 43.8 C 8.5 42.8 6.5 38.2 6.5 33.2 C 6.5 27.8 9.2 23.2 14.2 22.4 C 17.4 21.9 20.1 22.9 22 25.0 L 22 15.2 L 19.2 15.2 Z M 22 29.2 C 20.4 27.0 18.2 26.2 16.0 26.6 C 13.0 27.1 11.7 29.7 11.7 33.2 C 11.7 36.8 13.1 39.6 16.3 39.8 C 18.8 39.9 20.8 38.5 22 36.4 Z" fill="#f2604f" fill-rule="evenodd"/>
+    </g>
+    <rect x="5" y="32" width="24.5" height="4" rx="2" transform="rotate(-12 17 34)" fill="#f2604f"/>
+    <path d="M 32.5 17.5 L 57.5 17.5 L 57.5 25.2 L 54.0 25.2 L 52.8 22.0 L 47.7 22.0 L 47.7 45.2 L 51.4 45.2 L 51.4 49.0 L 38.6 49.0 L 38.6 45.2 L 42.3 45.2 L 42.3 22.0 L 37.2 22.0 L 36.0 25.2 L 32.5 25.2 Z" fill="#eef0f3"/>
+    <path d="M 32.5 55.2 C 34.7 51.4, 36.42 51.4, 38.63 55.2 C 40.83 59, 42.55 59, 44.75 55.2 C 46.95 51.4, 48.67 51.4, 50.88 55.2 C 53.08 59, 54.8 59, 57 55.2" fill="none" stroke="#4d9bff" stroke-width="4.1" stroke-linecap="round"/>
+  </g>
+  </g>
+  <text x="82" y="48.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="40" font-weight="700" letter-spacing="-1">
+    <tspan fill="#eef0f3">diff</tspan><tspan fill="#4d9bff">tex</tspan><tspan fill="#f0843c">r</tspan>
+  </text>
+</svg>
