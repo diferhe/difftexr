@@ -30,7 +30,7 @@ jobs:
         run: nix flake check --print-build-logs
 
   lint:
-    name: fmt and clippy
+    name: fmt, clippy, library, and wasm32 checks
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -40,3 +40,7 @@ jobs:
         run: nix develop --command cargo fmt --check
       - name: Run clippy
         run: nix develop --command cargo clippy --all-targets -- --deny warnings
+      - name: Run library-only tests
+        run: nix develop --command cargo test --no-default-features
+      - name: Check wasm32 library build
+        run: nix develop --command cargo check --target wasm32-unknown-unknown --no-default-features --features wasm-time

@@ -3,8 +3,12 @@
 
 use std::hash::Hash;
 use std::ops::Range;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(feature = "wasm-time"))]
+use std::time::Instant;
 
+#[cfg(feature = "wasm-time")]
+use similar::Instant;
 use similar::{Algorithm, DiffOp, DiffTag};
 
 /// Each call of the diff algorithm may use at most one twentieth of the
