@@ -252,14 +252,16 @@ pub fn run(
         }
         let still = stall.still_for(moved(from_texpresso.read()));
         if texpresso_exited && still >= stall_time && from_texpresso.events() == handled {
-            if from_texpresso.read() != from_texpresso.taken() {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "texpresso's output stopped in the middle of a message, which was dropped",
-                ));
+            if from_texpresso.holds_partial() {
+                return Err(dropped_message());
             }
             break;
         }
+    }
+    // When texpresso's output ended in the middle of a message, such as an
+    // image with fewer bytes than its header gives, that message was dropped.
+    if texpresso_ended && from_texpresso.holds_partial() {
+        return Err(dropped_message());
     }
     // texpresso's output is no longer passed on, so bytes that still come
     // from it do not count as moving output any more.
@@ -403,8 +405,11 @@ struct Counted<T, F> {
     count: F,
 }
 
-/// The largest piece that `Counted` writes at once.
-const WRITE_PIECE: usize = 8192;
+/// The largest piece that `Counted` writes at once. A pipe takes a write of
+/// this size only when it has room for all of it, so the piece is kept
+/// small enough that a reader that takes little at a time still shows
+/// progress.
+const WRITE_PIECE: usize = 1024;
 
 impl<T, F: FnMut(u64)> Counted<T, F> {
     fn new(inner: T, count: F) -> Self {
@@ -457,6 +462,20 @@ impl ReadProgress {
     fn events(&self) -> u64 {
         self.events.load(Ordering::Relaxed)
     }
+
+    /// Returns whether bytes were read that no message or image has taken,
+    /// which means that the reader holds part of a message.
+    fn holds_partial(&self) -> bool {
+        self.read() != self.taken()
+    }
+}
+
+/// The error for a message from texpresso that did not arrive whole.
+fn dropped_message() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::UnexpectedEof,
+        "texpresso's output stopped in the middle of a message, which was dropped",
+    )
 }
 
 /// Counts of the bytes that a writer thread got and wrote.

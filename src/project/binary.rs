@@ -240,6 +240,7 @@ impl Drop for ChildReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::process::Command;
 
     #[cfg(unix)]

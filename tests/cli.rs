@@ -1704,6 +1704,55 @@ fn texpresso_proxy_gives_up_on_an_editor_that_stays_but_never_reads() {
     );
 }
 
+/// A stand-in for texpresso whose last image has fewer bytes than its
+/// header gives, and which then ends with exit code 0.
+#[cfg(unix)]
+const CUT_IMAGE_TEXPRESSO: &str = r#"#!/bin/sh
+echo $$ > "$FAKE_PID"
+printf '["preview-image",{"requestId":1,"byteLength":262144}]\n'
+printf 'abc'
+exit 0
+"#;
+
+#[cfg(unix)]
+#[test]
+fn texpresso_proxy_reports_an_image_that_does_not_arrive_whole() {
+    use std::io::Read;
+
+    let dir = TempDir::new();
+    commit_small_document(&dir);
+
+    let (_fake, mut proxy) = start_proxy_with(
+        &dir,
+        CUT_IMAGE_TEXPRESSO,
+        STALL_MS,
+        std::process::Stdio::piped(),
+    );
+    let _input = proxy.0.stdin.take().unwrap();
+    let mut output = proxy.0.stdout.take().unwrap();
+    let mut stderr = proxy.0.stderr.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut received = Vec::new();
+        let _ = output.read_to_end(&mut received);
+        received
+    });
+
+    let status = proxy.ends_within(std::time::Duration::from_millis(STALL_MS + 2000));
+    assert!(status.is_some(), "the proxy did not stop");
+    assert!(!status.unwrap().success());
+    let mut message = String::new();
+    stderr.read_to_string(&mut message).unwrap();
+    assert!(
+        message.contains("stopped in the middle of a message"),
+        "{message}"
+    );
+    let received = reader.join().unwrap();
+    assert!(
+        !received.windows(15).any(|w| w == b"\"preview-image\""),
+        "a cut image was passed on"
+    );
+}
+
 /// A stand-in for texpresso that starts a process that keeps texpresso's
 /// output open, and then ends with exit code 7. It writes its process ID to
 /// `$FAKE_PID` and that of the process to `$FAKE_PID.child`.
