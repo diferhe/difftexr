@@ -1,6 +1,14 @@
 {
   "entries": [
     {
+      "commit": "00f9a8e6fde7a0258b126460ee5bb4159c5bcf5e",
+      "date": "2026-12-21T20:37:57Z",
+      "cpu": "AMD EPYC 9V45 96-Core Processor",
+      "suite": "b16c2f12d17785c0",
+      "difftexr": 11.647,
+      "markup": 0.7809338052926871
+    },
+    {
       "commit": "ddf57996396c139519721c1adca40be8c706818b",
       "date": "2026-12-21T17:34:20Z",
       "cpu": "Intel(R) Xeon(R) 6975P-C",
