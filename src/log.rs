@@ -148,7 +148,7 @@ pub fn check_freshness(log_file: &Path, map_file: &Path, map: &LineMap) -> Resul
             "the line map {} is newer than {}, so compile {} again first",
             map_file.display(),
             log_file.display(),
-            map.output.display()
+            String::from_utf8_lossy(&path_for_tex(&map.output))
         ));
     }
     if let Ok(output_mtime) = fs::metadata(&map.output).and_then(|m| m.modified())
@@ -156,7 +156,7 @@ pub fn check_freshness(log_file: &Path, map_file: &Path, map: &LineMap) -> Resul
     {
         return Err(format!(
             "{} is newer than {}, so compile it again first",
-            map.output.display(),
+            String::from_utf8_lossy(&path_for_tex(&map.output)),
             log_file.display()
         ));
     }
@@ -258,7 +258,7 @@ pub fn rewrite(log: &[u8], map: &LineMap, base: &Path) -> Result<Vec<u8>, String
     if !lookup.saw_generated.get() {
         return Err(format!(
             "the log file does not mention {}",
-            generated.display()
+            String::from_utf8_lossy(&path_for_tex(&generated))
         ));
     }
 
@@ -310,7 +310,7 @@ fn check_existing_footer(
     if rest.len() == 64 && rest.iter().all(u8::is_ascii_hexdigit) {
         return Some(Err(format!(
             "the log file was already rewritten with a different line map than the current map for {}",
-            generated.display()
+            String::from_utf8_lossy(&path_for_tex(generated))
         )));
     }
     None
@@ -1772,7 +1772,10 @@ LaTeX Warning: Clean main warning on input line 10.\n\
 )\n\
 LaTeX Warning: After root close on input line 5.\n";
 
-        let rewritten = rewrite(raw.as_bytes(), &flattened_map(), Path::new("/work")).unwrap();
+        let map = flattened_map();
+        let rewritten = rewrite(raw.as_bytes(), &map, Path::new("/work")).unwrap();
+        let generated = resolve_path(&map.output);
+        let generated = path_for_tex(&generated);
         let expected = "\
 LaTeX Warning: Before root open on input line 5.\n\
 (/work/new/main.tex\n\
@@ -1788,6 +1791,7 @@ LaTeX Warning: Out of range on input line 999.\n\
 LaTeX Warning: Clean main warning on input line 5.\n\
 )\n\
 LaTeX Warning: After root close on input line 5.\n";
+        let expected = expected.replace("/work/diff.tex", &String::from_utf8_lossy(&generated));
 
         assert_eq!(without_footer(&rewritten), expected);
     }

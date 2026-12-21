@@ -192,10 +192,11 @@ fn reports_bad_arguments() {
     assert!(message.contains("--git"), "{message}");
 }
 
+#[cfg(windows)]
 #[test]
-fn executable_with_exe_suffix_dispatches_to_texpresso() {
+fn executable_with_mixed_case_and_exe_suffix_dispatches_to_texpresso() {
     let dir = TempDir::new();
-    let alias = dir.0.join("difftexr-texpresso.exe");
+    let alias = dir.0.join("DIFFTEXR-Texpresso.EXE");
     fs::copy(env!("CARGO_BIN_EXE_difftexr"), &alias).unwrap();
     let output = Command::new(alias)
         .current_dir(&dir.0)
@@ -296,6 +297,35 @@ fn watch_recovers_when_a_missing_source_directory_appears() {
         "watch did not register new/ after recovery: {}",
         read()
     );
+}
+
+#[test]
+fn watch_reports_a_write_failure_and_recovers_on_a_source_change() {
+    let dir = TempDir::new();
+    dir.write("old.tex", "Old words.\n");
+    dir.write("new.tex", "First words.\n");
+    let output = dir.0.join("diff.tex");
+    fs::create_dir(&output).unwrap();
+    let log = dir.0.join("watch.stderr");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .args(["--watch", "old.tex", "new.tex", "-o", "diff.tex"])
+        .stderr(fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let read_log = || fs::read_to_string(&log).unwrap_or_default();
+    let reported = wait_for(|| read_log().contains("cannot write diff.tex"));
+
+    fs::remove_dir(&output).unwrap();
+    dir.write("new.tex", "Second words.\n");
+    let recovered = wait_for(|| {
+        fs::read_to_string(&output).is_ok_and(|text| text.contains("\\DIFadd{Second "))
+    });
+    let _ = child.kill();
+    child.wait().unwrap();
+
+    assert!(reported, "watch did not report the error: {}", read_log());
+    assert!(recovered, "watch did not recover: {}", read_log());
 }
 
 #[test]

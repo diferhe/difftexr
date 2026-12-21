@@ -130,7 +130,7 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
     if !inputs.values().any(|&is_generated| is_generated) {
         return Err(format!(
             "the SyncTeX file does not mention {}",
-            generated.display()
+            String::from_utf8_lossy(&path_for_tex(&generated))
         ));
     }
     let new_tag = |file: usize| match existing.get(&file) {

@@ -563,6 +563,8 @@ impl Session {
         let path = Path::new(name);
         let relative = if path.is_absolute() {
             relative_to(path, &self.root_dir)?
+        } else if path.has_root() {
+            return None;
         } else {
             path.to_owned()
         };

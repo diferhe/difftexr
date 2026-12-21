@@ -262,8 +262,8 @@ impl Files for GitRevision {
     }
 
     fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError> {
-        let id = self.blobs(&[path]).remove(0)?;
-        Ok(Box::new(binary::open_blob(&self.top, &id)?))
+        let name = self.blobs(&[path]).remove(0)?;
+        Ok(Box::new(binary::open_blob(&self.top, &name)?))
     }
 
     fn probe(&self, paths: &[&Path]) -> Vec<Probe> {
@@ -271,32 +271,20 @@ impl Files for GitRevision {
     }
 
     fn digests(&self, paths: &[&Path]) -> Vec<Result<[u8; 32], String>> {
-        let blobs = self.blobs(paths);
-        let ids: Vec<String> = blobs
-            .iter()
-            .filter_map(|b| b.as_ref().ok().cloned())
-            .collect();
-        // All blobs come from one run of git.
-        let mut hashed = match binary::hash_blobs(&self.top, &ids) {
-            Ok(digests) => Ok(digests.into_iter()),
-            Err(error) => Err(error.to_string()),
-        };
-        blobs
+        self.blobs(paths)
             .into_iter()
-            .map(|blob| match (blob, &mut hashed) {
-                (Err(error), _) => Err(error.to_string()),
-                (Ok(_), Ok(digests)) => digests
-                    .next()
-                    .ok_or_else(|| "git printed too few blobs".to_owned()),
-                (Ok(_), Err(message)) => Err(message.clone()),
+            .map(|blob| {
+                let name = blob.map_err(|e| e.to_string())?;
+                let mut reader = binary::open_blob(&self.top, &name).map_err(|e| e.to_string())?;
+                hash_reader(&mut reader).map_err(|e| e.to_string())
             })
             .collect()
     }
 }
 
 impl GitRevision {
-    /// Finds the blob of each path in the commit, asking git about all of
-    /// them at once.
+    /// Finds the commit-qualified name of each blob, asking git about all
+    /// paths at once.
     fn blobs(&self, paths: &[&Path]) -> Vec<Result<String, FileError>> {
         let mut results: Vec<Result<String, FileError>> = Vec::with_capacity(paths.len());
         let mut asked = Vec::new();
@@ -337,11 +325,11 @@ impl GitRevision {
         let mut missing = Vec::new();
         for ((index, path), entry) in asked.iter().zip(entries) {
             results[*index] = match entry {
-                binary::Entry::Object { mode, kind, id } => match (mode.as_str(), kind.as_str()) {
+                binary::Entry::Object { mode, kind } => match (mode.as_str(), kind.as_str()) {
                     ("120000", _) => Err(FileError::Unsupported(format!(
                         "{path} is a symbolic link in git"
                     ))),
-                    (_, "blob") => Ok(id),
+                    (_, "blob") => Ok(name(path)),
                     (_, "tree") => Err(FileError::Unsupported(format!("{path} is a directory"))),
                     _ => Err(FileError::Unsupported(format!("{path} is a submodule"))),
                 },
@@ -451,13 +439,7 @@ fn git(dir: &Path, args: &[&str]) -> io::Result<String> {
         .current_dir(dir)
         .args(args)
         .output()
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                io::Error::new(io::ErrorKind::NotFound, "cannot run git; is it installed?")
-            } else {
-                error
-            }
-        })?;
+        .map_err(|error| git_start_error(dir, error))?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr);
         return Err(io::Error::new(
@@ -467,6 +449,27 @@ fn git(dir: &Path, args: &[&str]) -> io::Result<String> {
     }
     String::from_utf8(output.stdout)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "git printed invalid UTF-8"))
+}
+
+fn git_start_error(dir: &Path, error: io::Error) -> io::Error {
+    let dir_error = match std::fs::metadata(dir) {
+        Ok(metadata) if metadata.is_dir() => {
+            return if error.kind() == io::ErrorKind::NotFound {
+                io::Error::new(io::ErrorKind::NotFound, "cannot find the git executable")
+            } else {
+                error
+            };
+        }
+        Ok(_) => io::Error::from(io::ErrorKind::NotADirectory),
+        Err(error) => error,
+    };
+    io::Error::new(
+        dir_error.kind(),
+        format!(
+            "cannot run git in {}: {dir_error}",
+            String::from_utf8_lossy(&path_for_tex(dir))
+        ),
+    )
 }
 
 /// Returns whether `dir` lies inside a git work tree.
@@ -1427,7 +1430,53 @@ mod tests {
         // Without the repository, git fails. That is a read error, not a
         // missing file.
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(matches!(open("fig/a.png"), Err(FileError::Read(_))));
+        let Err(FileError::Read(error)) = open("fig/a.png") else {
+            panic!("a missing repository should give a read error");
+        };
+        assert!(error.to_string().contains("cannot run git in "), "{error}");
+        let error = git(&dir, &["rev-parse", "HEAD"]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(error.to_string().contains("cannot run git in "), "{error}");
+    }
+
+    #[test]
+    fn git_image_reads_and_digests_use_checkout_line_endings() {
+        let dir = std::env::temp_dir().join(format!(
+            "difftexr-git-image-filters-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = Path::new("figure with spaces.eps");
+        let checkout = b"%!PS\r\nshowpage\r\n";
+        std::fs::write(dir.join(".gitattributes"), "*.eps text\n").unwrap();
+        std::fs::write(dir.join(path), checkout).unwrap();
+        run_git(&dir, &["init", "-q"]);
+        run_git(&dir, &["config", "core.autocrlf", "true"]);
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-qm", "init"]);
+
+        assert_eq!(
+            git(&dir, &["show", "HEAD:figure with spaces.eps"]).unwrap(),
+            "%!PS\nshowpage\n"
+        );
+        let revision = GitRevision::open(&dir, "HEAD").unwrap();
+        assert_eq!(
+            read_all(revision.open_binary(path).unwrap()).unwrap(),
+            checkout
+        );
+        let disk = Disk::new(&dir);
+        let expected = disk.digests(&[path])[0].clone().unwrap();
+        let digests = revision.digests(&[path, Path::new("missing.eps"), path]);
+        assert_eq!(
+            digests,
+            [
+                Ok(expected),
+                Err("the file does not exist".into()),
+                Ok(expected)
+            ]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

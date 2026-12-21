@@ -506,8 +506,7 @@ fn main() -> ExitCode {
     // Under the name `difftexr-texpresso`, all arguments are texpresso's.
     let called_as_texpresso = args
         .first()
-        .and_then(|program| Path::new(program).file_stem())
-        .is_some_and(|name| name == "difftexr-texpresso");
+        .is_some_and(|program| is_texpresso_alias(Path::new(program)));
     if called_as_texpresso {
         let rest = args.split_off(1);
         args.extend(["texpresso".into(), "--".into()]);
@@ -519,6 +518,19 @@ fn main() -> ExitCode {
             eprintln!("difftexr: {error:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn is_texpresso_alias(program: &Path) -> bool {
+    let alias = "difftexr-texpresso";
+    let name = program.file_name().unwrap_or_default();
+    #[cfg(windows)]
+    {
+        name.eq_ignore_ascii_case(alias) || name.eq_ignore_ascii_case("difftexr-texpresso.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        name == alias
     }
 }
 
@@ -793,7 +805,7 @@ fn file_has_bytes(path: &Path, expected: &[u8]) -> bool {
 }
 
 /// Returns where the line map for `file` goes: the same directory and name,
-/// with `.tex`, `.log`, `.synctex` or `.synctex.gz` replaced by
+/// with `.tex`, `.log`, `.synctex` or `.synctex.gz` (in any case) replaced by
 /// `.difftexr-map`. So `paper.v2.tex`, `paper.v2.log` and
 /// `paper.v2.synctex.gz` share `paper.v2.difftexr-map`.
 fn map_path(file: &Path) -> PathBuf {
@@ -801,9 +813,14 @@ fn map_path(file: &Path) -> PathBuf {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let lowercase = name.to_ascii_lowercase();
     let stem = [".synctex.gz", ".synctex", ".tex", ".log"]
         .iter()
-        .find_map(|suffix| name.strip_suffix(suffix))
+        .find_map(|suffix| {
+            lowercase
+                .strip_suffix(suffix)
+                .map(|stem| &name[..stem.len()])
+        })
         .unwrap_or(&name);
     file.with_file_name(format!("{stem}.difftexr-map"))
 }
@@ -900,7 +917,7 @@ fn write_atomically(path: &Path, text: &[u8]) -> Result<()> {
             file.set_permissions(permissions.clone())?;
         }
         drop(file);
-        fs::rename(&temporary, path)
+        rename_with_retry(&temporary, path)
     })();
     finish
         .inspect_err(|_| {
@@ -915,6 +932,23 @@ fn write_atomically(path: &Path, text: &[u8]) -> Result<()> {
             let _ = fs::remove_file(&temporary);
         })
         .with_context(|| format!("cannot write {}", path.display()))
+}
+
+fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    for _ in 0..10 {
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        match fs::rename(from, to) {
+            Err(error)
+                if error.kind() == io::ErrorKind::PermissionDenied
+                    || error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+    fs::rename(from, to)
 }
 
 /// Compares the two versions, writes the result to `output`, and does so
@@ -1001,13 +1035,20 @@ fn watch(
                 .as_ref()
                 .is_some_and(|(text, map)| *text == comparison.text && *map == comparison.line_map);
             if !unchanged {
-                write_result(output, &comparison)?;
-                eprintln!(
-                    "difftexr: wrote {} in {} ms",
-                    output.display(),
-                    started.elapsed().as_millis()
-                );
-                last_written = Some((comparison.text, comparison.line_map));
+                match write_result(output, &comparison) {
+                    Ok(()) => {
+                        eprintln!(
+                            "difftexr: wrote {} in {} ms",
+                            output.display(),
+                            started.elapsed().as_millis()
+                        );
+                        last_written = Some((comparison.text, comparison.line_map));
+                    }
+                    Err(error) => {
+                        eprintln!("difftexr: {error:#}");
+                        last_written = None;
+                    }
+                }
             }
         }
 
@@ -1260,7 +1301,7 @@ fn write_old_image(files: &dyn Files, image: &graphics::OldImage, dir: &Path) ->
                 image.source.display()
             );
         }
-        fs::rename(&temporary, &target)?;
+        rename_with_retry(&temporary, &target)?;
         Ok(())
     };
     copy(&mut file)
@@ -1367,6 +1408,30 @@ mod tests {
         );
         assert_eq!(CLI_TIME_LIMIT, Duration::from_secs(10));
         assert_eq!(TEXPRESSO_TIME_LIMIT, Duration::from_secs(2));
+    }
+
+    #[test]
+    fn recognizes_the_platforms_texpresso_aliases() {
+        assert!(is_texpresso_alias(Path::new("bin/difftexr-texpresso")));
+        assert_eq!(
+            is_texpresso_alias(Path::new("bin/DIFFTEXR-Texpresso")),
+            cfg!(windows)
+        );
+        assert_eq!(
+            is_texpresso_alias(Path::new("bin/DIFFTEXR-Texpresso.EXE")),
+            cfg!(windows)
+        );
+        assert!(!is_texpresso_alias(Path::new("bin/difftexr-texpresso.sh")));
+    }
+
+    #[test]
+    fn map_path_matches_extensions_without_changing_the_stem() {
+        for extension in ["TeX", "LOG", "syncTeX", "SyncTeX.GZ"] {
+            assert_eq!(
+                map_path(Path::new(&format!("Paper.v2.{extension}"))),
+                Path::new("Paper.v2.difftexr-map")
+            );
+        }
     }
 
     #[test]
