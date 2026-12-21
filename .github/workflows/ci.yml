@@ -74,15 +74,18 @@ jobs:
       - run: cargo test --locked --all-features
       - run: cargo test --locked --no-default-features
 
+  # Each system builds for itself, because blake3 compiles C code, and for
+  # Windows that needs the MSVC compiler.
   msrv:
-    name: Rust 1.88
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    name: Rust 1.88 on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.88.0
-        with:
-          targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2.8.2
       - run: cargo check --locked --all-targets --all-features
-      - run: cargo check --locked --target x86_64-pc-windows-msvc --all-targets --all-features
