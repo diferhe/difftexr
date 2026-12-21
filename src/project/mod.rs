@@ -122,7 +122,8 @@ pub struct GitRevision {
     /// commit even if a branch moves meanwhile.
     commit: String,
     /// Cached results of reading repository-relative paths from `commit`.
-    /// Because `commit` is an immutable object ID, the contents never change.
+    /// Because `commit` is an immutable object ID, and git runs without
+    /// replacement objects, the contents never change.
     cache: Arc<Mutex<HashMap<String, CachedRead>>>,
 }
 
@@ -215,12 +216,12 @@ impl GitRevision {
         None
     }
 
-    /// Turns the error of a failed `git show` for `path` into the error that
-    /// [`Files::read`] returns. Only a path that the commit does not have
-    /// becomes [`io::ErrorKind::NotFound`]. Any other failure, such as a
-    /// missing commit or a broken repository, stays a read error, so that
-    /// the caller does not take the file as absent.
-    fn explain_failed_show(&self, path: &str, error: io::Error) -> io::Error {
+    /// Turns the error of a failed `git cat-file blob` for `path` into the
+    /// error that [`Files::read`] returns. Only a path that the commit does
+    /// not have becomes [`io::ErrorKind::NotFound`]. Any other failure, such
+    /// as a missing commit or a broken repository, stays a read error, so
+    /// that the caller does not take the file as absent.
+    fn explain_failed_read(&self, path: &str, error: io::Error) -> io::Error {
         // Git printed the file, but it is not UTF-8. The file is there.
         if error.kind() == io::ErrorKind::InvalidData {
             return error;
@@ -255,8 +256,15 @@ impl Files for GitRevision {
                 Err((kind, message)) => Err(io::Error::new(*kind, message.clone())),
             };
         }
-        let result = git(&self.top, &["show", &format!("{}:{path}", self.commit)])
-            .map_err(|error| self.explain_failed_show(&path, error));
+        // `git cat-file blob` takes only an object name and never a path
+        // pattern, so a name such as `missing[ab].tex` stays one name.
+        // Everything after the colon that follows the commit is the path,
+        // also when it starts with a colon.
+        let result = git(
+            &self.top,
+            &["cat-file", "blob", &format!("{}:{path}", self.commit)],
+        )
+        .map_err(|error| self.explain_failed_read(&path, error));
         let cacheable = match &result {
             Ok(_) => true,
             // The commit is an immutable object ID, so a path that it lacks
@@ -461,6 +469,28 @@ fn failed(message: &str) -> FileError {
     FileError::Read(io::Error::other(message.to_owned()))
 }
 
+/// Returns a command that runs git in `dir`, for every git run that reads
+/// a version of the files.
+///
+/// Git takes every path as a literal name, so that a name such as
+/// `fig[1].tex` or `:x.tex` is not read as a pattern or as a magic word.
+/// Git also ignores replacement objects (see `git replace`), because a
+/// replacement that changes during a session would make cached results
+/// wrong for the same commit.
+pub(super) fn git_command(dir: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .arg("--literal-pathspecs")
+        .arg("-C")
+        .arg(dir)
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        // Git refuses literal paths together with any of these settings.
+        .env_remove("GIT_GLOB_PATHSPECS")
+        .env_remove("GIT_NOGLOB_PATHSPECS")
+        .env_remove("GIT_ICASE_PATHSPECS");
+    command
+}
+
 /// Runs git in `dir` and returns its output.
 ///
 /// A failed run is an error of kind [`io::ErrorKind::Other`], whatever the
@@ -469,20 +499,15 @@ fn failed(message: &str) -> FileError {
 /// Output that is not UTF-8 is an error of kind
 /// [`io::ErrorKind::InvalidData`].
 fn git(dir: &Path, args: &[&str]) -> io::Result<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .map_err(|error| {
-            // A missing git program does not mean that a file is missing,
-            // so this error must not have the kind `NotFound`.
-            if error.kind() == io::ErrorKind::NotFound {
-                io::Error::other("cannot run git; is it installed?")
-            } else {
-                error
-            }
-        })?;
+    let output = git_command(dir).args(args).output().map_err(|error| {
+        // A missing git program does not mean that a file is missing,
+        // so this error must not have the kind `NotFound`.
+        if error.kind() == io::ErrorKind::NotFound {
+            io::Error::other("cannot run git; is it installed?")
+        } else {
+            error
+        }
+    })?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr);
         return Err(io::Error::other(message.trim().to_owned()));
@@ -1476,6 +1501,52 @@ mod tests {
         assert_ne!(error.kind(), io::ErrorKind::NotFound, "{error}");
         let error = fresh.read(Path::new("missing.tex")).unwrap_err();
         assert_ne!(error.kind(), io::ErrorKind::NotFound, "{error}");
+    }
+
+    // A colon cannot be part of a file name on Windows.
+    #[cfg(unix)]
+    #[test]
+    fn git_reads_names_with_pattern_characters_literally() {
+        let dir = std::env::temp_dir().join(format!("difftexr-git-literal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/lib.tex"), "lib\n").unwrap();
+        std::fs::write(dir.join("src/a.tex"), "a\n").unwrap();
+        std::fs::write(dir.join("src/fig[1].tex"), "brackets\n").unwrap();
+        std::fs::write(dir.join("src/:x.tex"), "colon\n").unwrap();
+        run_git(&dir, &["init", "-q"]);
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-qm", "init"]);
+        let rev = GitRevision::open(&dir, "HEAD").unwrap();
+        let read = |path: &str| rev.read(Path::new(path));
+
+        // Names with special characters are read as they are.
+        assert_eq!(read("src/fig[1].tex").unwrap(), "brackets\n");
+        assert_eq!(read("src/:x.tex").unwrap(), "colon\n");
+        // A pattern that matches a file, or a colon that git could take as
+        // a magic word, does not make a missing name count as present.
+        for missing in [
+            "src/missing[ab].tex",
+            "src/[al].tex",
+            "src/*.tex",
+            ":src/lib.tex",
+            "src/:lib.tex",
+            ":(glob)src/*.tex",
+        ] {
+            let error = read(missing).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound, "{missing}: {error}");
+        }
+        let probes = rev.probe(&[
+            Path::new("src/fig[1].tex"),
+            Path::new("src/:x.tex"),
+            Path::new("src/[al].tex"),
+            Path::new(":src/lib.tex"),
+        ]);
+        assert_eq!(
+            probes,
+            [Probe::File, Probe::File, Probe::Missing, Probe::Missing]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

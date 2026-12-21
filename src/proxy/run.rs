@@ -3,9 +3,9 @@
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Sender};
-use std::thread;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::wire::{self, Format};
@@ -39,10 +39,24 @@ fn include_dirs(args: &[String]) -> Vec<PathBuf> {
 }
 
 /// How long texpresso may take to read its remaining input after the editor
-/// leaves, before it is ended.
+/// leaves, before it is ended. The threads that write to texpresso, to the
+/// editor and to standard error get the same time to finish afterwards.
 const GRACE_PERIOD: Duration = Duration::from_millis(500);
 
-/// Something that arrived on one of the two input streams.
+/// How often the proxy checks whether texpresso has ended while no message
+/// arrives. A process that texpresso started may keep its output open, and
+/// then the end of that output never comes.
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long the proxy still takes texpresso's output after texpresso has
+/// ended, if the output stays open.
+const DRAIN_TIME: Duration = Duration::from_millis(200);
+
+/// How long the proxy waits for texpresso to go away after killing it.
+const REAP_TIME: Duration = Duration::from_secs(2);
+
+/// Something that the main loop has to handle: input from one of the two
+/// sides, or a failed write.
 enum Event {
     /// A line from the editor, or `None` when the editor closed its side.
     Editor(Option<Vec<u8>>),
@@ -51,6 +65,8 @@ enum Event {
     /// An image of the headless preview: its header line, line break and
     /// body, exactly as texpresso wrote them.
     TexpressoImage(Vec<u8>),
+    /// Writing to the editor failed.
+    EditorFailed(io::Error),
 }
 
 /// Starts `texpresso` with `args` and passes messages between it and the
@@ -96,25 +112,22 @@ pub fn run(
     let child_stdin = child.0.stdin.take().expect("stdin is piped");
     let child_stdout = child.0.stdout.take().expect("stdout is piped");
 
-    // Writing to texpresso happens on its own thread, so that a texpresso
-    // that is slow to read never stops the proxy from reading.
-    let (to_texpresso, lines_for_texpresso) = mpsc::channel::<Vec<u8>>();
-    let writer = thread::spawn(move || {
-        let mut stdin = child_stdin;
-        for line in lines_for_texpresso {
-            if stdin
-                .write_all(&line)
-                .and_then(|()| stdin.write_all(b"\n"))
-                .and_then(|()| stdin.flush())
-                .is_err()
-            {
-                break;
-            }
-        }
-        // Dropping `stdin` closes texpresso's input.
-    });
-
     let (sender, events) = mpsc::channel();
+
+    // Writing happens on threads of their own, one for texpresso, one for
+    // the editor and one for standard error. A reader that is slow or that
+    // stops reading then blocks only its thread, and the proxy keeps
+    // reading and can always shut down.
+    let (to_texpresso, texpresso_writer) = spawn_writer(move || child_stdin, |_| {});
+    let editor_failed = sender.clone();
+    let (to_editor, editor_writer) = spawn_writer(
+        || io::stdout().lock(),
+        move |error| {
+            let _ = editor_failed.send(Event::EditorFailed(error));
+        },
+    );
+    let (to_stderr, stderr_writer) = spawn_writer(io::stderr, |_| {});
+
     let editor_sender = sender.clone();
     thread::spawn(move || {
         read_lines(io::stdin().lock(), |line| {
@@ -123,41 +136,57 @@ pub fn run(
     });
     thread::spawn(move || read_texpresso(BufReader::new(child_stdout), &sender));
 
-    let mut to_editor = io::stdout().lock();
     let mut messages = session.start();
-    report_warnings(&mut session);
-    deliver(&mut messages, format, &to_texpresso, &mut to_editor)?;
+    report_warnings(&mut session, &to_stderr);
+    deliver(&mut messages, format, &to_texpresso, &to_editor);
 
     // Messages that arrive together are handled together, and the files are
     // compared once afterwards. A burst of edits thus leads to one
     // comparison.
     let mut editor_closed = false;
     let mut texpresso_ended = false;
-    while let Ok(first) = events.recv() {
-        for event in std::iter::once(first).chain(events.try_iter()) {
-            match event {
-                Event::Editor(Some(line)) => match wire::parse_bytes(&line, format) {
-                    Ok(value) => messages.extend(session.handle_editor(value)),
-                    Err(_) => messages.push(Message::RawToTexpresso(line)),
-                },
-                Event::Editor(None) => editor_closed = true,
-                Event::Texpresso(Some(mut line)) => match wire::parse_bytes(&line, format) {
-                    Ok(value) => messages.extend(session.handle_texpresso(value)),
-                    Err(_) => {
-                        line.push(b'\n');
-                        messages.push(Message::RawToEditor(line));
+    let mut texpresso_exited: Option<Instant> = None;
+    loop {
+        let first = match events.recv_timeout(POLL_INTERVAL) {
+            Ok(event) => Some(event),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        if let Some(first) = first {
+            for event in std::iter::once(first).chain(events.try_iter()) {
+                match event {
+                    Event::Editor(Some(line)) => match wire::parse_bytes(&line, format) {
+                        Ok(value) => messages.extend(session.handle_editor(value)),
+                        Err(_) => messages.push(Message::RawToTexpresso(line)),
+                    },
+                    Event::Editor(None) => editor_closed = true,
+                    Event::Texpresso(Some(mut line)) => match wire::parse_bytes(&line, format) {
+                        Ok(value) => messages.extend(session.handle_texpresso(value)),
+                        Err(_) => {
+                            line.push(b'\n');
+                            messages.push(Message::RawToEditor(line));
+                        }
+                    },
+                    Event::TexpressoImage(bytes) => {
+                        messages.push(Message::RawToEditor(translate_image(&session, bytes)));
                     }
-                },
-                Event::TexpressoImage(bytes) => {
-                    messages.push(Message::RawToEditor(translate_image(&session, bytes)));
+                    Event::Texpresso(None) => texpresso_ended = true,
+                    // The guard ends texpresso.
+                    Event::EditorFailed(error) => return Err(error),
                 }
-                Event::Texpresso(None) => texpresso_ended = true,
             }
+            messages.extend(session.flush());
+            report_warnings(&mut session, &to_stderr);
+            deliver(&mut messages, format, &to_texpresso, &to_editor);
         }
-        messages.extend(session.flush());
-        report_warnings(&mut session);
-        deliver(&mut messages, format, &to_texpresso, &mut to_editor)?;
-        if editor_closed || texpresso_ended {
+        // A process that texpresso started may hold its output open after
+        // texpresso has ended, so its end is also checked directly. What
+        // texpresso wrote before it ended still gets a moment to arrive.
+        if texpresso_exited.is_none() && child.0.try_wait()?.is_some() {
+            texpresso_exited = Some(Instant::now());
+        }
+        let drained = texpresso_exited.is_some_and(|exited| exited.elapsed() >= DRAIN_TIME);
+        if editor_closed || texpresso_ended || drained {
             break;
         }
     }
@@ -173,20 +202,52 @@ pub fn run(
     while child.0.try_wait()?.is_none() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
     }
-    let _ = child.0.kill();
-    let status = child.0.wait()?;
-    // With texpresso gone, a write to its input fails, and the writer stops.
-    // A process that texpresso started may still hold its input open, so the
-    // writer gets only a bounded time. If it is still blocked after that, it
-    // is left behind and ends with the proxy.
+    let status = stop(&mut child.0)?;
+    // With texpresso gone, a write to its input fails, and that writer stops.
+    // The editor and standard error get the same bounded time to take what
+    // is left. A writer that is still blocked after that is left behind,
+    // and what it holds is dropped when the proxy ends.
+    drop(to_editor);
+    drop(to_stderr);
     let deadline = Instant::now() + GRACE_PERIOD;
-    while !writer.is_finished() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(20));
-    }
-    if writer.is_finished() {
-        let _ = writer.join();
+    for writer in [texpresso_writer, editor_writer, stderr_writer] {
+        while !writer.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        if writer.is_finished() {
+            let _ = writer.join();
+        }
     }
     Ok(status.code().unwrap_or(if editor_closed { 0 } else { 1 }))
+}
+
+/// Starts a thread that writes each byte string that it gets to the output
+/// that `open` returns, and flushes the output whenever it has nothing more
+/// to write. If writing fails, the thread passes the error to `failed` and
+/// stops. The thread also stops once the returned sender is dropped and
+/// everything is written.
+///
+/// The output is opened on the thread, so that it can be a lock on
+/// standard output, which holds the lock for the life of the thread.
+fn spawn_writer<W: Write>(
+    open: impl FnOnce() -> W + Send + 'static,
+    failed: impl FnOnce(io::Error) + Send + 'static,
+) -> (Sender<Vec<u8>>, JoinHandle<()>) {
+    let (sender, receiver) = mpsc::channel::<Vec<u8>>();
+    let thread = thread::spawn(move || {
+        let mut output = open();
+        while let Ok(first) = receiver.recv() {
+            let written = std::iter::once(first)
+                .chain(receiver.try_iter())
+                .try_for_each(|bytes| output.write_all(&bytes))
+                .and_then(|()| output.flush());
+            if let Err(error) = written {
+                failed(error);
+                return;
+            }
+        }
+    });
+    (sender, thread)
 }
 
 /// Owns the texpresso process and kills and reaps it when dropped. Rust does
@@ -196,21 +257,43 @@ struct KillOnDrop(Child);
 
 impl Drop for KillOnDrop {
     fn drop(&mut self) {
-        // After a successful `wait`, `try_wait` returns the saved status, and
-        // the process is not killed again.
-        if matches!(self.0.try_wait(), Ok(None)) {
-            let _ = self.0.kill();
+        // After `stop` has reaped texpresso, `try_wait` returns the saved
+        // status, and the process is not killed again.
+        let _ = stop(&mut self.0);
+    }
+}
+
+/// Kills `child` unless it has already ended, and reaps it. The process is
+/// killed also when asking for its status fails. The wait is bounded, so
+/// that a process that does not go away cannot block the proxy forever.
+fn stop(child: &mut Child) -> io::Result<ExitStatus> {
+    if let Ok(Some(status)) = child.try_wait() {
+        return Ok(status);
+    }
+    let killed = child.kill();
+    let deadline = Instant::now() + REAP_TIME;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
         }
-        let _ = self.0.wait();
+        if Instant::now() >= deadline {
+            return Err(killed.err().unwrap_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "texpresso did not end after it was killed",
+                )
+            }));
+        }
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
 /// Shows the session's new warnings on standard error, where difftexr
 /// writes its other notes. The editor's side of the protocol stays
 /// untouched.
-fn report_warnings(session: &mut Session) {
+fn report_warnings(session: &mut Session, to_stderr: &Sender<Vec<u8>>) {
     for warning in session.take_warnings() {
-        eprintln!("difftexr: warning: {warning}");
+        let _ = to_stderr.send(format!("difftexr: warning: {warning}\n").into_bytes());
     }
 }
 
@@ -304,28 +387,33 @@ fn translate_image(session: &Session, bytes: Vec<u8>) -> Vec<u8> {
     translated
 }
 
-/// Writes the messages to their side and empties the list.
+/// Hands the messages to the writers of their side and empties the list.
+/// This never blocks.
 fn deliver(
     messages: &mut Vec<Message>,
     format: Format,
     to_texpresso: &Sender<Vec<u8>>,
-    to_editor: &mut impl Write,
-) -> io::Result<()> {
+    to_editor: &Sender<Vec<u8>>,
+) {
+    let line = |text: String| {
+        let mut bytes = text.into_bytes();
+        bytes.push(b'\n');
+        bytes
+    };
+    // If a writer has stopped, sending to it fails. The proxy learns why
+    // from the next event, as texpresso's end or as a failed write to the
+    // editor.
     for message in messages.drain(..) {
-        match message {
-            // If texpresso has ended, the writer has stopped, and the next
-            // event says so.
-            Message::ToTexpresso(value) => {
-                let _ = to_texpresso.send(wire::print(&value, format).into_bytes());
+        let _ = match message {
+            Message::ToTexpresso(value) => to_texpresso.send(line(wire::print(&value, format))),
+            Message::ToEditor(value) => to_editor.send(line(wire::print(&value, format))),
+            Message::RawToTexpresso(mut bytes) => {
+                bytes.push(b'\n');
+                to_texpresso.send(bytes)
             }
-            Message::ToEditor(value) => writeln!(to_editor, "{}", wire::print(&value, format))?,
-            Message::RawToTexpresso(line) => {
-                let _ = to_texpresso.send(line);
-            }
-            Message::RawToEditor(bytes) => to_editor.write_all(&bytes)?,
-        }
+            Message::RawToEditor(bytes) => to_editor.send(bytes),
+        };
     }
-    to_editor.flush()
 }
 
 #[cfg(test)]
