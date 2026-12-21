@@ -440,7 +440,9 @@ the output stays valid LaTeX:
   `\label` or a deleted table row, is commented out on `%DIFDELCMD` lines.
 - Deleted equations are shown without a number.
 - A table whose column layout changed is shown as a new table.
-- Unchanged parts of the new document are copied byte for byte.
+- Unchanged parts of the new document are copied byte for byte when the input
+  uses LF line endings. The command-line tool converts CRLF line endings in
+  TeX files to LF in the output.
 
 ## Web demo
 

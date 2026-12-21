@@ -92,7 +92,7 @@ pub enum CitationMarkup {
     Whole,
     /// Only the added and deleted keys are marked, for `\cite`, `\citep` and
     /// `\parencite` without notes. The citation is then shown split by key,
-    /// such as [1][2][3] in place of [1,2] and [1,3], and that split copy
+    /// such as `[1][2][3]` in place of `[1,2]` and `[1,3]`, and that split copy
     /// decides citation order and counts. Other citations are shown whole.
     Keys,
     /// Citations are not marked. An added one is kept as it is and a deleted

@@ -5,8 +5,7 @@
 //! warning in the `.log` file refers to `diff.tex` and to line numbers in the
 //! marked-up text. [`rewrite`] uses the [`LineMap`] written next to `diff.tex`
 //! to translate those file names and line numbers back to the files of the new
-//! version. The `difftexr texpresso` proxy shares the same line rewriter
-//! through [`StreamState`] and [`rewrite_line`].
+//! version. The `difftexr texpresso` proxy shares the same line rewriter.
 //!
 //! A `file:line:` message names its file on the same line. Messages without a
 //! file name on the line, such as `l.42`, `on input line 42` and TeX's box
@@ -34,9 +33,9 @@
 //!   at `diff.tex` rather than at the main file.
 //!
 //! [`check_freshness`] refuses a log file when the line map or the generated
-//! document is newer than the log by more than [`FRESHNESS_TOLERANCE`] (two
-//! seconds), so that an old log is not translated with a map written after the
-//! last compilation. The two-second margin allows for file systems with coarse
+//! document is newer than the log by more than two seconds, so that an old
+//! log is not translated with a map written after the last compilation.
+//! The two-second margin allows for file systems with coarse
 //! modification times, with the limit that regenerating `diff.tex` within two
 //! seconds after compiling is not detected by timestamps alone.
 //!
@@ -55,7 +54,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::project::tidy;
+use crate::project::{path_for_tex, tidy};
 use crate::synctex::LineMap;
 
 /// This prefix begins the trailer line that [`rewrite`] adds to a rewritten
@@ -120,7 +119,7 @@ pub(crate) trait Lookup {
 const FRESHNESS_TOLERANCE: Duration = Duration::from_secs(2);
 
 /// Checks that `map_file` and `map.output` are not newer than `log_file` by
-/// more than [`FRESHNESS_TOLERANCE`] (two seconds).
+/// more than two seconds.
 ///
 /// If `difftexr -o` or `difftexr --watch` updates `diff.tex` and its line map
 /// after TeX last compiled `diff.tex`, translating the older log with the new
@@ -149,7 +148,7 @@ pub fn check_freshness(log_file: &Path, map_file: &Path, map: &LineMap) -> Resul
             "the line map {} is newer than {}, so compile {} again first",
             map_file.display(),
             log_file.display(),
-            map.output.display()
+            String::from_utf8_lossy(&path_for_tex(&map.output))
         ));
     }
     if let Ok(output_mtime) = fs::metadata(&map.output).and_then(|m| m.modified())
@@ -157,7 +156,7 @@ pub fn check_freshness(log_file: &Path, map_file: &Path, map: &LineMap) -> Resul
     {
         return Err(format!(
             "{} is newer than {}, so compile it again first",
-            map.output.display(),
+            String::from_utf8_lossy(&path_for_tex(&map.output)),
             log_file.display()
         ));
     }
@@ -259,7 +258,7 @@ pub fn rewrite(log: &[u8], map: &LineMap, base: &Path) -> Result<Vec<u8>, String
     if !lookup.saw_generated.get() {
         return Err(format!(
             "the log file does not mention {}",
-            generated.display()
+            String::from_utf8_lossy(&path_for_tex(&generated))
         ));
     }
 
@@ -311,7 +310,7 @@ fn check_existing_footer(
     if rest.len() == 64 && rest.iter().all(u8::is_ascii_hexdigit) {
         return Some(Err(format!(
             "the log file was already rewritten with a different line map than the current map for {}",
-            generated.display()
+            String::from_utf8_lossy(&path_for_tex(generated))
         )));
     }
     None
@@ -451,18 +450,18 @@ impl Lookup for UnmappedLookup<'_> {
 /// downstream log parsers read them as one path and do not count parentheses
 /// inside the name.
 fn paren_file_bytes(path: &Path) -> Vec<u8> {
-    let raw = path.as_os_str().as_encoded_bytes();
+    let raw = path_for_tex(path);
     let needs_quotes = raw
         .iter()
         .any(|&b| matches!(b, b' ' | b'\t' | b'(' | b')' | b'"'));
     if needs_quotes && !raw.contains(&b'"') {
         let mut quoted = Vec::with_capacity(raw.len() + 2);
         quoted.push(b'"');
-        quoted.extend_from_slice(raw);
+        quoted.extend_from_slice(&raw);
         quoted.push(b'"');
         quoted
     } else {
-        raw.to_vec()
+        raw.into_owned()
     }
 }
 
@@ -470,15 +469,15 @@ fn paren_file_bytes(path: &Path) -> Vec<u8> {
 /// added only when `path` contains `: `, which could otherwise look like the
 /// end of an error prefix.
 fn error_file_bytes(path: &Path) -> Vec<u8> {
-    let raw = path.as_os_str().as_encoded_bytes();
-    if contains_subslice(raw, b": ") && !raw.contains(&b'"') {
+    let raw = path_for_tex(path);
+    if contains_subslice(&raw, b": ") && !raw.contains(&b'"') {
         let mut quoted = Vec::with_capacity(raw.len() + 2);
         quoted.push(b'"');
-        quoted.extend_from_slice(raw);
+        quoted.extend_from_slice(&raw);
         quoted.push(b'"');
         quoted
     } else {
-        raw.to_vec()
+        raw.into_owned()
     }
 }
 
@@ -1773,7 +1772,10 @@ LaTeX Warning: Clean main warning on input line 10.\n\
 )\n\
 LaTeX Warning: After root close on input line 5.\n";
 
-        let rewritten = rewrite(raw.as_bytes(), &flattened_map(), Path::new("/work")).unwrap();
+        let map = flattened_map();
+        let rewritten = rewrite(raw.as_bytes(), &map, Path::new("/work")).unwrap();
+        let generated = resolve_path(&map.output);
+        let generated = path_for_tex(&generated);
         let expected = "\
 LaTeX Warning: Before root open on input line 5.\n\
 (/work/new/main.tex\n\
@@ -1789,6 +1791,7 @@ LaTeX Warning: Out of range on input line 999.\n\
 LaTeX Warning: Clean main warning on input line 5.\n\
 )\n\
 LaTeX Warning: After root close on input line 5.\n";
+        let expected = expected.replace("/work/diff.tex", &String::from_utf8_lossy(&generated));
 
         assert_eq!(without_footer(&rewritten), expected);
     }
@@ -2101,7 +2104,7 @@ l.9 \\bad\n\
             assert!(
                 out.contains(&format!(
                     "{}:5: Undefined control sequence.\nl.5 \\realbad",
-                    intro_tex.display()
+                    String::from_utf8_lossy(&path_for_tex(&intro_tex))
                 )),
                 "{out}"
             );

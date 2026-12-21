@@ -1,0 +1,4 @@
+/src/graphics.tex text eol=lf
+/scripts/*.sh text eol=lf
+/tests/fixtures/** text=auto eol=lf
+/tests/snapshots/** text eol=lf
