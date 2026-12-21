@@ -269,6 +269,86 @@ fn output_cannot_replace_skipped_includes() {
 }
 
 #[test]
+fn output_cannot_replace_includes_nested_in_skipped_files() {
+    let dir = TempDir::new();
+    dir.write("old.tex", "Old text.\n");
+    for (flatten, main, chapter, included) in [
+        (false, "\\include{ch1}", "ch1.tex", "sec1.tex"),
+        (
+            true,
+            "\\includeonly{ch1}\n\\include{ch2}",
+            "ch2.tex",
+            "sec2.tex",
+        ),
+        (false, "\\subfile{sub/s}", "sub/s.tex", "sub/t.tex"),
+        (
+            true,
+            "\\import{parts/}{sub/p}",
+            "parts/sub/p.tex",
+            "parts/t.tex",
+        ),
+    ] {
+        dir.write("main.tex", main);
+        let name = Path::new(included).file_stem().unwrap().to_str().unwrap();
+        dir.write(chapter, &format!("\\input{{{name}}}\n"));
+        dir.write(included, "Nested text.\n");
+        let mut args = vec!["old.tex", "main.tex", "-o", included];
+        if flatten {
+            args.insert(0, "--flatten");
+        }
+        assert_input_conflict(&difftexr(&dir.0, &args), &format!("output {included}"));
+        assert_eq!(
+            fs::read_to_string(dir.0.join(included)).unwrap(),
+            "Nested text.\n"
+        );
+    }
+}
+
+#[test]
+fn output_protects_subimports_relative_to_the_file_that_names_them() {
+    let dir = TempDir::new();
+    dir.write("old.tex", "Old text.\n");
+    dir.write("main.tex", "\\input{ch/x}\n");
+    dir.write("ch/parts/p.tex", "Imported text.\n");
+    for command in ["subimport", "subinputfrom", "subincludefrom"] {
+        dir.write("ch/x.tex", &format!("\\{command}{{parts/}}{{p}}\n"));
+        let output = difftexr(
+            &dir.0,
+            &["--flatten", "old.tex", "main.tex", "-o", "ch/parts/p.tex"],
+        );
+        assert_input_conflict(&output, "output ch/parts/p.tex");
+        assert_eq!(
+            fs::read_to_string(dir.0.join("ch/parts/p.tex")).unwrap(),
+            "Imported text.\n"
+        );
+    }
+}
+
+#[test]
+fn reads_skipped_includes_from_the_git_revision() {
+    let dir = TempDir::new();
+    dir.write("paper/main.tex", "\\include{chapter}\n");
+    dir.write("paper/chapter.tex", "\\input{section}\n");
+    dir.write("paper/section.tex", "Committed section.\n");
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "initial"]);
+    dir.write("paper/main.tex", "New text.\n");
+    dir.write("paper/chapter.tex", "Uncommitted chapter.\n");
+    dir.write("paper/section.tex", "Uncommitted section.\n");
+
+    let output = difftexr(
+        &dir.0.join("paper"),
+        &["--git", "HEAD", "main.tex", "-o", "section.tex"],
+    );
+    assert_input_conflict(&output, "output section.tex");
+    assert_eq!(
+        fs::read_to_string(dir.0.join("paper/section.tex")).unwrap(),
+        "Uncommitted section.\n"
+    );
+}
+
+#[test]
 fn git_to_protects_working_tree_main_files_and_old_includes() {
     let dir = TempDir::new();
     dir.write("paper/main.tex", "\\input{ch/old}\n\\input{ch/missing}\n");
@@ -504,6 +584,13 @@ fn watch_skips_a_conflicting_write_and_recovers() {
     let untouched =
         fs::read(&output).unwrap() == initial_output && fs::read(&map_file).unwrap() == initial_map;
 
+    replace(
+        "new/extra/chapter.tex",
+        "\\input{../diff.difftexr-map}\n\\input{missing.tex}\n",
+    );
+    let retried = wait_for(|| {
+        messages().contains("cannot read missing.tex") || child.try_wait().unwrap().is_some()
+    });
     replace("new/extra/chapter.tex", "Recovered text.\n");
     let has_recovered_text =
         || fs::read_to_string(&output).is_ok_and(|text| text.contains("Recovered"));
@@ -520,6 +607,8 @@ fn watch_skips_a_conflicting_write_and_recovers() {
         &conflict_message,
         "line map diff.difftexr-map (derived from -o diff.tex)",
     );
+    assert!(retried && messages().contains("cannot read missing.tex"));
+    assert_eq!(messages().matches(" would be read as an input").count(), 1);
     assert!(
         untouched,
         "watch changed the output or map despite the conflict"

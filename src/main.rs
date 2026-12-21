@@ -712,8 +712,8 @@ fn compare(
     }
     // Images are compared by the contents of their files. The files of each
     // version come from where that version comes from, the disk or git.
-    // Every path that was looked at is a source for --watch, also one where
-    // no file was found.
+    // On-disk image paths are sources for --watch, including paths where no
+    // image was found.
     let result = if options.graphics_markup == difftexr::GraphicsMarkup::None {
         difftexr::diff(&old_document.text, &new_document.text, options)
     } else {
@@ -1060,6 +1060,7 @@ fn watch(
         .collect();
     let mut sources: HashSet<PathBuf> = main_files.iter().flat_map(|p| watched_forms(p)).collect();
     let mut last_written: Option<(String, Option<LineMap>)> = None;
+    let mut last_error = None;
     let mut first = true;
 
     loop {
@@ -1076,10 +1077,13 @@ fn watch(
             Ok(comparison)
         });
         let comparison = match comparison {
-            Ok(comparison) => Some(comparison),
+            Ok(comparison) => {
+                last_error = None;
+                Some(comparison)
+            }
             Err(error) if first && error.is::<OutputConflict>() => return Err(error),
             Err(error) => {
-                eprintln!("difftexr: {error:#}");
+                report_watch_error(&mut last_error, format!("{error:#}"));
                 None
             }
         };
@@ -1111,7 +1115,10 @@ fn watch(
                     Err(error) => {
                         has_unwatched = true;
                         if reported_watch_errors.insert(directory.clone()) {
-                            eprintln!("difftexr: cannot watch {}: {error}", directory.display());
+                            report_watch_error(
+                                &mut last_error,
+                                format!("cannot watch {}: {error}", directory.display()),
+                            );
                         }
                     }
                 }
@@ -1166,7 +1173,7 @@ fn watch(
                 Ok(events) => events,
                 Err(errors) => {
                     for error in errors {
-                        eprintln!("difftexr: watching: {error}");
+                        report_watch_error(&mut last_error, format!("watching: {error}"));
                     }
                     continue;
                 }
@@ -1215,6 +1222,13 @@ fn watch(
                 break;
             }
         }
+    }
+}
+
+fn report_watch_error(last_error: &mut Option<String>, message: String) {
+    if last_error.as_ref() != Some(&message) {
+        eprintln!("difftexr: {message}");
+        *last_error = Some(message);
     }
 }
 

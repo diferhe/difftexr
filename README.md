@@ -41,8 +41,10 @@ Options:
   must already exist. The output and its line map cannot replace the main
   files, files named by recognised LaTeX include commands, or images checked
   during the comparison. This also protects their working-tree paths when
-  comparing git revisions. Bibliographies, listings, verbatim input and
-  `TEXINPUTS` lookups are outside these checks.
+  comparing git revisions. The check compares paths after resolving symbolic
+  links, so it can miss aliases through bind mounts or network shares.
+  Bibliographies, listings, verbatim input and `TEXINPUTS` lookups are outside
+  these checks.
 - `--style underline|cfont`: how changes look. `underline` (the default, as in
   latexdiff) shows added text in blue with a wavy underline and deleted text
   in red, struck out. `cfont` uses only colour and font changes. The colours
