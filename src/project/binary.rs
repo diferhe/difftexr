@@ -82,8 +82,7 @@ pub(super) fn batch_check(top: &Path, names: &[String]) -> Result<Vec<Entry>, Fi
         ));
     }
     let mut child = Command::new("git")
-        .arg("-C")
-        .arg(top)
+        .current_dir(top)
         .args([
             "cat-file",
             "--batch-check=%(objectmode) %(objecttype) %(objectname)",
@@ -186,8 +185,7 @@ pub(super) fn hash_blobs(top: &Path, ids: &[String]) -> Result<Vec<[u8; 32]>, Fi
         return Ok(Vec::new());
     }
     let mut child = Command::new("git")
-        .arg("-C")
-        .arg(top)
+        .current_dir(top)
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -266,8 +264,7 @@ fn read_blob(reader: &mut impl io::BufRead, id: &str) -> io::Result<[u8; 32]> {
 /// Starts git to print the blob `id`, and returns a reader for its bytes.
 pub(super) fn open_blob(top: &Path, id: &str) -> Result<ChildReader, FileError> {
     let child = Command::new("git")
-        .arg("-C")
-        .arg(top)
+        .current_dir(top)
         .args(["cat-file", "blob", id])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -329,6 +326,7 @@ impl Drop for ChildReader {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn shell(script: &str) -> ChildReader {
         let child = Command::new("sh")
             .args(["-c", script])
@@ -338,6 +336,7 @@ mod tests {
         ChildReader::new(child)
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_child_that_succeeds_gives_its_whole_output() {
         let mut bytes = Vec::new();
@@ -345,6 +344,7 @@ mod tests {
         assert_eq!(bytes, b"a\0b");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_child_that_fails_after_some_output_gives_an_error() {
         let mut bytes = Vec::new();
@@ -352,6 +352,7 @@ mod tests {
         assert!(result.is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_reader_dropped_early_stops_its_child() {
         let mut reader = shell("printf a; sleep 30");

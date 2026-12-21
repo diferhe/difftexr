@@ -59,6 +59,19 @@ fn stdout(output: &Output) -> String {
     String::from_utf8(output.stdout.clone()).unwrap()
 }
 
+fn canonical_tex_path(path: PathBuf) -> String {
+    let path = fs::canonicalize(path).unwrap().display().to_string();
+    #[cfg(windows)]
+    let path = if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        format!("//{}", share.replace('\\', "/"))
+    } else {
+        path.strip_prefix(r"\\?\")
+            .unwrap_or(&path)
+            .replace('\\', "/")
+    };
+    path
+}
+
 const MAIN: &str =
     "\\documentclass{article}\n\\begin{document}\n\\input{ch/intro}\n\\end{document}\n";
 
@@ -119,12 +132,83 @@ fn compares_a_git_revision_with_the_working_tree() {
 }
 
 #[test]
+fn compares_a_crlf_checkout_and_rewrites_synctex() {
+    let dir = TempDir::new();
+    dir.write("paper/main.tex", MAIN);
+    dir.write("paper/ch/intro.tex", "First line.\n\nLast line.\n");
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "one"]);
+    dir.write("paper/main.tex", &MAIN.replace('\n', "\r\n"));
+    dir.write(
+        "paper/ch/intro.tex",
+        "First line.\r\n\r\nAn added paragraph.\r\n\r\nLast line.\r\n",
+    );
+
+    stdout(&difftexr(
+        &dir.0,
+        &[
+            "--git",
+            "HEAD",
+            "--flatten",
+            "paper/main.tex",
+            "-o",
+            "paper/diff.tex",
+        ],
+    ));
+    let output = fs::read_to_string(dir.0.join("paper/diff.tex")).unwrap();
+    assert!(!output.contains('\r'), "{output}");
+    let (_, body) = output.split_once("\\begin{document}").unwrap();
+    assert!(!body.contains("\\DIFdel{"), "{body}");
+    let line = output
+        .lines()
+        .position(|line| line.contains("\\DIFadd{An added paragraph."))
+        .unwrap()
+        + 1;
+    let intro = canonical_tex_path(dir.0.join("paper/ch/intro.tex"));
+    let map = fs::read_to_string(dir.0.join("paper/diff.difftexr-map")).unwrap();
+    let file_record = format!("file 1 {intro}");
+    assert!(map.lines().any(|line| line == file_record), "{map}");
+
+    dir.write(
+        "paper/diff.synctex",
+        &format!("SyncTeX Version:1\r\nInput:1:./diff.tex\r\nOutput:pdf\r\nContent:\r\nx1,{line}:11,20\r\n"),
+    );
+    stdout(&difftexr(&dir.0, &["synctex", "paper/diff.synctex"]));
+    let synctex = fs::read_to_string(dir.0.join("paper/diff.synctex")).unwrap();
+    assert!(
+        synctex.contains(&format!("Input:3:{intro}\r\n")),
+        "{synctex}"
+    );
+    assert!(synctex.contains("x3,3:11,20\r\n"), "{synctex}");
+}
+
+#[test]
 fn reports_bad_arguments() {
     let dir = TempDir::new();
     let output = difftexr(&dir.0, &["only-one.tex"]);
     assert!(!output.status.success());
     let message = String::from_utf8_lossy(&output.stderr);
     assert!(message.contains("--git"), "{message}");
+}
+
+#[test]
+fn executable_with_exe_suffix_dispatches_to_texpresso() {
+    let dir = TempDir::new();
+    let alias = dir.0.join("difftexr-texpresso.exe");
+    fs::copy(env!("CARGO_BIN_EXE_difftexr"), &alias).unwrap();
+    let output = Command::new(alias)
+        .current_dir(&dir.0)
+        .env("DIFFTEXR_TEXPRESSO", dir.0.join("missing-texpresso.exe"))
+        .arg("-capabilities")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message.contains("cannot start") && message.contains("missing-texpresso.exe"),
+        "{message}"
+    );
 }
 
 /// Waits up to ten seconds for `check` to return true.
@@ -364,6 +448,7 @@ fn deleted_text_maps_to_where_it_was_removed() {
     assert!(!map_file.exists());
 }
 
+#[cfg(unix)]
 /// A stand-in for texpresso: it logs every message it gets and answers a
 /// forward search with a click and an error message at the same line of the
 /// marked-up text.
@@ -378,6 +463,7 @@ while IFS= read -r line; do
 done
 "#;
 
+#[cfg(unix)]
 #[test]
 fn texpresso_proxy_marks_up_files_and_translates_synctex() {
     use std::io::{BufRead, BufReader, Write};
@@ -443,6 +529,7 @@ fn texpresso_proxy_marks_up_files_and_translates_synctex() {
     assert_ne!(forward, format!("(synctex-forward \"{main_path}\" 5)"));
 }
 
+#[cfg(unix)]
 #[test]
 fn texpresso_proxy_preserves_literal_non_utf8_bytes_and_untracked_names() {
     use std::io::{BufRead, BufReader, Write};
@@ -534,6 +621,7 @@ done
     assert!(sent.contains("\\\\DIFadd{caf\u{fffd} New}"), "{sent}");
 }
 
+#[cfg(unix)]
 /// A stand-in for texpresso that logs every message and, like texpresso
 /// with its window open, keeps running after its input closes.
 const STUBBORN_TEXPRESSO: &str = r#"#!/bin/sh
@@ -543,6 +631,7 @@ done
 exec sleep 600
 "#;
 
+#[cfg(unix)]
 #[test]
 fn texpresso_proxy_delivers_last_edits_and_ends_texpresso_when_the_editor_leaves() {
     use std::io::Write;
@@ -593,6 +682,7 @@ fn texpresso_proxy_delivers_last_edits_and_ends_texpresso_when_the_editor_leaves
     assert!(sent.contains("typed at the last moment"), "{sent}");
 }
 
+#[cfg(unix)]
 #[test]
 fn texpresso_proxy_can_compare_the_root_with_a_file() {
     use std::io::Write;
@@ -629,6 +719,7 @@ fn texpresso_proxy_can_compare_the_root_with_a_file() {
     assert!(sent.contains("\\\\DIFadd{New }"), "{sent}");
 }
 
+#[cfg(unix)]
 #[test]
 fn texpresso_proxy_runs_texpresso_unchanged_without_a_document() {
     use std::os::unix::fs::PermissionsExt;
@@ -841,9 +932,7 @@ fn reads_and_validates_markup_colours() {
 }
 
 #[test]
-fn accepts_and_validates_time_limit_across_cli_env_and_texpresso() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
-
+fn accepts_and_validates_time_limit_from_flags_and_env() {
     let dir = TempDir::new();
     dir.write(
         "old.tex",
@@ -920,6 +1009,22 @@ fn accepts_and_validates_time_limit_across_cli_env_and_texpresso() {
         );
     }
 
+    let invalid = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .env("DIFFTEXR_TIME_LIMIT", "bad")
+        .args(["old.tex", "new.tex"])
+        .output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&invalid.stderr);
+    assert!(message.contains("invalid DIFFTEXR_TIME_LIMIT"), "{message}");
+}
+
+#[cfg(unix)]
+#[test]
+fn texpresso_accepts_and_validates_time_limit() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = TempDir::new();
     // Both `difftexr texpresso` and the `difftexr-texpresso` alias accept the
     // time limit from flags and from DIFFTEXR_TIME_LIMIT.
     dir.write(
@@ -1005,15 +1110,6 @@ fn accepts_and_validates_time_limit_across_cli_env_and_texpresso() {
         .output()
         .unwrap();
     assert!(capabilities.status.success(), "{capabilities:?}");
-    let invalid = Command::new(env!("CARGO_BIN_EXE_difftexr"))
-        .current_dir(&dir.0)
-        .env("DIFFTEXR_TIME_LIMIT", "bad")
-        .args(["old.tex", "new.tex"])
-        .output()
-        .unwrap();
-    let message = String::from_utf8_lossy(&invalid.stderr);
-    assert!(message.contains("invalid DIFFTEXR_TIME_LIMIT"), "{message}");
-
     let alias_bad = Command::new(&alias)
         .current_dir(&dir.0)
         .env("DIFFTEXR_TEXPRESSO", &fake)
@@ -1384,11 +1480,8 @@ fn log_subcommand_rewrites_in_place_supports_map_flag_and_preserves_non_utf8() {
     }
 
     let once = fs::read(&log_path).unwrap();
-    let intro_canon = fs::canonicalize(dir.0.join("new/ch/intro.tex")).unwrap();
-    let expected_err = format!(
-        "{}:5: Undefined control sequence.\nl.5 \\bad\n",
-        intro_canon.display()
-    );
+    let intro_canon = canonical_tex_path(dir.0.join("new/ch/intro.tex"));
+    let expected_err = format!("{intro_canon}:5: Undefined control sequence.\nl.5 \\bad\n");
     assert!(
         once.windows(b"caf\xe9 \xff\n".len())
             .any(|w| w == b"caf\xe9 \xff\n"),
@@ -1654,7 +1747,7 @@ fn log_subcommand_translates_real_pdflatex_errors_with_and_without_flatten() {
         .unwrap()
         + 1;
     assert_ne!(marked_single_err, 7);
-    let new_canon = fs::canonicalize(single.0.join("new.tex")).unwrap();
+    let new_canon = canonical_tex_path(single.0.join("new.tex"));
 
     assert!(run_pdflatex(
         &single.0,
@@ -1668,7 +1761,7 @@ fn log_subcommand_translates_real_pdflatex_errors_with_and_without_flatten() {
     stdout(&difftexr(&single.0, &["log", "diff.log"]));
     let rewritten_single = fs::read_to_string(single.0.join("diff.log")).unwrap();
     assert!(
-        rewritten_single.contains(&format!("({}", new_canon.display())),
+        rewritten_single.contains(&format!("({}", new_canon)),
         "{rewritten_single}"
     );
     assert!(
@@ -1697,10 +1790,7 @@ fn log_subcommand_translates_real_pdflatex_errors_with_and_without_flatten() {
     stdout(&difftexr(&single.0, &["log", "diff.log"]));
     let rewritten_single_fle = fs::read_to_string(single.0.join("diff.log")).unwrap();
     assert!(
-        rewritten_single_fle.contains(&format!(
-            "{}:7: Undefined control sequence.",
-            new_canon.display()
-        )),
+        rewritten_single_fle.contains(&format!("{}:7: Undefined control sequence.", new_canon)),
         "{rewritten_single_fle}"
     );
     assert!(
@@ -1746,8 +1836,8 @@ fn log_subcommand_translates_real_pdflatex_errors_with_and_without_flatten() {
         ],
     ));
 
-    let main_canon = fs::canonicalize(flat.0.join("new/main.tex")).unwrap();
-    let intro_canon = fs::canonicalize(flat.0.join("new/ch/intro.tex")).unwrap();
+    let main_canon = canonical_tex_path(flat.0.join("new/main.tex"));
+    let intro_canon = canonical_tex_path(flat.0.join("new/ch/intro.tex"));
 
     // Without `-file-line-error`, log readers find the file from `(file ...)`.
     assert!(run_pdflatex(
@@ -1755,12 +1845,14 @@ fn log_subcommand_translates_real_pdflatex_errors_with_and_without_flatten() {
         &["-interaction=nonstopmode", "diff.tex"]
     ));
     stdout(&difftexr(&flat.0, &["log", "diff.log"]));
-    let flat_log = fs::read_to_string(flat.0.join("diff.log")).unwrap();
+    let flat_log = fs::read_to_string(flat.0.join("diff.log"))
+        .unwrap()
+        .replace("\r\n", "\n");
     let open_main = flat_log
-        .find(&format!("({}", main_canon.display()))
+        .find(&format!("({}", main_canon))
         .expect("opens main.tex");
     let open_intro = flat_log
-        .find(&format!("\n({}\n", intro_canon.display()))
+        .find(&format!("\n({}\n", intro_canon))
         .expect("opens ch/intro.tex");
     let ch_warn = flat_log
         .find("Reference `missing-ch' on page 1 undefined on input line 3.")
@@ -1792,10 +1884,7 @@ fn log_subcommand_translates_real_pdflatex_errors_with_and_without_flatten() {
     stdout(&difftexr(&flat.0, &["log", "diff.log"]));
     let flat_fle = fs::read_to_string(flat.0.join("diff.log")).unwrap();
     assert!(
-        flat_fle.contains(&format!(
-            "{}:5: Undefined control sequence.",
-            intro_canon.display()
-        )),
+        flat_fle.contains(&format!("{}:5: Undefined control sequence.", intro_canon)),
         "{flat_fle}"
     );
     assert!(flat_fle.contains("\nl.5 "), "{flat_fle}");
@@ -1848,10 +1937,7 @@ fn log_subcommand_translates_real_pdflatex_errors_with_and_without_flatten() {
     ));
     let sub_fle = fs::read_to_string(flat.0.join("build/diff.log")).unwrap();
     assert!(
-        sub_fle.contains(&format!(
-            "{}:5: Undefined control sequence.",
-            intro_canon.display()
-        )),
+        sub_fle.contains(&format!("{}:5: Undefined control sequence.", intro_canon)),
         "{sub_fle}"
     );
 }

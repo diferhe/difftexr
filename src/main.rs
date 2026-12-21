@@ -506,7 +506,7 @@ fn main() -> ExitCode {
     // Under the name `difftexr-texpresso`, all arguments are texpresso's.
     let called_as_texpresso = args
         .first()
-        .and_then(|program| Path::new(program).file_name())
+        .and_then(|program| Path::new(program).file_stem())
         .is_some_and(|name| name == "difftexr-texpresso");
     if called_as_texpresso {
         let rest = args.split_off(1);
@@ -896,14 +896,22 @@ fn write_atomically(path: &Path, text: &[u8]) -> Result<()> {
         .with_context(|| format!("cannot write {}", path.display()))?;
     let finish = (|| -> io::Result<()> {
         file.write_all(text)?;
-        if let Some(permissions) = existing_permissions {
-            file.set_permissions(permissions)?;
+        if let Some(permissions) = &existing_permissions {
+            file.set_permissions(permissions.clone())?;
         }
         drop(file);
         fs::rename(&temporary, path)
     })();
     finish
         .inspect_err(|_| {
+            #[cfg(windows)]
+            if let Some(mut permissions) = existing_permissions
+                && permissions.readonly()
+            {
+                // Windows requires a writable file for removal.
+                permissions.set_readonly(false);
+                let _ = fs::set_permissions(&temporary, permissions);
+            }
             let _ = fs::remove_file(&temporary);
         })
         .with_context(|| format!("cannot write {}", path.display()))
