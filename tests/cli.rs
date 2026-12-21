@@ -394,6 +394,39 @@ fn explains_that_submodules_cannot_be_read_from_git() {
     assert!(message.contains("submodule"), "{message}");
 }
 
+// The line map names the output by its canonical path. The first run, before
+// the output exists, must name it as later runs do, or every run would write
+// the output again.
+#[cfg(unix)]
+#[test]
+fn a_second_run_through_a_linked_directory_leaves_the_output_alone() {
+    let dir = TempDir::new();
+    dir.write("real/old.tex", "Old words.\n");
+    dir.write("real/new.tex", "New words.\n");
+    std::os::unix::fs::symlink("real", dir.0.join("link")).unwrap();
+    let run = || {
+        stdout(&difftexr(
+            &dir.0,
+            &["link/old.tex", "link/new.tex", "-o", "link/diff.tex"],
+        ))
+    };
+    run();
+    let older = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    for name in ["real/diff.tex", "real/diff.difftexr-map"] {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(dir.0.join(name))
+            .unwrap()
+            .set_modified(older)
+            .unwrap();
+    }
+    run();
+    for name in ["real/diff.tex", "real/diff.difftexr-map"] {
+        let modified = fs::metadata(dir.0.join(name)).unwrap().modified().unwrap();
+        assert_eq!(modified, older, "{name} was written again");
+    }
+}
+
 #[test]
 fn writes_a_line_map_next_to_the_output() {
     let dir = TempDir::new();

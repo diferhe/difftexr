@@ -825,10 +825,13 @@ fn map_path(file: &Path) -> PathBuf {
     file.with_file_name(format!("{stem}.difftexr-map"))
 }
 
+/// Returns the canonical absolute form of `path`, also when the file does not
+/// exist yet. The nearest directory that exists is made canonical, so the
+/// result is the same before and after the file is created. Otherwise the
+/// line map of a first run would name the output differently from a later
+/// run, for example through a symbolic link or a short Windows name.
 fn absolute(path: &Path) -> PathBuf {
-    fs::canonicalize(path)
-        .or_else(|_| std::path::absolute(path))
-        .unwrap_or_else(|_| path.to_owned())
+    canonical(&std::path::absolute(path).unwrap_or_else(|_| path.to_owned()))
 }
 
 /// Rewrites a SyncTeX file, compressed or not, so that it points at the
