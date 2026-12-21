@@ -1,0 +1,185 @@
+# A push of a version tag builds and smoke-tests difftexr on Linux, macOS,
+# and Windows, then publishes the archives and checksums to GitHub Releases.
+# A manual run checks the proposed tag against the selected ref and uploads
+# the archives as workflow artifacts.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Proposed release tag for the selected ref (for example, v0.1.0)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      # The tag must be v followed by the full Cargo version, including any
+      # prerelease suffix.
+      - name: Check the Cargo version
+        id: check
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import tomllib
+
+          with open("Cargo.toml", "rb") as manifest:
+              version = tomllib.load(manifest)["package"]["version"]
+          tag = os.environ["TAG"]
+          if tag != f"v{version}":
+              raise SystemExit(f"Tag {tag!r} must match Cargo.toml (expected v{version}).")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"version={version}", file=output)
+          PY
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Build the release binary
+        run: |
+          rustup update stable --no-self-update
+          cargo +stable build --release --locked --target "$TARGET"
+      - name: Package and smoke-test the binary
+        id: package
+        run: |
+          name="difftexr-$VERSION-$TARGET"
+          binary=difftexr
+          if [[ $RUNNER_OS == Windows ]]; then
+            binary+=.exe
+          fi
+
+          mkdir -p "dist/$name"
+          cp "target/$TARGET/release/$binary" LICENSE README.md "dist/$name/"
+          for file in LICENSE-EXCEPTION CHANGELOG.md; do
+            if [[ -f $file ]]; then
+              cp "$file" "dist/$name/"
+            fi
+          done
+
+          difftexr="./dist/$name/$binary"
+          "$difftexr" --version
+          printf 'Old words.\n' > old.tex
+          printf 'New words.\n' > new.tex
+          "$difftexr" old.tex new.tex > diff.tex
+          grep -Fq '\DIFdel{Old ' diff.tex
+          grep -Fq '\DIFadd{New ' diff.tex
+
+          cd dist || exit
+          if [[ $RUNNER_OS == Windows ]]; then
+            archive="$name.zip"
+            python -m zipfile -c "$archive" "$name"
+          else
+            archive="$name.tar.gz"
+            ln -s difftexr "$name/difftexr-texpresso"
+            tar -czf "$archive" "$name"
+          fi
+          echo "path=dist/$archive" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.target }}
+          path: ${{ steps.package.outputs.path }}
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [version, build]
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Create the GitHub release
+        shell: bash
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          shopt -s nullglob
+          archives=(difftexr-"$VERSION"-*.tar.gz difftexr-"$VERSION"-*.zip)
+          if [[ ${#archives[@]} -ne 5 ]]; then
+            echo "Expected five release archives but found ${#archives[@]}." >&2
+            exit 1
+          fi
+          sha256sum -- "${archives[@]}" > SHA256SUMS
+
+          notes="$RUNNER_TEMP/release-notes.md"
+          if [[ -f ../CHANGELOG.md ]]; then
+            awk -v version="$VERSION" '
+              $1 == "##" {
+                if (found) exit
+                heading = $2
+                sub(/^\[/, "", heading)
+                sub(/\]$/, "", heading)
+                sub(/^v/, "", heading)
+                found = (heading == version)
+                next
+              }
+              found { print }
+            ' ../CHANGELOG.md > "$notes"
+          fi
+          args=(--verify-tag)
+          if [[ -s $notes ]] && grep -q '[^[:space:]]' "$notes"; then
+            args+=(--notes-file "$notes")
+          else
+            args+=(--generate-notes)
+          fi
+          if [[ $TAG == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$TAG" "${archives[@]}" SHA256SUMS "${args[@]}"
