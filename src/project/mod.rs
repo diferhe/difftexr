@@ -1794,6 +1794,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_disk_does_not_open_pipes_or_devices() {
         let dir =
