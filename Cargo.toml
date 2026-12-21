@@ -10,13 +10,31 @@ repository = "https://github.com/diferhe/difftexr"
 keywords = ["latex", "diff", "latexdiff", "tex"]
 categories = ["command-line-utilities", "text-processing"]
 
+[features]
+default = ["cli"]
+cli = ["dep:anyhow", "dep:clap", "dep:flate2", "dep:notify-debouncer-full"]
+wasm-time = ["similar/wasm32_web_time"]
+
+[[bin]]
+name = "difftexr"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "cli"
+path = "tests/cli.rs"
+required-features = ["cli"]
+
 [dependencies]
-anyhow = "1"
+anyhow = { version = "1", optional = true }
 blake3 = "1"
-clap = { version = "4", features = ["derive", "env"] }
-flate2 = "1"
-notify-debouncer-full = "0.7"
+clap = { version = "4", features = ["derive", "env"], optional = true }
+flate2 = { version = "1", optional = true }
+notify-debouncer-full = { version = "0.7", optional = true }
 similar = "3"
+
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+similar = { version = "3", features = ["wasm32_web_time"] }
 
 [dev-dependencies]
 insta = { version = "1", features = ["glob"] }

@@ -3,8 +3,12 @@
 
 use std::hash::Hash;
 use std::ops::Range;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+use std::time::Instant;
 
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+use similar::Instant;
 use similar::{Algorithm, DiffOp, DiffTag};
 
 /// Each call of the diff algorithm may use at most one twentieth of the

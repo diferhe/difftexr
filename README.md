@@ -1,4 +1,9 @@
-# difftexr
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-wordmark-dark.svg" />
+    <img src="assets/logo-wordmark-light.svg" alt="difftexr" height="52" />
+  </picture>
+</h1>
 
 difftexr compares two versions of a LaTeX document and writes a third
 document that shows what changed. It does the same job as
@@ -378,6 +383,12 @@ the output stays valid LaTeX:
 - Deleted equations are shown without a number.
 - A table whose column layout changed is shown as a new table.
 - Unchanged parts of the new document are copied byte for byte.
+
+## Web demo
+
+A browser-only web demo that runs difftexr in WebAssembly and compiles the
+marked-up output to PDF in the browser with BusyTeX lives in the separate
+[difftexr-web](https://github.com/diferhe/difftexr-web) repository.
 
 ## Development
 
