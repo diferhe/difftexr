@@ -593,6 +593,161 @@ fn texpresso_proxy_delivers_last_edits_and_ends_texpresso_when_the_editor_leaves
     assert!(sent.contains("typed at the last moment"), "{sent}");
 }
 
+/// Waits up to `limit` for `check` to return true.
+fn wait_up_to(limit: std::time::Duration, mut check: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + limit;
+    while std::time::Instant::now() < deadline {
+        if check() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
+}
+
+/// Returns whether the process with the ID in the file `pid_file` still
+/// runs. The fake texpresso writes its ID there.
+fn fake_is_running(pid_file: &Path) -> bool {
+    let pid = fs::read_to_string(pid_file).unwrap();
+    Command::new("kill")
+        .args(["-0", pid.trim()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+/// Returns whether the fake texpresso has written its process ID.
+fn fake_started(pid_file: &Path) -> bool {
+    fs::read_to_string(pid_file).is_ok_and(|pid| pid.ends_with('\n'))
+}
+
+/// Ends the fake texpresso, in case a test failed and left it running.
+fn end_fake(pid_file: &Path) {
+    if let Ok(pid) = fs::read_to_string(pid_file) {
+        let _ = Command::new("kill")
+            .args(["-9", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+/// Starts the proxy in `dir` with `fake` as texpresso and `main.tex` as the
+/// root document. Its standard input and output are pipes.
+fn start_proxy(dir: &TempDir, fake: &str) -> std::process::Child {
+    use std::os::unix::fs::PermissionsExt;
+
+    dir.write("fake-texpresso", fake);
+    let fake = dir.0.join("fake-texpresso");
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .args([
+            "texpresso",
+            "--texpresso",
+            fake.to_str().unwrap(),
+            "--",
+            "main.tex",
+        ])
+        .env("FAKE_PID", dir.0.join("pid"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// A stand-in for texpresso that hangs: it never reads its input and keeps
+/// running. It writes its process ID to `$FAKE_PID` first.
+const DEAF_TEXPRESSO: &str = r#"#!/bin/sh
+echo $$ > "$FAKE_PID"
+exec sleep 600
+"#;
+
+#[test]
+fn texpresso_proxy_stops_in_time_when_texpresso_stops_reading() {
+    let dir = TempDir::new();
+    // The marked-up document is larger than a pipe holds, so the proxy
+    // cannot hand all of it to a texpresso that does not read.
+    let mut main = String::from("\\documentclass{article}\n\\begin{document}\n");
+    for n in 0..5000 {
+        main.push_str(&format!(
+            "Line {n} of a long document that fills the pipe.\n"
+        ));
+    }
+    main.push_str("\\end{document}\n");
+    dir.write("main.tex", &main);
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "one"]);
+    let pid_file = dir.0.join("pid");
+
+    let mut proxy = start_proxy(&dir, DEAF_TEXPRESSO);
+    let output = proxy.stdout.take().unwrap();
+    assert!(
+        wait_for(|| fake_started(&pid_file)),
+        "texpresso did not start"
+    );
+    // The editor leaves.
+    drop(proxy.stdin.take());
+
+    let ended = wait_up_to(std::time::Duration::from_secs(5), || {
+        proxy.try_wait().unwrap().is_some()
+    });
+    if !ended {
+        let _ = proxy.kill();
+        let _ = proxy.wait();
+        end_fake(&pid_file);
+    }
+    assert!(ended, "the proxy hung on a texpresso that does not read");
+    drop(output);
+    let gone = wait_for(|| !fake_is_running(&pid_file));
+    end_fake(&pid_file);
+    assert!(gone, "the proxy left texpresso running");
+}
+
+/// A stand-in for texpresso that answers the first message and then hangs.
+/// It writes its process ID to `$FAKE_PID` first.
+const ANSWERING_TEXPRESSO: &str = r#"#!/bin/sh
+echo $$ > "$FAKE_PID"
+IFS= read -r line
+printf '(flush)\n'
+exec sleep 600
+"#;
+
+#[test]
+fn texpresso_proxy_ends_texpresso_when_writing_to_the_editor_fails() {
+    let dir = TempDir::new();
+    dir.write(
+        "main.tex",
+        "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n",
+    );
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "one"]);
+    let pid_file = dir.0.join("pid");
+
+    let mut proxy = start_proxy(&dir, ANSWERING_TEXPRESSO);
+    // The editor stops reading, so passing on texpresso's answer fails. It
+    // keeps its side open, so the proxy stops because of the failed write.
+    drop(proxy.stdout.take());
+    let input = proxy.stdin.take().unwrap();
+
+    let ended = wait_up_to(std::time::Duration::from_secs(5), || {
+        proxy.try_wait().unwrap().is_some()
+    });
+    if !ended {
+        let _ = proxy.kill();
+        let _ = proxy.wait();
+    }
+    drop(input);
+    let gone = wait_for(|| fake_started(&pid_file) && !fake_is_running(&pid_file));
+    end_fake(&pid_file);
+    assert!(ended, "the proxy did not stop after a failed write");
+    assert!(!proxy.wait().unwrap().success());
+    assert!(gone, "the proxy left texpresso running after an error");
+}
+
 #[test]
 fn texpresso_proxy_can_compare_the_root_with_a_file() {
     use std::io::Write;

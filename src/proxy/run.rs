@@ -3,7 +3,7 @@
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -81,7 +81,7 @@ pub fn run(
     let mut session = Session::new(Path::new(root), old, options, format);
     session.set_include_dirs(include_dirs(args));
 
-    let mut child = Command::new(texpresso)
+    let child = Command::new(texpresso)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -90,8 +90,11 @@ pub fn run(
         .map_err(|error| {
             io::Error::new(error.kind(), format!("cannot start {texpresso}: {error}"))
         })?;
-    let child_stdin = child.stdin.take().expect("stdin is piped");
-    let child_stdout = child.stdout.take().expect("stdout is piped");
+    // From here on, every way out of this function ends and reaps texpresso,
+    // also an early return with `?`.
+    let mut child = KillOnDrop(child);
+    let child_stdin = child.0.stdin.take().expect("stdin is piped");
+    let child_stdout = child.0.stdout.take().expect("stdout is piped");
 
     // Writing to texpresso happens on its own thread, so that a texpresso
     // that is slow to read never stops the proxy from reading.
@@ -122,6 +125,7 @@ pub fn run(
 
     let mut to_editor = io::stdout().lock();
     let mut messages = session.start();
+    report_warnings(&mut session);
     deliver(&mut messages, format, &to_texpresso, &mut to_editor)?;
 
     // Messages that arrive together are handled together, and the files are
@@ -151,25 +155,63 @@ pub fn run(
             }
         }
         messages.extend(session.flush());
+        report_warnings(&mut session);
         deliver(&mut messages, format, &to_texpresso, &mut to_editor)?;
         if editor_closed || texpresso_ended {
             break;
         }
     }
 
-    // Let the writer send what is left and close texpresso's input. Then
-    // give texpresso a moment to read the rest before it is ended.
+    // Let the writer send what is left and close texpresso's input, and give
+    // texpresso a moment to read the rest and end by itself. The writer is
+    // not joined first, because a texpresso that stops reading would block
+    // it forever. texpresso also gets this moment when it closed its output,
+    // so that the proxy cannot wait forever for a process that keeps
+    // running.
     drop(to_texpresso);
-    let _ = writer.join();
-    if !texpresso_ended {
-        let deadline = Instant::now() + GRACE_PERIOD;
-        while child.try_wait()?.is_none() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(20));
-        }
-        let _ = child.kill();
+    let deadline = Instant::now() + GRACE_PERIOD;
+    while child.0.try_wait()?.is_none() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
     }
-    let status = child.wait()?;
+    let _ = child.0.kill();
+    let status = child.0.wait()?;
+    // With texpresso gone, a write to its input fails, and the writer stops.
+    // A process that texpresso started may still hold its input open, so the
+    // writer gets only a bounded time. If it is still blocked after that, it
+    // is left behind and ends with the proxy.
+    let deadline = Instant::now() + GRACE_PERIOD;
+    while !writer.is_finished() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    if writer.is_finished() {
+        let _ = writer.join();
+    }
     Ok(status.code().unwrap_or(if editor_closed { 0 } else { 1 }))
+}
+
+/// Owns the texpresso process and kills and reaps it when dropped. Rust does
+/// not end a child process when its handle is dropped, so without this an
+/// early return would leave texpresso running.
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        // After a successful `wait`, `try_wait` returns the saved status, and
+        // the process is not killed again.
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = self.0.kill();
+        }
+        let _ = self.0.wait();
+    }
+}
+
+/// Shows the session's new warnings on standard error, where difftexr
+/// writes its other notes. The editor's side of the protocol stays
+/// untouched.
+fn report_warnings(session: &mut Session) {
+    for warning in session.take_warnings() {
+        eprintln!("difftexr: warning: {warning}");
+    }
 }
 
 /// Reads lines as raw bytes until the end of `input` and hands each (without

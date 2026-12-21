@@ -31,6 +31,7 @@ mod wire;
 pub use run::{root_argument, run};
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::project::{self, Disk, Files, directory_of, line_at, line_starts, tidy};
@@ -72,6 +73,11 @@ struct Session {
     dirty: BTreeSet<PathBuf>,
     /// The state of texpresso's `out` and `log` streams.
     streams: log::Streams,
+    /// Warnings for the user that have not been taken yet.
+    warnings: Vec<String>,
+    /// Every warning given so far. A file is compared again after each
+    /// edit, and the same problem is reported only once.
+    warned: BTreeSet<String>,
 }
 
 /// A file whose marked-up version texpresso gets.
@@ -114,6 +120,21 @@ impl Session {
             files: BTreeMap::new(),
             dirty: BTreeSet::new(),
             streams: log::Streams::default(),
+            warnings: Vec::new(),
+            warned: BTreeSet::new(),
+        }
+    }
+
+    /// Returns the warnings for the user that arrived since the last call.
+    /// The session does no output itself, so the caller shows them.
+    fn take_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.warnings)
+    }
+
+    /// Adds a warning for the user, unless the same one was given before.
+    fn warn(&mut self, message: String) {
+        if self.warned.insert(message.clone()) {
+            self.warnings.push(message);
         }
     }
 
@@ -509,8 +530,20 @@ impl Session {
             },
         };
         // A file that the old version does not have counts as empty, so
-        // that all of it shows as added.
-        let old = self.old.read(source).unwrap_or_default();
+        // that all of it shows as added. Any other error is reported, and
+        // the file is shown without changes, because showing all of it as
+        // added would claim something that is not known.
+        let old = match self.old.read(source) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => {
+                self.warn(format!(
+                    "cannot read the old version of {}: {error}; it is shown without changes",
+                    source.display()
+                ));
+                new.clone()
+            }
+        };
         // A file that the root document includes has no preamble of its
         // own, so its macros with text arguments come from the root's.
         let options = if root_text_commands.is_empty() {
