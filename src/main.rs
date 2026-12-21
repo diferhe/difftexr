@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -17,7 +17,6 @@ use difftexr::{graphics, log, proxy};
 use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
-use notify_debouncer_full::file_id::get_file_id;
 use notify_debouncer_full::new_debouncer;
 use notify_debouncer_full::notify::event::{AccessKind, AccessMode, ModifyKind};
 use notify_debouncer_full::notify::{EventKind, RecursiveMode};
@@ -450,9 +449,9 @@ struct Version {
     files: Box<dyn Files>,
     /// The main file, relative to the directory of `files`.
     main: PathBuf,
-    /// The directory of `files` if they are on the disk, where `--watch`
-    /// looks for changes.
-    disk_root: Option<PathBuf>,
+    /// The directory of the working-tree main file, even for a git version.
+    work_tree: PathBuf,
+    from_git: bool,
 }
 
 impl Version {
@@ -462,18 +461,21 @@ impl Version {
             label: path.display().to_string(),
             files: Box::new(Disk::new(&root)),
             main: file_name(path),
-            disk_root: Some(root),
+            work_tree: root,
+            from_git: false,
         }
     }
 
     fn in_git(path: &Path, revision: &str) -> Result<Self> {
-        let files = GitRevision::open(&directory_of(path), revision)
+        let work_tree = directory_of(path);
+        let files = GitRevision::open(&work_tree, revision)
             .with_context(|| format!("cannot open git revision {revision}"))?;
         Ok(Self {
             label: revision.to_owned(),
             files: Box::new(files),
             main: file_name(path),
-            disk_root: None,
+            work_tree,
+            from_git: true,
         })
     }
 
@@ -487,13 +489,8 @@ impl Version {
         Ok(result)
     }
 
-    /// Returns where the given files of this version are on the disk, or
-    /// nothing if they come from git.
-    fn disk_paths<'p>(&self, files: impl IntoIterator<Item = &'p PathBuf>) -> Vec<PathBuf> {
-        match &self.disk_root {
-            Some(root) => files.into_iter().map(|file| root.join(file)).collect(),
-            None => Vec::new(),
-        }
+    fn working_path(&self, file: &Path) -> PathBuf {
+        self.work_tree.join(file)
     }
 }
 
@@ -628,6 +625,9 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         (Some(_), _) => bail!("with --git, give only the main file"),
     };
 
+    if let Some(output) = &cli.output {
+        check_output_directory(output)?;
+    }
     if cli.watch {
         let output = cli
             .output
@@ -638,7 +638,10 @@ fn run(cli: &Cli) -> Result<ExitCode> {
     }
     let comparison = compare(cli, &options, &old, &new)?;
     match &cli.output {
-        Some(path) => write_result(path, &comparison)?,
+        Some(path) => {
+            comparison.prepare_output(path, old.files.as_ref())?;
+            write_result(path, &comparison)?;
+        }
         None => io::stdout()
             .lock()
             .write_all(comparison.text.as_bytes())
@@ -652,9 +655,25 @@ struct Comparison {
     text: String,
     /// Paths on disk that can affect the comparison, including missing files.
     sources: Vec<PathBuf>,
+    /// Working-tree paths from git versions and includes that were skipped.
+    other_inputs: Vec<PathBuf>,
     /// Where each line of `text` comes from, if the new version is on the
     /// disk and there is an output file.
     line_map: Option<LineMap>,
+    old_images: Vec<graphics::OldImage>,
+}
+
+impl Comparison {
+    fn prepare_output(&self, output: &Path, old: &dyn Files) -> Result<()> {
+        check_output_directory(output)?;
+        check_output(output, self.sources.iter().chain(&self.other_inputs))?;
+        // The copies of old images are written before the output that shows them.
+        let dir = directory_of(output).join(OLD_IMAGES_DIR);
+        for image in &self.old_images {
+            write_old_image(old, image, &dir)?;
+        }
+        Ok(())
+    }
 }
 
 fn compare(
@@ -663,13 +682,34 @@ fn compare(
     old: &Version,
     new: &Version,
 ) -> Result<Comparison> {
+    if let Some(output) = &cli.output {
+        let main_files = [old.working_path(&old.main), new.working_path(&new.main)];
+        check_output(output, &main_files)?;
+    }
     let old_document = old.load(cli.flatten)?;
     let new_document = new.load(cli.flatten)?;
-    let new_files = new.disk_paths(&new_document.files);
-    let mut sources = old.disk_paths(&old_document.files);
-    sources.extend(new_files.iter().cloned());
-    sources.extend(old.disk_paths(&old_document.include_candidates));
-    sources.extend(new.disk_paths(&new_document.include_candidates));
+    let mut sources = Vec::new();
+    let mut other_inputs = Vec::new();
+    for (version, document) in [(old, &old_document), (new, &new_document)] {
+        let dependencies = if version.from_git {
+            &mut other_inputs
+        } else {
+            &mut sources
+        };
+        dependencies.extend(
+            document
+                .files
+                .iter()
+                .chain(&document.include_candidates)
+                .map(|path| version.working_path(path)),
+        );
+        other_inputs.extend(
+            document
+                .skipped_includes
+                .iter()
+                .map(|path| version.working_path(path)),
+        );
+    }
     // Images are compared by the contents of their files. The files of each
     // version come from where that version comes from, the disk or git.
     // Every path that was looked at is a source for --watch, also one where
@@ -691,8 +731,19 @@ fn compare(
                 }
             }
         }
-        sources.extend(old.disk_paths(&old_files.dependencies));
-        sources.extend(new.disk_paths(&new_files.dependencies));
+        for (version, files) in [(old, &old_files), (new, &new_files)] {
+            let dependencies = if version.from_git {
+                &mut other_inputs
+            } else {
+                &mut sources
+            };
+            dependencies.extend(
+                files
+                    .dependencies
+                    .iter()
+                    .map(|path| version.working_path(path)),
+            );
+        }
         let graphics = graphics::Graphics {
             old: old_files.resolutions,
             new: new_files.resolutions,
@@ -701,14 +752,6 @@ fn compare(
         };
         difftexr::diff_with_graphics(&old_document.text, &new_document.text, options, &graphics)
     };
-    if let Some(output) = &cli.output {
-        check_output(output, &sources)?;
-        // The copies of old images are written before the output that shows them.
-        let dir = directory_of(output).join(OLD_IMAGES_DIR);
-        for image in &result.old_images {
-            write_old_image(old.files.as_ref(), image, &dir)?;
-        }
-    }
     if result.is_fragment {
         eprintln!(
             "difftexr: warning: {} has no \\begin{{document}}; the document that \
@@ -716,12 +759,16 @@ fn compare(
             new.label
         );
     }
-    let line_map = match (&cli.output, new_files.is_empty()) {
+    let line_map = match (&cli.output, new.from_git) {
         (Some(output), false) => Some(LineMap::new(
             &result,
             &new_document,
             absolute(output),
-            new_files.iter().map(|f| absolute(f)).collect(),
+            new_document
+                .files
+                .iter()
+                .map(|file| absolute(&new.working_path(file)))
+                .collect(),
         )),
         _ => None,
     };
@@ -734,24 +781,34 @@ fn compare(
     Ok(Comparison {
         text: result.text,
         sources,
+        other_inputs,
         line_map,
+        old_images: result.old_images,
     })
 }
 
 #[derive(Debug)]
 struct OutputConflict {
-    kind: &'static str,
-    path: PathBuf,
+    output: PathBuf,
+    is_map: bool,
     source: PathBuf,
 }
 
 impl std::fmt::Display for OutputConflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.is_map {
+            write!(
+                f,
+                "line map {} (derived from -o {})",
+                map_path(&self.output).display(),
+                self.output.display()
+            )?;
+        } else {
+            write!(f, "output {}", self.output.display())?;
+        }
         write!(
             f,
-            "{} {} is also an input ({})",
-            self.kind,
-            self.path.display(),
+            " would be read as an input (difftexr looks for {})",
             self.source.display()
         )
     }
@@ -759,26 +816,44 @@ impl std::fmt::Display for OutputConflict {
 
 impl std::error::Error for OutputConflict {}
 
-fn check_output(output: &Path, sources: &[PathBuf]) -> Result<()> {
+fn check_output_directory(output: &Path) -> Result<()> {
+    let directory = directory_of(output);
+    if !directory.is_dir() {
+        bail!(
+            "output directory {} must be an existing directory",
+            directory.display()
+        );
+    }
+    output
+        .file_name()
+        .context("the output path has no file name")?;
+    Ok(())
+}
+
+fn check_output<'a>(output: &Path, sources: impl IntoIterator<Item = &'a PathBuf>) -> Result<()> {
     let map_file = map_path(output);
-    let output_paths = [("output", output), ("line map", map_file.as_path())]
-        .map(|(kind, path)| (kind, path, canonical(path), get_file_id(path).ok()));
-    let has_file_ids = output_paths.iter().any(|(_, _, _, id)| id.is_some());
-    for source in sources {
+    let paths_for = |path: &Path| -> io::Result<_> {
+        let mut normalized = PathBuf::new();
+        for component in std::path::absolute(path)?.components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    normalized.pop();
+                }
+                _ => normalized.push(component),
+            }
+        }
+        // A parent component after a symbolic link can refer to a different directory.
+        Ok([canonical(&normalized), canonical(path)])
+    };
+    let destinations = [paths_for(output)?, paths_for(&map_file)?];
+    let mut checked = HashSet::new();
+    for source in sources.into_iter().filter(|path| checked.insert(*path)) {
         let input = canonical(source);
-        // Different names can refer to the same file through hard links.
-        let input_id = if has_file_ids {
-            get_file_id(source).ok()
-        } else {
-            None
-        };
-        if let Some((kind, path, _, _)) = output_paths
-            .iter()
-            .find(|(_, _, dest, id)| *dest == input || id.is_some() && *id == input_id)
-        {
+        if let Some(index) = destinations.iter().position(|paths| paths.contains(&input)) {
             return Err(OutputConflict {
-                kind,
-                path: path.to_path_buf(),
+                output: output.to_owned(),
+                is_map: index == 1,
                 source: source.clone(),
             }
             .into());
@@ -968,7 +1043,7 @@ fn watch(
     new: &Version,
     output: &Path,
 ) -> Result<()> {
-    if old.disk_root.is_none() && new.disk_root.is_none() {
+    if old.from_git && new.from_git {
         bail!("--watch needs at least one version on the disk, not only git revisions");
     }
     let (sender, receiver) = mpsc::channel();
@@ -979,31 +1054,36 @@ fn watch(
     // The main files are always watched, so that a failed first comparison
     // is retried once they change.
     let main_files: Vec<PathBuf> = [old, new]
-        .iter()
-        .flat_map(|v| v.disk_paths([&v.main]))
+        .into_iter()
+        .filter(|version| !version.from_git)
+        .map(|version| version.working_path(&version.main))
         .collect();
     let mut sources: HashSet<PathBuf> = main_files.iter().flat_map(|p| watched_forms(p)).collect();
     let mut last_written: Option<(String, Option<LineMap>)> = None;
+    let mut first = true;
 
     loop {
         let started = Instant::now();
-        check_output(output, &main_files)?;
-        let comparison = match compare(cli, options, old, new) {
-            Ok(comparison) => {
-                sources = comparison
-                    .sources
-                    .iter()
-                    .chain(&main_files)
-                    .flat_map(|p| watched_forms(p))
-                    .collect();
-                Some(comparison)
-            }
-            Err(error) if error.is::<OutputConflict>() => return Err(error),
+        let comparison = compare(cli, options, old, new).and_then(|comparison| {
+            // A change in a newly read source can resolve an output conflict.
+            sources = comparison
+                .sources
+                .iter()
+                .chain(&main_files)
+                .flat_map(|p| watched_forms(p))
+                .collect();
+            comparison.prepare_output(output, old.files.as_ref())?;
+            Ok(comparison)
+        });
+        let comparison = match comparison {
+            Ok(comparison) => Some(comparison),
+            Err(error) if first && error.is::<OutputConflict>() => return Err(error),
             Err(error) => {
                 eprintln!("difftexr: {error:#}");
                 None
             }
         };
+        first = false;
         // Register watches before writing the output, so changes made as soon
         // as the output appears cannot be missed.
         let mut has_unwatched = false;
@@ -1267,7 +1347,13 @@ fn write_old_image(files: &dyn Files, image: &graphics::OldImage, dir: &Path) ->
             bail!("{} is not a regular file", target.display());
         }
     }
-    fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    match fs::create_dir(dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot create {}", dir.display()));
+        }
+    }
     // The name is unique to this call, and only a file that this call
     // created is removed after a failure.
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1470,6 +1556,8 @@ mod tests {
             text: "\\documentclass{article}\n\\begin{document}\nWords.\n\\end{document}\n"
                 .to_owned(),
             sources: Vec::new(),
+            other_inputs: Vec::new(),
+            old_images: Vec::new(),
             line_map: Some(LineMap {
                 output: output.clone(),
                 files: vec![dir.join("main.tex"), dir.join("ch/intro.tex")],
@@ -1505,6 +1593,8 @@ mod tests {
         let renamed = Comparison {
             text: first.text.clone(),
             sources: Vec::new(),
+            other_inputs: Vec::new(),
+            old_images: Vec::new(),
             line_map: Some(LineMap {
                 output: output.clone(),
                 files: vec![dir.join("main.tex"), dir.join("ch/renamed.tex")],
@@ -1533,6 +1623,8 @@ mod tests {
         let without_map = Comparison {
             text: first.text,
             sources: Vec::new(),
+            other_inputs: Vec::new(),
+            old_images: Vec::new(),
             line_map: None,
         };
         write_result(&output, &without_map).unwrap();

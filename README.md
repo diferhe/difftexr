@@ -37,7 +37,12 @@ Options:
   directory of the main file, as in LaTeX, and `\includeonly` is respected.
   With `--git`, every included file is read from the revision too.
 - `--git REVISION`, `--to REVISION`: see above.
-- `-o, --output FILE`: write to `FILE` instead of standard output.
+- `-o, --output FILE`: write to `FILE` instead of standard output. Its directory
+  must already exist. The output and its line map cannot replace the main
+  files, files named by recognised LaTeX include commands, or images checked
+  during the comparison. This also protects their working-tree paths when
+  comparing git revisions. Bibliographies, listings, verbatim input and
+  `TEXINPUTS` lookups are outside these checks.
 - `--style underline|cfont`: how changes look. `underline` (the default, as in
   latexdiff) shows added text in blue with a wavy underline and deleted text
   in red, struck out. `cfont` uses only colour and font changes. The colours
@@ -224,7 +229,8 @@ on the disk, it compares again and replaces the output file, but only if the
 result changed. The output is written to a temporary file first and then
 renamed, so a viewer never sees half a file. `--watch` needs `-o`. As with
 `difftexr texpresso`, a git revision such as `HEAD` is resolved once when
-`--watch` starts.
+`--watch` starts. If an edit makes the output or its line map an input,
+difftexr reports the conflict and waits for another change.
 
 ```sh
 difftexr --watch --git HEAD --flatten main.tex -o diff.tex

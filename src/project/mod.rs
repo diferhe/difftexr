@@ -524,8 +524,10 @@ pub struct Flattened {
     pub text: String,
     /// Every file that was read, the main file first.
     pub files: Vec<PathBuf>,
-    /// Include paths that were tried but could not be read.
+    /// Include paths that were tried but could not be read. They may exist.
     pub include_candidates: Vec<PathBuf>,
+    /// Include paths that were skipped. They are protected from being overwritten.
+    pub skipped_includes: Vec<PathBuf>,
     /// Problems that did not stop the flattening, such as a missing file.
     /// The command that names such a file is left as it is.
     pub warnings: Vec<String>,
@@ -649,6 +651,11 @@ pub fn read(files: &dyn Files, main: &Path, inline: bool) -> io::Result<Flattene
     let piece = if inline {
         flattener.expand(&text, Path::new(""), 0)
     } else {
+        for (_, found) in find(&text) {
+            if let Found::Inclusion { kind, name } = found {
+                flattener.skip_include(kind, &name, Path::new(""));
+            }
+        }
         let mut piece = Piece::default();
         piece.copy(&text, 0, 0);
         piece
@@ -756,6 +763,7 @@ impl Flattener<'_> {
         line_ends: bool,
     ) -> Option<Piece> {
         if kind == Inclusion::Import {
+            self.skip_include(kind, name, base);
             self.warn(format!(
                 "\\import and similar commands are not inlined ({name})"
             ));
@@ -767,6 +775,7 @@ impl Flattener<'_> {
                 .as_ref()
                 .is_some_and(|only| !only.contains(without_tex(name)))
         {
+            self.skip_include(kind, name, base);
             // LaTeX starts a new page for a file that \includeonly leaves
             // out. The braces end the command name before a following letter.
             let mut piece = Piece::default();
@@ -774,14 +783,16 @@ impl Flattener<'_> {
             return Some(piece);
         }
         if self.stack.len() >= MAX_DEPTH {
-            self.warn(format!("{name} is nested too deeply; it is not inlined"));
+            self.skip_include(kind, name, base);
+            self.warn(format!("{name} is nested too deeply to be inlined"));
             return None;
         }
 
         let (path, text) = self.find_file(kind, name, base)?;
         if self.stack.contains(&path) {
+            self.result.skipped_includes.push(path.clone());
             self.warn(format!(
-                "{} includes itself; it is not inlined again",
+                "{} includes itself and is not inlined again",
                 path.display()
             ));
             return None;
@@ -835,15 +846,7 @@ impl Flattener<'_> {
     /// Reads the file that `name` refers to, trying the names that LaTeX
     /// would try.
     fn find_file(&mut self, kind: Inclusion, name: &str, base: &Path) -> Option<(PathBuf, String)> {
-        let mut candidates = Vec::new();
-        if !name.ends_with(".tex") {
-            candidates.push(format!("{name}.tex"));
-        }
-        if kind != Inclusion::Include || name.ends_with(".tex") {
-            candidates.push(name.to_owned());
-        }
-        for candidate in &candidates {
-            let path = tidy(&base.join(candidate));
+        for path in include_paths(kind, name, base) {
             match self.files.read(&path) {
                 Ok(text) => return Some((path, text)),
                 Err(error) => {
@@ -859,11 +862,24 @@ impl Flattener<'_> {
         None
     }
 
+    fn skip_include(&mut self, kind: Inclusion, name: &str, base: &Path) {
+        self.result
+            .skipped_includes
+            .extend(include_paths(kind, name, base));
+    }
+
     fn warn(&mut self, message: String) {
         if !self.result.warnings.contains(&message) {
             self.result.warnings.push(message);
         }
     }
+}
+
+fn include_paths(kind: Inclusion, name: &str, base: &Path) -> impl Iterator<Item = PathBuf> {
+    let has_tex = name.ends_with(".tex");
+    let with_tex = (!has_tex).then(|| base.join(format!("{name}.tex")));
+    let as_written = (kind != Inclusion::Include || has_tex).then(|| base.join(name));
+    with_tex.into_iter().chain(as_written).map(|p| tidy(&p))
 }
 
 fn without_tex(name: &str) -> &str {
@@ -982,8 +998,17 @@ fn special_command(text: &str, node: &Node) -> Option<(Range<usize>, Found)> {
         "endinput" => return Some((node.span.clone(), Found::EndInput)),
         _ => return None,
     };
-    let required = command.args.iter().find(|a| a.kind == ArgKind::Required);
-    let (span, name) = match required {
+    let mut required = command.args.iter().filter(|a| a.kind == ArgKind::Required);
+    let (span, name) = match required.next() {
+        Some(dir) if kind == Inclusion::Import => {
+            let directory = argument_text(text, dir)?;
+            let file = argument_text(text, required.next()?)?;
+            if file.is_empty() {
+                return None;
+            }
+            let name = Path::new(&directory).join(file);
+            (node.span.clone(), name.into_os_string().into_string().ok()?)
+        }
         Some(arg) => (node.span.clone(), argument_text(text, arg)?),
         // `\input name`: TeX reads the file name up to the next space.
         None if kind == Inclusion::Input => {
@@ -1196,17 +1221,42 @@ mod tests {
 
     #[test]
     fn include_adds_page_breaks_and_respects_the_last_includeonly() {
+        let result = flatten(&[
+            (
+                "main.tex",
+                "\\includeonly{b}\\includeonly{a}\n\\include{a.tex}\\include{b}Text",
+            ),
+            ("a.tex", "A\n"),
+            ("b.tex", "B\n"),
+        ]);
         assert_eq!(
-            text(&[
-                (
-                    "main.tex",
-                    "\\includeonly{b}\\includeonly{a}\n\\include{a.tex}\\include{b}Text"
-                ),
-                ("a.tex", "A\n"),
-                ("b.tex", "B\n"),
-            ]),
+            result.text,
             "\\includeonly{b}\\includeonly{a}\n\\clearpage\nA \\clearpage{}\\clearpage{}Text"
         );
+        assert_eq!(result.files, ["main.tex", "a.tex"].map(PathBuf::from));
+        assert_eq!(result.skipped_includes, [PathBuf::from("b.tex")]);
+        assert!(result.include_candidates.is_empty());
+    }
+
+    #[test]
+    fn records_includes_at_the_depth_limit_without_reading_them() {
+        let files = MemoryFiles(
+            (0..MAX_DEPTH)
+                .map(|depth| {
+                    (
+                        PathBuf::from(format!("{depth}.tex")),
+                        format!("\\input{{{}.tex}}", depth + 1),
+                    )
+                })
+                .collect(),
+        );
+        let result = read(&files, Path::new("0.tex"), true).unwrap();
+        assert_eq!(result.files.len(), MAX_DEPTH);
+        assert_eq!(
+            result.skipped_includes,
+            [PathBuf::from(format!("{MAX_DEPTH}.tex"))]
+        );
+        assert!(result.include_candidates.is_empty());
     }
 
     #[test]
@@ -1245,6 +1295,8 @@ mod tests {
             "% \\input{gone}\n\\newcommand{\\load}{\\input{p}}\\def\\x#1{\\input{p}}L\\input{loop} "
         );
         assert_eq!(result.warnings.len(), 1);
+        assert_eq!(result.skipped_includes, [PathBuf::from("loop.tex")]);
+        assert!(result.include_candidates.is_empty());
     }
 
     #[test]

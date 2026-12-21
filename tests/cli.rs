@@ -127,11 +127,17 @@ fn reports_bad_arguments() {
     assert!(message.contains("--git"), "{message}");
 }
 
-fn assert_input_conflict(output: &Output, kind: &str) {
+fn assert_input_conflict(output: &Output, destination: &str) {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    let message = String::from_utf8_lossy(&output.stderr);
-    assert!(message.contains(kind), "{message}");
-    assert!(message.contains("is also an input"), "{message}");
+    assert_conflict_message(&String::from_utf8_lossy(&output.stderr), destination);
+}
+
+fn assert_conflict_message(message: &str, destination: &str) {
+    let prefix = format!("difftexr: {destination} would be read as an input (difftexr looks for ");
+    assert!(
+        message.lines().any(|line| line.starts_with(&prefix)),
+        "{message}"
+    );
 }
 
 #[test]
@@ -141,7 +147,7 @@ fn output_cannot_replace_either_main_file() {
     dir.write("ch/new.tex", "New words.\n");
     for path in ["ch/../old.tex", "ch/./new.tex"] {
         let output = difftexr(&dir.0, &["old.tex", "ch/new.tex", "-o", path]);
-        assert_input_conflict(&output, "output");
+        assert_input_conflict(&output, &format!("output {path}"));
     }
     assert_eq!(
         fs::read_to_string(dir.0.join("old.tex")).unwrap(),
@@ -151,6 +157,55 @@ fn output_cannot_replace_either_main_file() {
         fs::read_to_string(dir.0.join("ch/new.tex")).unwrap(),
         "New words.\n"
     );
+}
+
+#[test]
+fn graphics_output_refuses_a_missing_directory_before_writing_anything() {
+    let dir = TempDir::new();
+    let document = "\\documentclass{article}\n\\begin{document}\n\\includegraphics{fig.png}\n\\end{document}\n";
+    dir.write("old.tex", document);
+    dir.write("fig.png", "Old image");
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "initial"]);
+    dir.write("fig.png", "New image");
+
+    for path in ["missing/diff.tex", "missing/../old.tex"] {
+        let output = difftexr(
+            &dir.0,
+            &[
+                "--git",
+                "HEAD",
+                "old.tex",
+                "--graphics-markup",
+                "both",
+                "-o",
+                path,
+            ],
+        );
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let message = String::from_utf8_lossy(&output.stderr);
+        // Windows can resolve the parent component before looking up the directory.
+        if cfg!(windows)
+            && path == "missing/../old.tex"
+            && !message.starts_with("difftexr: output directory ")
+        {
+            assert_input_conflict(&output, "output missing/../old.tex");
+        } else {
+            assert!(
+                message.starts_with("difftexr: output directory "),
+                "{message}"
+            );
+            assert!(
+                message.contains("must be an existing directory"),
+                "{message}"
+            );
+        }
+        assert!(!dir.0.join("missing").exists());
+        assert!(!dir.0.join("difftexr-graphics").exists());
+        assert!(!dir.0.join("old.difftexr-map").exists());
+        assert_eq!(fs::read_to_string(dir.0.join("old.tex")).unwrap(), document);
+    }
 }
 
 #[test]
@@ -165,16 +220,18 @@ fn output_and_map_cannot_replace_flattened_inputs() {
     dir.write("new/figure.png", "Image bytes");
     dir.write("new/report.difftexr-map", "New chapter.\n");
 
-    for (path, kind) in [
-        ("old/ch/intro.tex", "output"),
-        ("new/figure.png", "output"),
-        ("new/report.tex", "line map"),
-    ] {
+    for path in ["old/ch/intro.tex", "new/figure.png", "new/report.tex"] {
         let output = difftexr(
             &dir.0,
             &["--flatten", "old/main.tex", "new/main.tex", "-o", path],
         );
-        assert_input_conflict(&output, kind);
+        let destination = if path == "new/report.tex" {
+            let map = Path::new("new").join("report.difftexr-map");
+            format!("line map {} (derived from -o {path})", map.display())
+        } else {
+            format!("output {path}")
+        };
+        assert_input_conflict(&output, &destination);
     }
     for (path, text) in [
         ("old/ch/intro.tex", "Old chapter.\n"),
@@ -186,9 +243,75 @@ fn output_and_map_cannot_replace_flattened_inputs() {
     assert!(!dir.0.join("new/report.tex").exists());
 }
 
+#[test]
+fn output_cannot_replace_skipped_includes() {
+    let dir = TempDir::new();
+    dir.write("old.tex", "Old text.\n");
+    dir.write(
+        "new/main.tex",
+        "\\includeonly{first}\n\\include{second}\n\\import{parts/}{third}\n",
+    );
+    dir.write("new/second.tex", "Excluded chapter.\n");
+    dir.write("new/parts/third.tex", "Imported chapter.\n");
+    for flatten in [false, true] {
+        for (path, text) in [
+            ("new/second.tex", "Excluded chapter.\n"),
+            ("new/parts/third.tex", "Imported chapter.\n"),
+        ] {
+            let mut args = vec!["old.tex", "new/main.tex", "-o", path];
+            if flatten {
+                args.insert(0, "--flatten");
+            }
+            assert_input_conflict(&difftexr(&dir.0, &args), &format!("output {path}"));
+            assert_eq!(fs::read_to_string(dir.0.join(path)).unwrap(), text);
+        }
+    }
+}
+
+#[test]
+fn git_to_protects_working_tree_main_files_and_old_includes() {
+    let dir = TempDir::new();
+    dir.write("paper/main.tex", "\\input{ch/old}\n\\input{ch/missing}\n");
+    dir.write("paper/ch/old.tex", "Old chapter.\n");
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "initial"]);
+    dir.write("paper/main.tex", "New text.\n");
+    dir.git(&["commit", "-qam", "second"]);
+    dir.write("paper/main.tex", "Uncommitted text.\n");
+    dir.write("paper/ch/old.tex", "Uncommitted chapter.\n");
+
+    let paper = dir.0.join("paper");
+    for path in ["main.tex", "ch/old.tex", "ch/missing.tex"] {
+        let output = difftexr(
+            &paper,
+            &[
+                "--git",
+                "HEAD~1",
+                "--to",
+                "HEAD",
+                "--flatten",
+                "main.tex",
+                "-o",
+                path,
+            ],
+        );
+        assert_input_conflict(&output, &format!("output {path}"));
+    }
+    assert_eq!(
+        fs::read_to_string(paper.join("main.tex")).unwrap(),
+        "Uncommitted text.\n"
+    );
+    assert_eq!(
+        fs::read_to_string(paper.join("ch/old.tex")).unwrap(),
+        "Uncommitted chapter.\n"
+    );
+    assert!(!paper.join("ch/missing.tex").exists());
+}
+
 #[cfg(unix)]
 #[test]
-fn git_comparison_protects_the_working_tree_input_through_links() {
+fn git_comparison_protects_the_working_tree_input_through_a_symlink() {
     use std::os::unix::fs::symlink;
 
     let dir = TempDir::new();
@@ -198,12 +321,9 @@ fn git_comparison_protects_the_working_tree_input_through_links() {
     dir.git(&["commit", "-qm", "initial"]);
     dir.write("main.tex", "New text.\n");
     symlink("main.tex", dir.0.join("symlink.tex")).unwrap();
-    fs::hard_link(dir.0.join("main.tex"), dir.0.join("hardlink.tex")).unwrap();
 
-    for path in ["symlink.tex", "hardlink.tex"] {
-        let output = difftexr(&dir.0, &["--git", "HEAD", "main.tex", "-o", path]);
-        assert_input_conflict(&output, "output");
-    }
+    let output = difftexr(&dir.0, &["--git", "HEAD", "main.tex", "-o", "symlink.tex"]);
+    assert_input_conflict(&output, "output symlink.tex");
     assert_eq!(
         fs::read_link(dir.0.join("symlink.tex")).unwrap(),
         Path::new("main.tex")
@@ -211,6 +331,28 @@ fn git_comparison_protects_the_working_tree_input_through_links() {
     assert_eq!(
         fs::read_to_string(dir.0.join("main.tex")).unwrap(),
         "New text.\n"
+    );
+}
+
+#[test]
+fn writing_over_a_hard_link_preserves_the_input() {
+    let dir = TempDir::new();
+    dir.write("old.tex", "Old text.\n");
+    dir.write("main.tex", "New text.\n");
+    fs::hard_link(dir.0.join("main.tex"), dir.0.join("diff.tex")).unwrap();
+
+    stdout(&difftexr(
+        &dir.0,
+        &["old.tex", "main.tex", "-o", "diff.tex"],
+    ));
+    assert_eq!(
+        fs::read_to_string(dir.0.join("main.tex")).unwrap(),
+        "New text.\n"
+    );
+    assert!(
+        fs::read_to_string(dir.0.join("diff.tex"))
+            .unwrap()
+            .contains("\\DIFadd{New")
     );
 }
 
@@ -281,14 +423,17 @@ fn watch_updates_the_output_when_a_missing_include_appears() {
         .spawn()
         .unwrap();
 
-    let first = wait_for(|| output.exists());
+    if !wait_for(|| output.exists()) {
+        let _ = child.kill();
+        child.wait().unwrap();
+        panic!("watch did not write the initial output");
+    }
     dir.write("new/ch/intro.tex", "Recovered chapter.\n");
     let updated =
         wait_for(|| fs::read_to_string(&output).is_ok_and(|text| text.contains("Recovered")));
     child.kill().unwrap();
     child.wait().unwrap();
 
-    assert!(first, "watch did not write the initial output");
     assert!(updated, "watch did not read the new include");
 }
 
@@ -310,12 +455,12 @@ fn watch_refuses_an_output_that_would_create_a_missing_main_file() {
     let status = child.wait_with_output().unwrap();
 
     assert!(stopped, "watch kept running with a conflicting output path");
-    assert_input_conflict(&status, "output");
+    assert_input_conflict(&status, "output ch/../new.tex");
     assert!(!dir.0.join("new.tex").exists());
 }
 
 #[test]
-fn watch_refuses_an_output_that_becomes_an_input() {
+fn watch_skips_a_conflicting_write_and_recovers() {
     let dir = TempDir::new();
     dir.write("old/main.tex", MAIN);
     dir.write("old/ch/intro.tex", "Old chapter.\n");
@@ -323,6 +468,7 @@ fn watch_refuses_an_output_that_becomes_an_input() {
     dir.write("new/ch/intro.tex", "New chapter.\n");
     let output = dir.0.join("diff.tex");
     let map_file = dir.0.join("diff.difftexr-map");
+    let stderr = dir.0.join("stderr.txt");
     let mut child = Command::new(env!("CARGO_BIN_EXE_difftexr"))
         .current_dir(&dir.0)
         .args([
@@ -333,28 +479,55 @@ fn watch_refuses_an_output_that_becomes_an_input() {
             "-o",
             "diff.tex",
         ])
-        .stderr(std::process::Stdio::piped())
+        .stderr(fs::File::create(&stderr).unwrap())
         .spawn()
         .unwrap();
 
-    let first = wait_for(|| map_file.exists());
-    let initial_output = fs::read(&output);
-    let initial_map = fs::read(&map_file);
-    dir.write(
-        "new/main.tex",
-        &MAIN.replace("ch/intro", "../diff.difftexr-map"),
-    );
-    let stopped = wait_for(|| child.try_wait().unwrap().is_some());
-    if !stopped {
-        child.kill().unwrap();
+    if !wait_for(|| map_file.exists()) {
+        let _ = child.kill();
+        child.wait().unwrap();
+        panic!("watch did not write the initial output and map");
     }
-    let status = child.wait_with_output().unwrap();
+    let initial_output = fs::read(&output).unwrap();
+    let initial_map = fs::read(&map_file).unwrap();
+    let replace = |path: &str, text: &str| {
+        dir.write("new/main.tmp", text);
+        fs::rename(dir.0.join("new/main.tmp"), dir.0.join(path)).unwrap();
+    };
+    dir.write("new/extra/chapter.tex", "\\input{../diff.difftexr-map}\n");
+    replace("new/main.tex", &MAIN.replace("ch/intro", "extra/chapter"));
+    let messages = || fs::read_to_string(&stderr).unwrap_or_default();
+    let reported = wait_for(|| {
+        messages().contains(" would be read as an input") || child.try_wait().unwrap().is_some()
+    });
+    let conflict_message = messages();
+    let untouched =
+        fs::read(&output).unwrap() == initial_output && fs::read(&map_file).unwrap() == initial_map;
 
-    assert!(first, "watch did not write the initial output and map");
-    assert!(stopped, "watch kept running after the map became an input");
-    assert_input_conflict(&status, "line map");
-    assert_eq!(fs::read(&output).unwrap(), initial_output.unwrap());
-    assert_eq!(fs::read(&map_file).unwrap(), initial_map.unwrap());
+    replace("new/extra/chapter.tex", "Recovered text.\n");
+    let has_recovered_text =
+        || fs::read_to_string(&output).is_ok_and(|text| text.contains("Recovered"));
+    wait_for(|| has_recovered_text() || child.try_wait().unwrap().is_some());
+    let recovered = has_recovered_text();
+    let _ = child.kill();
+    child.wait().unwrap();
+
+    assert!(
+        reported,
+        "watch did not report the conflict: {conflict_message}"
+    );
+    assert_conflict_message(
+        &conflict_message,
+        "line map diff.difftexr-map (derived from -o diff.tex)",
+    );
+    assert!(
+        untouched,
+        "watch changed the output or map despite the conflict"
+    );
+    assert!(
+        recovered,
+        "watch did not write a new result after the conflict was removed"
+    );
 }
 
 #[test]
@@ -1289,6 +1462,7 @@ fn frames_images_whose_files_changed_since_a_git_revision() {
     // With one, the old versions of the edited image and of the image that
     // was renamed and edited are copied next to it. The image that was only
     // renamed has none.
+    fs::create_dir(dir.0.join("out")).unwrap();
     stdout(&difftexr(
         &dir.0,
         &[
