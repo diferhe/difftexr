@@ -524,6 +524,8 @@ pub struct Flattened {
     pub text: String,
     /// Every file that was read, the main file first.
     pub files: Vec<PathBuf>,
+    /// Include paths that were tried but could not be read.
+    pub include_candidates: Vec<PathBuf>,
     /// Problems that did not stop the flattening, such as a missing file.
     /// The command that names such a file is left as it is.
     pub warnings: Vec<String>,
@@ -844,11 +846,13 @@ impl Flattener<'_> {
             let path = tidy(&base.join(candidate));
             match self.files.read(&path) {
                 Ok(text) => return Some((path, text)),
-                Err(error) if error.kind() == io::ErrorKind::Unsupported => {
-                    self.warn(format!("{error}; {name} is not inlined"));
-                    return None;
+                Err(error) => {
+                    self.result.include_candidates.push(path);
+                    if error.kind() == io::ErrorKind::Unsupported {
+                        self.warn(format!("{error}; {name} is not inlined"));
+                        return None;
+                    }
                 }
-                Err(_) => {}
             }
         }
         self.warn(format!("cannot read {name}; it is not inlined"));
@@ -1100,6 +1104,16 @@ mod tests {
         assert_eq!(
             result.files,
             [PathBuf::from("main.tex"), PathBuf::from("part.tex")]
+        );
+    }
+
+    #[test]
+    fn records_unread_include_paths_without_adding_them_to_the_line_map() {
+        let result = flatten(&[("main.tex", "\\input{ch/intro}\n\\include{ch/ending}\n")]);
+        assert_eq!(result.files, [PathBuf::from("main.tex")]);
+        assert_eq!(
+            result.include_candidates,
+            ["ch/intro.tex", "ch/intro", "ch/ending.tex"].map(PathBuf::from)
         );
     }
 

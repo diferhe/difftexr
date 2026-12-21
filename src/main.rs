@@ -17,6 +17,7 @@ use difftexr::{graphics, log, proxy};
 use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
+use notify_debouncer_full::file_id::get_file_id;
 use notify_debouncer_full::new_debouncer;
 use notify_debouncer_full::notify::event::{AccessKind, AccessMode, ModifyKind};
 use notify_debouncer_full::notify::{EventKind, RecursiveMode};
@@ -649,7 +650,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
 /// The result of comparing the two versions once.
 struct Comparison {
     text: String,
-    /// The files on the disk that the comparison read.
+    /// Paths on disk that can affect the comparison, including missing files.
     sources: Vec<PathBuf>,
     /// Where each line of `text` comes from, if the new version is on the
     /// disk and there is an output file.
@@ -664,11 +665,15 @@ fn compare(
 ) -> Result<Comparison> {
     let old_document = old.load(cli.flatten)?;
     let new_document = new.load(cli.flatten)?;
+    let new_files = new.disk_paths(&new_document.files);
+    let mut sources = old.disk_paths(&old_document.files);
+    sources.extend(new_files.iter().cloned());
+    sources.extend(old.disk_paths(&old_document.include_candidates));
+    sources.extend(new.disk_paths(&new_document.include_candidates));
     // Images are compared by the contents of their files. The files of each
     // version come from where that version comes from, the disk or git.
     // Every path that was looked at is a source for --watch, also one where
     // no file was found.
-    let mut image_sources = Vec::new();
     let result = if options.graphics_markup == difftexr::GraphicsMarkup::None {
         difftexr::diff(&old_document.text, &new_document.text, options)
     } else {
@@ -686,8 +691,8 @@ fn compare(
                 }
             }
         }
-        image_sources.extend(old.disk_paths(&old_files.dependencies));
-        image_sources.extend(new.disk_paths(&new_files.dependencies));
+        sources.extend(old.disk_paths(&old_files.dependencies));
+        sources.extend(new.disk_paths(&new_files.dependencies));
         let graphics = graphics::Graphics {
             old: old_files.resolutions,
             new: new_files.resolutions,
@@ -696,10 +701,9 @@ fn compare(
         };
         difftexr::diff_with_graphics(&old_document.text, &new_document.text, options, &graphics)
     };
-    // The copies of old images are written before the output that shows them.
-    if let Some(output) = &cli.output
-        && !result.old_images.is_empty()
-    {
+    if let Some(output) = &cli.output {
+        check_output(output, &sources)?;
+        // The copies of old images are written before the output that shows them.
         let dir = directory_of(output).join(OLD_IMAGES_DIR);
         for image in &result.old_images {
             write_old_image(old.files.as_ref(), image, &dir)?;
@@ -712,10 +716,6 @@ fn compare(
             new.label
         );
     }
-    let mut sources = old.disk_paths(&old_document.files);
-    sources.extend(new.disk_paths(&new_document.files));
-    sources.extend(image_sources);
-    let new_files = new.disk_paths(&new_document.files);
     let line_map = match (&cli.output, new_files.is_empty()) {
         (Some(output), false) => Some(LineMap::new(
             &result,
@@ -736,6 +736,55 @@ fn compare(
         sources,
         line_map,
     })
+}
+
+#[derive(Debug)]
+struct OutputConflict {
+    kind: &'static str,
+    path: PathBuf,
+    source: PathBuf,
+}
+
+impl std::fmt::Display for OutputConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} {} is also an input ({})",
+            self.kind,
+            self.path.display(),
+            self.source.display()
+        )
+    }
+}
+
+impl std::error::Error for OutputConflict {}
+
+fn check_output(output: &Path, sources: &[PathBuf]) -> Result<()> {
+    let map_file = map_path(output);
+    let output_paths = [("output", output), ("line map", map_file.as_path())]
+        .map(|(kind, path)| (kind, path, canonical(path), get_file_id(path).ok()));
+    let has_file_ids = output_paths.iter().any(|(_, _, _, id)| id.is_some());
+    for source in sources {
+        let input = canonical(source);
+        // Different names can refer to the same file through hard links.
+        let input_id = if has_file_ids {
+            get_file_id(source).ok()
+        } else {
+            None
+        };
+        if let Some((kind, path, _, _)) = output_paths
+            .iter()
+            .find(|(_, _, dest, id)| *dest == input || id.is_some() && *id == input_id)
+        {
+            return Err(OutputConflict {
+                kind,
+                path: path.to_path_buf(),
+                source: source.clone(),
+            }
+            .into());
+        }
+    }
+    Ok(())
 }
 
 /// Writes the result and, next to it, the line map for `difftexr synctex`
@@ -938,6 +987,7 @@ fn watch(
 
     loop {
         let started = Instant::now();
+        check_output(output, &main_files)?;
         let comparison = match compare(cli, options, old, new) {
             Ok(comparison) => {
                 sources = comparison
@@ -948,6 +998,7 @@ fn watch(
                     .collect();
                 Some(comparison)
             }
+            Err(error) if error.is::<OutputConflict>() => return Err(error),
             Err(error) => {
                 eprintln!("difftexr: {error:#}");
                 None
@@ -1144,8 +1195,8 @@ fn both_forms(path: &Path) -> [PathBuf; 2] {
     [canonical(path), lexical]
 }
 
-/// Returns the canonical form of `path`, or `path` itself if it does not
-/// exist (for example while an editor replaces the file).
+/// Returns the canonical form of `path`, resolving its nearest existing
+/// ancestor if the file is absent.
 fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| {
         // A file that is being replaced may be missing for a moment, and an
