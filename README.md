@@ -26,6 +26,11 @@ with `sha256sum --check --ignore-missing SHA256SUMS`, then unpack it and put
 macOS archives also contain `difftexr-texpresso`, which is described in
 [Live preview with texpresso](#live-preview-with-texpresso).
 
+The Linux binaries run on any distribution with glibc 2.17 or later. The
+macOS binaries are not signed. If macOS refuses to run one that you
+downloaded with a browser, remove its quarantine flag with
+`xattr -d com.apple.quarantine difftexr`.
+
 With Nix (with the `nix-command` and `flakes` features on), on Linux or
 macOS, run a release from the flake, or install it into your profile:
 
