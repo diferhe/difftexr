@@ -122,10 +122,11 @@ pub struct GitRevision {
     /// commit even if a branch moves meanwhile.
     commit: String,
     /// Cached results of reading repository-relative paths from `commit`.
-    /// Because `commit` is an immutable object ID, the contents do not
-    /// change. Git still applies replacement objects (see `git replace`) as
-    /// usual. A replace ref that is added, changed or removed during a
-    /// session is not seen, because each path is read only once.
+    /// Each path is read from git once and keeps that first result. Git
+    /// applies replacement objects (see `git replace`) as usual. So if a
+    /// replace ref is added, changed or removed during a session, paths
+    /// that were already read keep the old result, while a path that is
+    /// read for the first time afterwards can see the change.
     cache: Arc<Mutex<HashMap<String, CachedRead>>>,
 }
 
