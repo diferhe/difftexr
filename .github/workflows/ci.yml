@@ -1,7 +1,7 @@
 # Checks every push to main and every pull request with the same tools as a
 # local run: `nix flake check` builds difftexr, runs its tests, and compiles
 # and round-trips every fixture with the pinned TeX Live. The lint job adds
-# formatting and clippy, which the flake checks do not run.
+# formatting, clippy, and rustdoc.
 name: CI
 
 on:
@@ -30,7 +30,7 @@ jobs:
         run: nix flake check --print-build-logs
 
   lint:
-    name: fmt, clippy, library, and wasm32 checks
+    name: fmt, clippy, rustdoc, library, and wasm32 checks
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -44,6 +44,10 @@ jobs:
         run: nix develop --command cargo clippy --no-default-features --all-targets -- --deny warnings
       - name: Run clippy with all features
         run: nix develop --command cargo clippy --all-targets --all-features -- --deny warnings
+      - name: Check documentation
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: nix develop --command cargo doc --no-deps --all-features
       - name: Run library-only tests
         run: nix develop --command cargo test --no-default-features
       - name: Run tests with all features
@@ -52,3 +56,36 @@ jobs:
         run: nix develop --command cargo clippy --target wasm32-unknown-unknown --no-default-features -- --deny warnings
       - name: Verify wasm32 clock dependency
         run: nix develop --command cargo tree --target wasm32-unknown-unknown --no-default-features -e normal -i web-time | grep '^web-time '
+
+  # Test both feature configurations on Windows and macOS, and check the
+  # oldest supported Rust version for Linux and Windows.
+  platform-tests:
+    name: Tests on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2.8.2
+      - run: cargo test --locked --all-features
+      - run: cargo test --locked --no-default-features
+
+  # Each system builds for itself, because blake3 compiles C code, and for
+  # Windows that needs the MSVC compiler.
+  msrv:
+    name: Rust 1.88 on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: Swatinem/rust-cache@v2.8.2
+      - run: cargo check --locked --all-targets --all-features

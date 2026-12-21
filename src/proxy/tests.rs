@@ -20,12 +20,12 @@ impl Project {
             std::fs::write(path, text).unwrap();
         }
         Self {
-            dir: std::fs::canonicalize(&dir).unwrap(),
+            dir: canonical_for_wire(dir),
         }
     }
 
     fn path(&self, name: &str) -> String {
-        self.dir.join(name).display().to_string()
+        String::from_utf8_lossy(&path_for_tex(&self.dir.join(name))).into_owned()
     }
 
     fn session(&self, old: &[(&str, &str)]) -> Session {

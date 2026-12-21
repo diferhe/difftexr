@@ -10,6 +10,7 @@ mod binary;
 
 pub use binary::{ChildReader, FileError, Probe, hash_reader};
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::ops::Range;
@@ -197,6 +198,10 @@ impl GitRevision {
     /// Returns the path inside the repository that `path` refers to.
     fn repository_path(&self, path: &Path) -> io::Result<String> {
         let joined = if path.is_absolute() {
+            #[cfg(windows)]
+            let ordinary = PathBuf::from(String::from_utf8_lossy(&path_for_tex(path)).into_owned());
+            #[cfg(windows)]
+            let path = ordinary.as_path();
             path.strip_prefix(&self.top).map(Path::to_owned).ok()
         } else {
             Some(self.prefix.join(path))
@@ -270,8 +275,8 @@ impl Files for GitRevision {
     }
 
     fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError> {
-        let id = self.blobs(&[path]).remove(0)?;
-        Ok(Box::new(binary::open_blob(&self.top, &id)?))
+        let name = self.blobs(&[path]).remove(0)?;
+        Ok(Box::new(binary::open_blob(&self.top, &name)?))
     }
 
     fn probe(&self, paths: &[&Path]) -> Vec<Probe> {
@@ -279,32 +284,20 @@ impl Files for GitRevision {
     }
 
     fn digests(&self, paths: &[&Path]) -> Vec<Result<[u8; 32], String>> {
-        let blobs = self.blobs(paths);
-        let ids: Vec<String> = blobs
-            .iter()
-            .filter_map(|b| b.as_ref().ok().cloned())
-            .collect();
-        // All blobs come from one run of git.
-        let mut hashed = match binary::hash_blobs(&self.top, &ids) {
-            Ok(digests) => Ok(digests.into_iter()),
-            Err(error) => Err(error.to_string()),
-        };
-        blobs
+        self.blobs(paths)
             .into_iter()
-            .map(|blob| match (blob, &mut hashed) {
-                (Err(error), _) => Err(error.to_string()),
-                (Ok(_), Ok(digests)) => digests
-                    .next()
-                    .ok_or_else(|| "git printed too few blobs".to_owned()),
-                (Ok(_), Err(message)) => Err(message.clone()),
+            .map(|blob| {
+                let name = blob.map_err(|e| e.to_string())?;
+                let mut reader = binary::open_blob(&self.top, &name).map_err(|e| e.to_string())?;
+                hash_reader(&mut reader).map_err(|e| e.to_string())
             })
             .collect()
     }
 }
 
 impl GitRevision {
-    /// Finds the blob of each path in the commit, asking git about all of
-    /// them at once.
+    /// Finds the commit-qualified name of each blob, asking git about all
+    /// paths at once.
     fn blobs(&self, paths: &[&Path]) -> Vec<Result<String, FileError>> {
         let mut results: Vec<Result<String, FileError>> = Vec::with_capacity(paths.len());
         let mut asked = Vec::new();
@@ -345,11 +338,11 @@ impl GitRevision {
         let mut missing = Vec::new();
         for ((index, path), entry) in asked.iter().zip(entries) {
             results[*index] = match entry {
-                binary::Entry::Object { mode, kind, id } => match (mode.as_str(), kind.as_str()) {
+                binary::Entry::Object { mode, kind } => match (mode.as_str(), kind.as_str()) {
                     ("120000", _) => Err(FileError::Unsupported(format!(
                         "{path} is a symbolic link in git"
                     ))),
-                    (_, "blob") => Ok(id),
+                    (_, "blob") => Ok(name(path)),
                     (_, "tree") => Err(FileError::Unsupported(format!("{path} is a directory"))),
                     _ => Err(FileError::Unsupported(format!("{path} is a submodule"))),
                 },
@@ -456,17 +449,10 @@ fn failed(message: &str) -> FileError {
 /// Runs git in `dir` and returns its output.
 fn git(dir: &Path, args: &[&str]) -> io::Result<String> {
     let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
+        .current_dir(dir)
         .args(args)
         .output()
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                io::Error::new(io::ErrorKind::NotFound, "cannot run git; is it installed?")
-            } else {
-                error
-            }
-        })?;
+        .map_err(|error| git_start_error(dir, error))?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr);
         return Err(io::Error::new(
@@ -478,6 +464,27 @@ fn git(dir: &Path, args: &[&str]) -> io::Result<String> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "git printed invalid UTF-8"))
 }
 
+fn git_start_error(dir: &Path, error: io::Error) -> io::Error {
+    let dir_error = match std::fs::metadata(dir) {
+        Ok(metadata) if metadata.is_dir() => {
+            return if error.kind() == io::ErrorKind::NotFound {
+                io::Error::new(io::ErrorKind::NotFound, "cannot find the git executable")
+            } else {
+                error
+            };
+        }
+        Ok(_) => io::Error::from(io::ErrorKind::NotADirectory),
+        Err(error) => error,
+    };
+    io::Error::new(
+        dir_error.kind(),
+        format!(
+            "cannot run git in {}: {dir_error}",
+            String::from_utf8_lossy(&path_for_tex(dir))
+        ),
+    )
+}
+
 /// Returns whether `dir` lies inside a git work tree.
 pub fn is_git_work_tree(dir: &Path) -> bool {
     git_line(dir, &["rev-parse", "--is-inside-work-tree"]).is_ok_and(|answer| answer == "true")
@@ -487,6 +494,10 @@ pub fn is_git_work_tree(dir: &Path) -> bool {
 /// whitespace is kept, because a path may end in a space.
 fn git_line(dir: &Path, args: &[&str]) -> io::Result<String> {
     let output = git(dir, args)?;
+    #[cfg(windows)]
+    if let Some(line) = output.strip_suffix("\r\n") {
+        return Ok(line.to_owned());
+    }
     Ok(output.strip_suffix('\n').unwrap_or(&output).to_owned())
 }
 
@@ -513,6 +524,39 @@ pub fn directory_of(path: &Path) -> PathBuf {
         Some(dir) if !dir.as_os_str().is_empty() => dir.to_owned(),
         _ => PathBuf::from("."),
     }
+}
+
+/// Formats a path for TeX tools. Windows drive and share paths use forward
+/// slashes without the verbatim prefix that canonicalization adds.
+pub(crate) fn path_for_tex(path: &Path) -> Cow<'_, [u8]> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+
+        let (prefix, rest): (&[u8], _) = match path.components().next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::VerbatimDisk(_) => (b"", &bytes[4..]),
+                Prefix::VerbatimUNC(..) => (b"//", &bytes[8..]),
+                Prefix::Verbatim(_) | Prefix::DeviceNS(_) => return Cow::Borrowed(bytes),
+                _ => (b"", bytes),
+            },
+            _ => (b"", bytes),
+        };
+        if !prefix.is_empty() || rest.contains(&b'\\') {
+            Cow::Owned(
+                prefix
+                    .iter()
+                    .copied()
+                    .chain(rest.iter().map(|&b| if b == b'\\' { b'/' } else { b }))
+                    .collect(),
+            )
+        } else {
+            Cow::Borrowed(rest)
+        }
+    }
+    #[cfg(not(windows))]
+    Cow::Borrowed(bytes)
 }
 
 /// Resolves `.` and `..` where possible and keeps a leading `..`, so that
@@ -651,8 +695,9 @@ pub(crate) fn line_at(starts: &[usize], offset: usize) -> usize {
 
 /// Reads the main file and, if `inline` is set, replaces `\input`,
 /// `\include` and `\subfile` with the contents of the files they name.
+/// Converts CRLF line endings to LF in every file it reads.
 pub fn read(files: &dyn Files, main: &Path, inline: bool) -> io::Result<Flattened> {
-    let text = files.read(main)?;
+    let text = read_tex(files, main)?;
     let mut flattener = Flattener {
         files,
         result: Flattened {
@@ -684,6 +729,15 @@ pub fn read(files: &dyn Files, main: &Path, inline: bool) -> io::Result<Flattene
         }
     }
     Ok(flattener.result)
+}
+
+fn read_tex(files: &dyn Files, path: &Path) -> io::Result<String> {
+    let text = files.read(path)?;
+    if text.contains("\r\n") {
+        Ok(text.replace("\r\n", "\n"))
+    } else {
+        Ok(text)
+    }
 }
 
 /// The maximum number of files that can be nested when inlining.
@@ -863,7 +917,7 @@ impl Flattener<'_> {
         base: &Path,
     ) -> Option<(PathBuf, String)> {
         for path in include_paths(kind, name, base) {
-            match self.files.read(&path) {
+            match read_tex(self.files, &path) {
                 Ok(text) => return Some((path, text)),
                 Err(error) => {
                     self.result.include_candidates.push(path);
@@ -1156,11 +1210,11 @@ mod tests {
         ]);
         let line_of = |needle: &str| {
             let (file, line) = result.locate(result.text.find(needle).unwrap());
-            (result.files[file].to_str().unwrap().to_owned(), line)
+            (result.files[file].as_path(), line)
         };
-        assert_eq!(line_of("a"), ("main.tex".to_owned(), 1));
-        assert_eq!(line_of("x2"), ("ch/x.tex".to_owned(), 2));
-        assert_eq!(line_of("c"), ("main.tex".to_owned(), 3));
+        assert_eq!(line_of("a"), (Path::new("main.tex"), 1));
+        assert_eq!(line_of("x2"), (Path::new("ch/x.tex"), 2));
+        assert_eq!(line_of("c"), (Path::new("main.tex"), 3));
     }
 
     #[test]
@@ -1363,6 +1417,19 @@ mod tests {
         assert_eq!(tidy(Path::new("a/../../x")), PathBuf::from("../x"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn tex_paths_use_forward_slashes_for_drives_and_shares() {
+        assert_eq!(
+            path_for_tex(Path::new(r"\\?\C:\work\main.tex")).as_ref(),
+            b"C:/work/main.tex"
+        );
+        assert_eq!(
+            path_for_tex(Path::new(r"\\?\UNC\server\share\main.tex")).as_ref(),
+            b"//server/share/main.tex"
+        );
+    }
+
     #[test]
     fn git_revision_caches_reads_and_missing_paths() {
         let dir =
@@ -1429,8 +1496,11 @@ mod tests {
         let image = [0x89, b'P', b'N', b'G', 0, 0xff, 0xfe, b'\n'];
         std::fs::write(dir.join("doc/fig/a.png"), image).unwrap();
         std::fs::write(dir.join("doc/main.tex"), "x").unwrap();
-        std::os::unix::fs::symlink("a.png", dir.join("doc/fig/link.png")).unwrap();
-        std::os::unix::fs::symlink("fig", dir.join("doc/figlink")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("a.png", dir.join("doc/fig/link.png")).unwrap();
+            std::os::unix::fs::symlink("fig", dir.join("doc/figlink")).unwrap();
+        }
         // A repository inside the repository becomes a submodule entry.
         std::fs::create_dir_all(dir.join("doc/sub")).unwrap();
         run_git(&dir.join("doc/sub"), &["init", "-q"]);
@@ -1444,11 +1514,18 @@ mod tests {
         let rev = GitRevision::open(&dir.join("doc"), "HEAD").unwrap();
         let open = |path: &str| rev.open_binary(Path::new(path));
         assert_eq!(read_all(open("fig/a.png").unwrap()).unwrap(), image);
+        let absolute = std::fs::canonicalize(dir.join("doc/fig/a.png")).unwrap();
+        assert_eq!(
+            read_all(rev.open_binary(&absolute).unwrap()).unwrap(),
+            image
+        );
         assert!(matches!(open("fig/none.png"), Err(FileError::NotFound)));
         assert!(matches!(open("none/none.png"), Err(FileError::NotFound)));
         assert!(matches!(open("main.tex/x.png"), Err(FileError::NotFound)));
         for unsupported in [
+            #[cfg(unix)]
             "fig/link.png",
+            #[cfg(unix)]
             "figlink/a.png",
             "sub",
             "sub/b.png",
@@ -1466,7 +1543,53 @@ mod tests {
         // Without the repository, git fails. That is a read error, not a
         // missing file.
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(matches!(open("fig/a.png"), Err(FileError::Read(_))));
+        let Err(FileError::Read(error)) = open("fig/a.png") else {
+            panic!("a missing repository should give a read error");
+        };
+        assert!(error.to_string().contains("cannot run git in "), "{error}");
+        let error = git(&dir, &["rev-parse", "HEAD"]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(error.to_string().contains("cannot run git in "), "{error}");
+    }
+
+    #[test]
+    fn git_image_reads_and_digests_use_checkout_line_endings() {
+        let dir = std::env::temp_dir().join(format!(
+            "difftexr-git-image-filters-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = Path::new("figure with spaces.eps");
+        let checkout = b"%!PS\r\nshowpage\r\n";
+        std::fs::write(dir.join(".gitattributes"), "*.eps text\n").unwrap();
+        std::fs::write(dir.join(path), checkout).unwrap();
+        run_git(&dir, &["init", "-q"]);
+        run_git(&dir, &["config", "core.autocrlf", "true"]);
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-qm", "init"]);
+
+        assert_eq!(
+            git(&dir, &["show", "HEAD:figure with spaces.eps"]).unwrap(),
+            "%!PS\nshowpage\n"
+        );
+        let revision = GitRevision::open(&dir, "HEAD").unwrap();
+        assert_eq!(
+            read_all(revision.open_binary(path).unwrap()).unwrap(),
+            checkout
+        );
+        let disk = Disk::new(&dir);
+        let expected = disk.digests(&[path])[0].clone().unwrap();
+        let digests = revision.digests(&[path, Path::new("missing.eps"), path]);
+        assert_eq!(
+            digests,
+            [
+                Ok(expected),
+                Err("the file does not exist".into()),
+                Ok(expected)
+            ]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1492,24 +1615,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("fig")).unwrap();
         std::fs::write(dir.join("fig/a.png"), "a").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink("fig", dir.join("link")).unwrap();
         run_git(&dir, &["init", "-q"]);
         run_git(&dir, &["add", "-A"]);
         run_git(&dir, &["commit", "-qm", "first"]);
         let rev = GitRevision::open(&dir, "HEAD").unwrap();
 
-        let probes = rev.probe(&[
-            Path::new("fig/a.png"),
-            Path::new("fig/none.png"),
+        assert_eq!(
+            rev.probe(&[Path::new("fig/a.png"), Path::new("fig/none.png")]),
+            [Probe::File, Probe::Missing]
+        );
+        let unsupported = rev.probe(&[
+            #[cfg(unix)]
             Path::new("link/a.png"),
             Path::new("fig/../fig/a.png"),
             Path::new("../outside.png"),
         ]);
-        assert_eq!(probes[0], Probe::File);
-        assert_eq!(probes[1], Probe::Missing);
-        assert!(matches!(probes[2], Probe::Unsupported(_)));
-        assert!(matches!(probes[3], Probe::Unsupported(_)));
-        assert!(matches!(probes[4], Probe::Unsupported(_)));
+        assert!(
+            unsupported
+                .iter()
+                .all(|probe| matches!(probe, Probe::Unsupported(_)))
+        );
 
         // A path with hundreds of missing directories makes git answer
         // hundreds of questions about them. That must not block.
@@ -1535,6 +1662,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_disk_does_not_open_pipes_or_devices() {
         let dir =
