@@ -20,8 +20,7 @@
 //!   streams are translated back to the real text when the proxy can tell
 //!   which tracked file TeX was reading.
 //!
-//! [`Session`] holds this logic without any input or output, so that it can
-//! be tested on its own.
+//! The proxy's session logic can be tested independently of input and output.
 
 mod buffer;
 mod log;
@@ -34,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::project::{self, Disk, Files, directory_of, line_at, line_starts, tidy};
+use crate::project::{self, Disk, Files, directory_of, line_at, line_starts, path_for_tex, tidy};
 use crate::{Options, align::Budget, diff_with_budget};
 use buffer::Buffer;
 use wire::{Format, Value};
@@ -107,7 +106,7 @@ impl Session {
     /// are resolved.
     fn new(root: &Path, old: Box<dyn Files>, options: Options, format: Format) -> Self {
         // texpresso resolves symbolic links in the whole root path.
-        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+        let root = canonical_for_wire(root.to_owned());
         let root_dir = directory_of(&root);
         let root_name = root.file_name().map_or_else(PathBuf::new, PathBuf::from);
         Self {
@@ -140,10 +139,7 @@ impl Session {
 
     /// Sets the directories that texpresso gets with `-I`.
     fn set_include_dirs(&mut self, dirs: Vec<PathBuf>) {
-        self.include_dirs = dirs
-            .into_iter()
-            .map(|dir| std::fs::canonicalize(&dir).unwrap_or(dir))
-            .collect();
+        self.include_dirs = dirs.into_iter().map(canonical_for_wire).collect();
     }
 
     /// Starts tracking the root document and the files that it includes,
@@ -588,7 +584,7 @@ impl Session {
     /// with `relative`, without resolving `..`. texpresso accepts such
     /// absolute names, but not relative ones.
     fn wire_name(&self, relative: &Path) -> String {
-        self.root_dir.join(relative).display().to_string()
+        String::from_utf8_lossy(&path_for_tex(&self.root_dir.join(relative))).into_owned()
     }
 
     /// Returns the identity of the file named `name` in a message: its path
@@ -600,6 +596,8 @@ impl Session {
         let path = Path::new(name);
         let relative = if path.is_absolute() {
             relative_to(path, &self.root_dir)?
+        } else if path.has_root() {
+            return None;
         } else {
             path.to_owned()
         };
@@ -729,6 +727,13 @@ fn real_lines(result: &crate::Diff, new: &str) -> Vec<usize> {
         .into_iter()
         .map(|source| line_at(&new_starts, source))
         .collect()
+}
+
+fn canonical_for_wire(path: PathBuf) -> PathBuf {
+    let path = std::fs::canonicalize(&path).unwrap_or(path);
+    #[cfg(windows)]
+    let path = PathBuf::from(String::from_utf8_lossy(&path_for_tex(&path)).into_owned());
+    path
 }
 
 /// Returns `path` relative to `base`, with `..` where `path` lies outside

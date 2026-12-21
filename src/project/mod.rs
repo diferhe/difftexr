@@ -10,6 +10,7 @@ mod binary;
 
 pub use binary::{ChildReader, FileError, Probe, hash_reader};
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::ops::Range;
@@ -26,6 +27,11 @@ use crate::parse::{self, Arg, ArgKind, Node, NodeKind};
 pub trait Files {
     /// Reads a text file.
     fn read(&self, path: &Path) -> io::Result<String>;
+
+    /// Reads an included file whose text is only used to find more includes.
+    fn read_skipped(&self, path: &Path) -> Option<String> {
+        self.read(path).ok()
+    }
 
     /// Opens a file as bytes, such as an image, and streams it.
     fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError>;
@@ -75,6 +81,14 @@ impl Files for Disk {
                 format!("{} is not valid UTF-8", path.display()),
             )
         })
+    }
+
+    fn read_skipped(&self, path: &Path) -> Option<String> {
+        // The check in open_binary keeps this scan from opening pipes or devices.
+        let mut reader = self.open_binary(path).ok()?;
+        let mut text = String::new();
+        reader.read_to_string(&mut text).ok()?;
+        Some(text)
     }
 
     fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError> {
@@ -188,6 +202,10 @@ impl GitRevision {
     /// Returns the path inside the repository that `path` refers to.
     fn repository_path(&self, path: &Path) -> io::Result<String> {
         let joined = if path.is_absolute() {
+            #[cfg(windows)]
+            let ordinary = PathBuf::from(String::from_utf8_lossy(&path_for_tex(path)).into_owned());
+            #[cfg(windows)]
+            let path = ordinary.as_path();
             path.strip_prefix(&self.top).map(Path::to_owned).ok()
         } else {
             Some(self.prefix.join(path))
@@ -289,8 +307,8 @@ impl Files for GitRevision {
     }
 
     fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError> {
-        let id = self.blobs(&[path]).remove(0)?;
-        Ok(Box::new(binary::open_blob(&self.top, &id)?))
+        let name = self.blobs(&[path]).remove(0)?;
+        Ok(Box::new(binary::open_blob(&self.top, &name)?))
     }
 
     fn probe(&self, paths: &[&Path]) -> Vec<Probe> {
@@ -298,32 +316,20 @@ impl Files for GitRevision {
     }
 
     fn digests(&self, paths: &[&Path]) -> Vec<Result<[u8; 32], String>> {
-        let blobs = self.blobs(paths);
-        let ids: Vec<String> = blobs
-            .iter()
-            .filter_map(|b| b.as_ref().ok().cloned())
-            .collect();
-        // All blobs come from one run of git.
-        let mut hashed = match binary::hash_blobs(&self.top, &ids) {
-            Ok(digests) => Ok(digests.into_iter()),
-            Err(error) => Err(error.to_string()),
-        };
-        blobs
+        self.blobs(paths)
             .into_iter()
-            .map(|blob| match (blob, &mut hashed) {
-                (Err(error), _) => Err(error.to_string()),
-                (Ok(_), Ok(digests)) => digests
-                    .next()
-                    .ok_or_else(|| "git printed too few blobs".to_owned()),
-                (Ok(_), Err(message)) => Err(message.clone()),
+            .map(|blob| {
+                let name = blob.map_err(|e| e.to_string())?;
+                let mut reader = binary::open_blob(&self.top, &name).map_err(|e| e.to_string())?;
+                hash_reader(&mut reader).map_err(|e| e.to_string())
             })
             .collect()
     }
 }
 
 impl GitRevision {
-    /// Finds the blob of each path in the commit, asking git about all of
-    /// them at once.
+    /// Finds the commit-qualified name of each blob, asking git about all
+    /// paths at once.
     fn blobs(&self, paths: &[&Path]) -> Vec<Result<String, FileError>> {
         let mut results: Vec<Result<String, FileError>> = Vec::with_capacity(paths.len());
         let mut asked = Vec::new();
@@ -364,11 +370,11 @@ impl GitRevision {
         let mut missing = Vec::new();
         for ((index, path), entry) in asked.iter().zip(entries) {
             results[*index] = match entry {
-                binary::Entry::Object { mode, kind, id } => match (mode.as_str(), kind.as_str()) {
+                binary::Entry::Object { mode, kind } => match (mode.as_str(), kind.as_str()) {
                     ("120000", _) => Err(FileError::Unsupported(format!(
                         "{path} is a symbolic link in git"
                     ))),
-                    (_, "blob") => Ok(id),
+                    (_, "blob") => Ok(name(path)),
                     (_, "tree") => Err(FileError::Unsupported(format!("{path} is a directory"))),
                     _ => Err(FileError::Unsupported(format!("{path} is a submodule"))),
                 },
@@ -481,8 +487,7 @@ pub(super) fn git_command(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .arg("--literal-pathspecs")
-        .arg("-C")
-        .arg(dir)
+        .current_dir(dir)
         // Git refuses literal paths together with any of these settings.
         .env_remove("GIT_GLOB_PATHSPECS")
         .env_remove("GIT_NOGLOB_PATHSPECS")
@@ -498,21 +503,39 @@ pub(super) fn git_command(dir: &Path) -> Command {
 /// Output that is not UTF-8 is an error of kind
 /// [`io::ErrorKind::InvalidData`].
 fn git(dir: &Path, args: &[&str]) -> io::Result<String> {
-    let output = git_command(dir).args(args).output().map_err(|error| {
-        // A missing git program does not mean that a file is missing,
-        // so this error must not have the kind `NotFound`.
-        if error.kind() == io::ErrorKind::NotFound {
-            io::Error::other("cannot run git; is it installed?")
-        } else {
-            error
-        }
-    })?;
+    let output = git_command(dir)
+        .args(args)
+        .output()
+        .map_err(|error| git_start_error(dir, error))?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr);
         return Err(io::Error::other(message.trim().to_owned()));
     }
     String::from_utf8(output.stdout)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "git printed invalid UTF-8"))
+}
+
+/// Explains why git could not be started in `dir`.
+///
+/// The error never has the kind [`io::ErrorKind::NotFound`]. That kind means
+/// that a file is missing from a version, and a missing git program or a
+/// missing directory says nothing about that.
+fn git_start_error(dir: &Path, error: io::Error) -> io::Error {
+    let dir_error = match std::fs::metadata(dir) {
+        Ok(metadata) if metadata.is_dir() => {
+            return if error.kind() == io::ErrorKind::NotFound {
+                io::Error::other("cannot find the git executable")
+            } else {
+                error
+            };
+        }
+        Ok(_) => io::Error::from(io::ErrorKind::NotADirectory),
+        Err(error) => error,
+    };
+    io::Error::other(format!(
+        "cannot run git in {}: {dir_error}",
+        String::from_utf8_lossy(&path_for_tex(dir))
+    ))
 }
 
 /// Returns whether `dir` lies inside a git work tree.
@@ -524,6 +547,10 @@ pub fn is_git_work_tree(dir: &Path) -> bool {
 /// whitespace is kept, because a path may end in a space.
 fn git_line(dir: &Path, args: &[&str]) -> io::Result<String> {
     let output = git(dir, args)?;
+    #[cfg(windows)]
+    if let Some(line) = output.strip_suffix("\r\n") {
+        return Ok(line.to_owned());
+    }
     Ok(output.strip_suffix('\n').unwrap_or(&output).to_owned())
 }
 
@@ -552,6 +579,39 @@ pub fn directory_of(path: &Path) -> PathBuf {
     }
 }
 
+/// Formats a path for TeX tools. Windows drive and share paths use forward
+/// slashes without the verbatim prefix that canonicalization adds.
+pub(crate) fn path_for_tex(path: &Path) -> Cow<'_, [u8]> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+
+        let (prefix, rest): (&[u8], _) = match path.components().next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::VerbatimDisk(_) => (b"", &bytes[4..]),
+                Prefix::VerbatimUNC(..) => (b"//", &bytes[8..]),
+                Prefix::Verbatim(_) | Prefix::DeviceNS(_) => return Cow::Borrowed(bytes),
+                _ => (b"", bytes),
+            },
+            _ => (b"", bytes),
+        };
+        if !prefix.is_empty() || rest.contains(&b'\\') {
+            Cow::Owned(
+                prefix
+                    .iter()
+                    .copied()
+                    .chain(rest.iter().map(|&b| if b == b'\\' { b'/' } else { b }))
+                    .collect(),
+            )
+        } else {
+            Cow::Borrowed(rest)
+        }
+    }
+    #[cfg(not(windows))]
+    Cow::Borrowed(bytes)
+}
+
 /// Resolves `.` and `..` where possible and keeps a leading `..`, so that
 /// two names for the same file compare equal.
 pub(crate) fn tidy(path: &Path) -> PathBuf {
@@ -572,8 +632,14 @@ pub(crate) fn tidy(path: &Path) -> PathBuf {
 #[derive(Debug, Clone, Default)]
 pub struct Flattened {
     pub text: String,
-    /// Every file that was read, the main file first.
+    /// The main file followed by the files read for inlining.
     pub files: Vec<PathBuf>,
+    /// Include paths that were tried but could not be read. They may exist.
+    pub include_candidates: Vec<PathBuf>,
+    /// Paths of skipped includes and their nested includes, including candidates
+    /// that do not exist. They are protected from being overwritten and may
+    /// overlap `files`.
+    pub skipped_includes: Vec<PathBuf>,
     /// Problems that did not stop the flattening, such as a missing file.
     /// The command that names such a file is left as it is.
     pub warnings: Vec<String>,
@@ -682,8 +748,9 @@ pub(crate) fn line_at(starts: &[usize], offset: usize) -> usize {
 
 /// Reads the main file and, if `inline` is set, replaces `\input`,
 /// `\include` and `\subfile` with the contents of the files they name.
+/// Converts CRLF line endings to LF in every file it reads.
 pub fn read(files: &dyn Files, main: &Path, inline: bool) -> io::Result<Flattened> {
-    let text = files.read(main)?;
+    let text = read_tex(files, main)?;
     let mut flattener = Flattener {
         files,
         result: Flattened {
@@ -697,6 +764,7 @@ pub fn read(files: &dyn Files, main: &Path, inline: bool) -> io::Result<Flattene
     let piece = if inline {
         flattener.expand(&text, Path::new(""), 0)
     } else {
+        flattener.scan_skipped_includes(&text, Path::new(""));
         let mut piece = Piece::default();
         piece.copy(&text, 0, 0);
         piece
@@ -716,13 +784,22 @@ pub fn read(files: &dyn Files, main: &Path, inline: bool) -> io::Result<Flattene
     Ok(flattener.result)
 }
 
-/// The deepest nesting of included files that is followed.
+fn read_tex(files: &dyn Files, path: &Path) -> io::Result<String> {
+    let text = files.read(path)?;
+    if text.contains("\r\n") {
+        Ok(text.replace("\r\n", "\n"))
+    } else {
+        Ok(text)
+    }
+}
+
+/// The maximum number of files that can be nested when inlining.
 const MAX_DEPTH: usize = 32;
 
 struct Flattener<'f> {
     files: &'f dyn Files,
     result: Flattened,
-    /// The files being expanded, outermost first, to detect cycles.
+    /// The files being expanded or scanned, outermost first, to detect cycles.
     stack: Vec<PathBuf>,
     /// The names in the last `\includeonly` so far, without `.tex`.
     include_only: Option<HashSet<String>>,
@@ -739,14 +816,13 @@ enum Found {
     EndInput,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Inclusion {
     Input,
     Include,
     Subfile,
-    /// `\import` and similar commands from the import package, which are
-    /// not supported.
-    Import,
+    Import(PathBuf),
+    SubImport(PathBuf),
 }
 
 impl Flattener<'_> {
@@ -782,7 +858,7 @@ impl Flattener<'_> {
                 Found::Inclusion { kind, name } => {
                     let rest_of_line = text[span.end..].split('\n').next().unwrap_or("");
                     let line_ends = rest_of_line.trim().is_empty();
-                    match self.included(kind, &name, base, line_ends) {
+                    match self.included(&kind, &name, base, line_ends) {
                         Some(contents) => out.append(contents),
                         None => out.copy(&text[span.clone()], file, offset + span.start),
                     }
@@ -798,23 +874,26 @@ impl Flattener<'_> {
     /// follows the command on its line.
     fn included(
         &mut self,
-        kind: Inclusion,
+        kind: &Inclusion,
         name: &str,
         base: &Path,
         line_ends: bool,
     ) -> Option<Piece> {
-        if kind == Inclusion::Import {
+        if let Inclusion::Import(directory) | Inclusion::SubImport(directory) = kind {
+            self.skip_include(kind, name, base);
             self.warn(format!(
-                "\\import and similar commands are not inlined ({name})"
+                "\\import and similar commands are not inlined ({})",
+                directory.join(name).display()
             ));
             return None;
         }
-        if kind == Inclusion::Include
+        if *kind == Inclusion::Include
             && self
                 .include_only
                 .as_ref()
                 .is_some_and(|only| !only.contains(without_tex(name)))
         {
+            self.skip_include(kind, name, base);
             // LaTeX starts a new page for a file that \includeonly leaves
             // out. The braces end the command name before a following letter.
             let mut piece = Piece::default();
@@ -822,14 +901,16 @@ impl Flattener<'_> {
             return Some(piece);
         }
         if self.stack.len() >= MAX_DEPTH {
-            self.warn(format!("{name} is nested too deeply; it is not inlined"));
+            self.skip_include(kind, name, base);
+            self.warn(format!("{name} is nested too deeply to be inlined"));
             return None;
         }
 
         let (path, text) = self.find_file(kind, name, base)?;
         if self.stack.contains(&path) {
+            self.result.skipped_includes.push(path.clone());
             self.warn(format!(
-                "{} includes itself; it is not inlined again",
+                "{} includes itself and is not inlined again",
                 path.display()
             ));
             return None;
@@ -865,7 +946,7 @@ impl Flattener<'_> {
         for range in &mut contents.relocated {
             range.end = range.end.min(end);
         }
-        if kind == Inclusion::Subfile && !base.as_os_str().is_empty() {
+        if *kind == Inclusion::Subfile && !base.as_os_str().is_empty() {
             contents.relocated.push(0..end);
         }
         Some(match kind {
@@ -882,27 +963,65 @@ impl Flattener<'_> {
 
     /// Reads the file that `name` refers to, trying the names that LaTeX
     /// would try.
-    fn find_file(&mut self, kind: Inclusion, name: &str, base: &Path) -> Option<(PathBuf, String)> {
-        let mut candidates = Vec::new();
-        if !name.ends_with(".tex") {
-            candidates.push(format!("{name}.tex"));
-        }
-        if kind != Inclusion::Include || name.ends_with(".tex") {
-            candidates.push(name.to_owned());
-        }
-        for candidate in &candidates {
-            let path = tidy(&base.join(candidate));
-            match self.files.read(&path) {
+    fn find_file(
+        &mut self,
+        kind: &Inclusion,
+        name: &str,
+        base: &Path,
+    ) -> Option<(PathBuf, String)> {
+        for path in include_paths(kind, name, base) {
+            match read_tex(self.files, &path) {
                 Ok(text) => return Some((path, text)),
-                Err(error) if error.kind() == io::ErrorKind::Unsupported => {
-                    self.warn(format!("{error}; {name} is not inlined"));
-                    return None;
+                Err(error) => {
+                    self.result.include_candidates.push(path);
+                    if error.kind() == io::ErrorKind::Unsupported {
+                        self.warn(format!("{error}; {name} is not inlined"));
+                        return None;
+                    }
                 }
-                Err(_) => {}
             }
         }
         self.warn(format!("cannot read {name}; it is not inlined"));
         None
+    }
+
+    fn skip_include(&mut self, kind: &Inclusion, name: &str, base: &Path) {
+        let lookup = match kind {
+            Inclusion::Import(directory) => directory.clone(),
+            Inclusion::SubImport(directory) => self
+                .stack
+                .last()
+                .unwrap()
+                .parent()
+                .unwrap_or(base)
+                .join(directory),
+            _ => base.to_owned(),
+        };
+        for path in include_paths(kind, name, &lookup) {
+            self.result.skipped_includes.push(path.clone());
+            // Read the file at the inlining limit and record its immediate
+            // includes before stopping the scan.
+            if self.stack.len() > MAX_DEPTH || self.stack.contains(&path) {
+                continue;
+            }
+            if let Some(text) = self.files.read_skipped(&path) {
+                let base = match kind {
+                    Inclusion::Subfile => path.parent().unwrap_or(base),
+                    _ => &lookup,
+                };
+                self.stack.push(path.clone());
+                self.scan_skipped_includes(&text, base);
+                self.stack.pop();
+            }
+        }
+    }
+
+    fn scan_skipped_includes(&mut self, text: &str, base: &Path) {
+        for (_, found) in find(text) {
+            if let Found::Inclusion { kind, name } = found {
+                self.skip_include(&kind, &name, base);
+            }
+        }
     }
 
     fn warn(&mut self, message: String) {
@@ -910,6 +1029,13 @@ impl Flattener<'_> {
             self.result.warnings.push(message);
         }
     }
+}
+
+fn include_paths(kind: &Inclusion, name: &str, base: &Path) -> impl Iterator<Item = PathBuf> {
+    let has_tex = name.ends_with(".tex");
+    let with_tex = (!has_tex).then(|| base.join(format!("{name}.tex")));
+    let as_written = (*kind != Inclusion::Include || has_tex).then(|| base.join(name));
+    with_tex.into_iter().chain(as_written).map(|p| tidy(&p))
 }
 
 fn without_tex(name: &str) -> &str {
@@ -1014,12 +1140,17 @@ fn walk(text: &str, nodes: &[Node], found: &mut Vec<(Range<usize>, Found)>) {
 /// together with the source range that it covers.
 fn special_command(text: &str, node: &Node) -> Option<(Range<usize>, Found)> {
     let command = node.as_command()?;
+    let mut required = command.args.iter().filter(|a| a.kind == ArgKind::Required);
+    let mut directory = || {
+        let name = argument_text(text, required.next()?)?;
+        (!name.contains('#')).then(|| PathBuf::from(name))
+    };
     let kind = match command.name.as_str() {
         "input" => Inclusion::Input,
         "include" => Inclusion::Include,
         "subfile" => Inclusion::Subfile,
-        "import" | "subimport" | "inputfrom" | "includefrom" | "subinputfrom"
-        | "subincludefrom" => Inclusion::Import,
+        "import" | "inputfrom" | "includefrom" => Inclusion::Import(directory()?),
+        "subimport" | "subinputfrom" | "subincludefrom" => Inclusion::SubImport(directory()?),
         "includeonly" => {
             let names = argument_text(text, command.args.first()?)?;
             let names = names.split(',').map(|n| n.trim().to_owned()).collect();
@@ -1028,8 +1159,7 @@ fn special_command(text: &str, node: &Node) -> Option<(Range<usize>, Found)> {
         "endinput" => return Some((node.span.clone(), Found::EndInput)),
         _ => return None,
     };
-    let required = command.args.iter().find(|a| a.kind == ArgKind::Required);
-    let (span, name) = match required {
+    let (span, name) = match required.next() {
         Some(arg) => (node.span.clone(), argument_text(text, arg)?),
         // `\input name`: TeX reads the file name up to the next space.
         None if kind == Inclusion::Input => {
@@ -1133,11 +1263,11 @@ mod tests {
         ]);
         let line_of = |needle: &str| {
             let (file, line) = result.locate(result.text.find(needle).unwrap());
-            (result.files[file].to_str().unwrap().to_owned(), line)
+            (result.files[file].as_path(), line)
         };
-        assert_eq!(line_of("a"), ("main.tex".to_owned(), 1));
-        assert_eq!(line_of("x2"), ("ch/x.tex".to_owned(), 2));
-        assert_eq!(line_of("c"), ("main.tex".to_owned(), 3));
+        assert_eq!(line_of("a"), (Path::new("main.tex"), 1));
+        assert_eq!(line_of("x2"), (Path::new("ch/x.tex"), 2));
+        assert_eq!(line_of("c"), (Path::new("main.tex"), 3));
     }
 
     #[test]
@@ -1150,6 +1280,16 @@ mod tests {
         assert_eq!(
             result.files,
             [PathBuf::from("main.tex"), PathBuf::from("part.tex")]
+        );
+    }
+
+    #[test]
+    fn records_unread_include_paths_without_adding_them_to_the_line_map() {
+        let result = flatten(&[("main.tex", "\\input{ch/intro}\n\\include{ch/ending}\n")]);
+        assert_eq!(result.files, [PathBuf::from("main.tex")]);
+        assert_eq!(
+            result.include_candidates,
+            ["ch/intro.tex", "ch/intro", "ch/ending.tex"].map(PathBuf::from)
         );
     }
 
@@ -1232,17 +1372,45 @@ mod tests {
 
     #[test]
     fn include_adds_page_breaks_and_respects_the_last_includeonly() {
+        let result = flatten(&[
+            (
+                "main.tex",
+                "\\includeonly{b}\\includeonly{a}\n\\include{a.tex}\\include{b}Text",
+            ),
+            ("a.tex", "A\n"),
+            ("b.tex", "B\n\\input{nested}\n\\input{b.tex}"),
+        ]);
         assert_eq!(
-            text(&[
-                (
-                    "main.tex",
-                    "\\includeonly{b}\\includeonly{a}\n\\include{a.tex}\\include{b}Text"
-                ),
-                ("a.tex", "A\n"),
-                ("b.tex", "B\n"),
-            ]),
+            result.text,
             "\\includeonly{b}\\includeonly{a}\n\\clearpage\nA \\clearpage{}\\clearpage{}Text"
         );
+        assert_eq!(result.files, ["main.tex", "a.tex"].map(PathBuf::from));
+        assert_eq!(
+            result.skipped_includes,
+            ["b.tex", "nested.tex", "nested", "b.tex"].map(PathBuf::from)
+        );
+        assert!(result.include_candidates.is_empty());
+    }
+
+    #[test]
+    fn scans_the_skipped_file_at_the_depth_limit() {
+        let files = MemoryFiles(
+            (0..=MAX_DEPTH + 1)
+                .map(|depth| {
+                    (
+                        PathBuf::from(format!("{depth}.tex")),
+                        format!("\\input{{{}.tex}}", depth + 1),
+                    )
+                })
+                .collect(),
+        );
+        let result = read(&files, Path::new("0.tex"), true).unwrap();
+        assert_eq!(result.files.len(), MAX_DEPTH);
+        assert_eq!(
+            result.skipped_includes,
+            [MAX_DEPTH, MAX_DEPTH + 1].map(|depth| PathBuf::from(format!("{depth}.tex")))
+        );
+        assert!(result.include_candidates.is_empty());
     }
 
     #[test]
@@ -1281,6 +1449,8 @@ mod tests {
             "% \\input{gone}\n\\newcommand{\\load}{\\input{p}}\\def\\x#1{\\input{p}}L\\input{loop} "
         );
         assert_eq!(result.warnings.len(), 1);
+        assert_eq!(result.skipped_includes, [PathBuf::from("loop.tex")]);
+        assert!(result.include_candidates.is_empty());
     }
 
     #[test]
@@ -1298,6 +1468,19 @@ mod tests {
         );
         assert_eq!(normalise(Path::new("../x")), None);
         assert_eq!(tidy(Path::new("a/../../x")), PathBuf::from("../x"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tex_paths_use_forward_slashes_for_drives_and_shares() {
+        assert_eq!(
+            path_for_tex(Path::new(r"\\?\C:\work\main.tex")).as_ref(),
+            b"C:/work/main.tex"
+        );
+        assert_eq!(
+            path_for_tex(Path::new(r"\\?\UNC\server\share\main.tex")).as_ref(),
+            b"//server/share/main.tex"
+        );
     }
 
     #[test]
@@ -1366,8 +1549,11 @@ mod tests {
         let image = [0x89, b'P', b'N', b'G', 0, 0xff, 0xfe, b'\n'];
         std::fs::write(dir.join("doc/fig/a.png"), image).unwrap();
         std::fs::write(dir.join("doc/main.tex"), "x").unwrap();
-        std::os::unix::fs::symlink("a.png", dir.join("doc/fig/link.png")).unwrap();
-        std::os::unix::fs::symlink("fig", dir.join("doc/figlink")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("a.png", dir.join("doc/fig/link.png")).unwrap();
+            std::os::unix::fs::symlink("fig", dir.join("doc/figlink")).unwrap();
+        }
         // A repository inside the repository becomes a submodule entry.
         std::fs::create_dir_all(dir.join("doc/sub")).unwrap();
         run_git(&dir.join("doc/sub"), &["init", "-q"]);
@@ -1381,11 +1567,18 @@ mod tests {
         let rev = GitRevision::open(&dir.join("doc"), "HEAD").unwrap();
         let open = |path: &str| rev.open_binary(Path::new(path));
         assert_eq!(read_all(open("fig/a.png").unwrap()).unwrap(), image);
+        let absolute = std::fs::canonicalize(dir.join("doc/fig/a.png")).unwrap();
+        assert_eq!(
+            read_all(rev.open_binary(&absolute).unwrap()).unwrap(),
+            image
+        );
         assert!(matches!(open("fig/none.png"), Err(FileError::NotFound)));
         assert!(matches!(open("none/none.png"), Err(FileError::NotFound)));
         assert!(matches!(open("main.tex/x.png"), Err(FileError::NotFound)));
         for unsupported in [
+            #[cfg(unix)]
             "fig/link.png",
+            #[cfg(unix)]
             "figlink/a.png",
             "sub",
             "sub/b.png",
@@ -1403,7 +1596,55 @@ mod tests {
         // Without the repository, git fails. That is a read error, not a
         // missing file.
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(matches!(open("fig/a.png"), Err(FileError::Read(_))));
+        let Err(FileError::Read(error)) = open("fig/a.png") else {
+            panic!("a missing repository should give a read error");
+        };
+        assert!(error.to_string().contains("cannot run git in "), "{error}");
+        // A missing directory says nothing about a missing file, so the
+        // error must not have the kind NotFound.
+        let error = git(&dir, &["rev-parse", "HEAD"]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert!(error.to_string().contains("cannot run git in "), "{error}");
+    }
+
+    #[test]
+    fn git_image_reads_and_digests_use_checkout_line_endings() {
+        let dir = std::env::temp_dir().join(format!(
+            "difftexr-git-image-filters-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = Path::new("figure with spaces.eps");
+        let checkout = b"%!PS\r\nshowpage\r\n";
+        std::fs::write(dir.join(".gitattributes"), "*.eps text\n").unwrap();
+        std::fs::write(dir.join(path), checkout).unwrap();
+        run_git(&dir, &["init", "-q"]);
+        run_git(&dir, &["config", "core.autocrlf", "true"]);
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-qm", "init"]);
+
+        assert_eq!(
+            git(&dir, &["show", "HEAD:figure with spaces.eps"]).unwrap(),
+            "%!PS\nshowpage\n"
+        );
+        let revision = GitRevision::open(&dir, "HEAD").unwrap();
+        assert_eq!(
+            read_all(revision.open_binary(path).unwrap()).unwrap(),
+            checkout
+        );
+        let disk = Disk::new(&dir);
+        let expected = disk.digests(&[path])[0].clone().unwrap();
+        let digests = revision.digests(&[path, Path::new("missing.eps"), path]);
+        assert_eq!(
+            digests,
+            [
+                Ok(expected),
+                Err("the file does not exist".into()),
+                Ok(expected)
+            ]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1429,24 +1670,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("fig")).unwrap();
         std::fs::write(dir.join("fig/a.png"), "a").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink("fig", dir.join("link")).unwrap();
         run_git(&dir, &["init", "-q"]);
         run_git(&dir, &["add", "-A"]);
         run_git(&dir, &["commit", "-qm", "first"]);
         let rev = GitRevision::open(&dir, "HEAD").unwrap();
 
-        let probes = rev.probe(&[
-            Path::new("fig/a.png"),
-            Path::new("fig/none.png"),
+        assert_eq!(
+            rev.probe(&[Path::new("fig/a.png"), Path::new("fig/none.png")]),
+            [Probe::File, Probe::Missing]
+        );
+        let unsupported = rev.probe(&[
+            #[cfg(unix)]
             Path::new("link/a.png"),
             Path::new("fig/../fig/a.png"),
             Path::new("../outside.png"),
         ]);
-        assert_eq!(probes[0], Probe::File);
-        assert_eq!(probes[1], Probe::Missing);
-        assert!(matches!(probes[2], Probe::Unsupported(_)));
-        assert!(matches!(probes[3], Probe::Unsupported(_)));
-        assert!(matches!(probes[4], Probe::Unsupported(_)));
+        assert!(
+            unsupported
+                .iter()
+                .all(|probe| matches!(probe, Probe::Unsupported(_)))
+        );
 
         // A path with hundreds of missing directories makes git answer
         // hundreds of questions about them. That must not block.
@@ -1472,6 +1717,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn git_read_errors_are_not_missing_files() {
         let dir =

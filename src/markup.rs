@@ -324,7 +324,16 @@ pub(crate) const EXTENSION_END: &str = "%DIF END PREAMBLE EXTENSION ADDED BY LAT
 /// These are the commands that frame a changed image. They are in a TeX file
 /// of their own, so that `scripts/check-graphics-protocol.sh` can test them before
 /// difftexr writes any markup that uses them.
+///
+/// Like all TeX code that difftexr writes into its output, these commands
+/// are covered by the exception in `LICENSE-EXCEPTION`, so the GPL places no
+/// conditions on the documents that contain them.
 pub(crate) const GRAPHICS: &str = include_str!("graphics.tex");
+
+/// The comment that tells a reader of the output where the terms of the code
+/// in the preamble extension are given.
+const LICENCE_NOTE: &str = "% This code comes from difftexr and may be used under any terms. See\n\
+% LICENSE-EXCEPTION in https://github.com/diferhe/difftexr for details.\n";
 
 /// The command that comes before a markup command whose text may have links
 /// (see [`Writer::open_added`]).
@@ -503,6 +512,7 @@ pub fn preamble_extension(
         Style::Underline => "%DIF UNDERLINE PREAMBLE (difftexr)\n",
         Style::Cfont => "%DIF CFONT PREAMBLE (difftexr)\n",
     });
+    text.push_str(LICENCE_NOTE);
     text.push_str(packages);
     text.push_str(&colours);
     if math == MathMarkup::Fine {

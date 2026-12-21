@@ -703,6 +703,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("img")).unwrap();
         std::fs::write(dir.join("img/a.png"), [0u8, 1, 2, 0xff]).unwrap();
         std::fs::write(dir.join("b.pdf"), "pdf").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink("b.pdf", dir.join("link.pdf")).unwrap();
         let git = |args: &[&str]| {
             let status = std::process::Command::new("git")
@@ -735,12 +736,15 @@ mod tests {
             Resolution::Resolved { .. }
         ));
         assert_eq!(from_disk.resolutions[..2], from_git.resolutions[..2]);
-        // Git keeps a symbolic link as a link, which TeX on the disk follows.
-        assert!(matches!(
-            from_disk.resolutions[2],
-            Resolution::Resolved { .. }
-        ));
-        assert_eq!(from_git.resolutions[2], Resolution::Unknown);
+        #[cfg(unix)]
+        {
+            // Git keeps a symbolic link as a link, which TeX on the disk follows.
+            assert!(matches!(
+                from_disk.resolutions[2],
+                Resolution::Resolved { .. }
+            ));
+            assert_eq!(from_git.resolutions[2], Resolution::Unknown);
+        }
         assert_eq!(from_git.resolutions[3], Resolution::Missing);
         std::fs::remove_dir_all(&dir).unwrap();
     }

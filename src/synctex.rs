@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::Diff;
-use crate::project::Flattened;
+use crate::project::{Flattened, path_for_tex};
 
 /// For each line of a generated document, the file and line that it came
 /// from.
@@ -50,9 +50,14 @@ impl LineMap {
 
     /// Writes the map in a simple text format.
     pub fn to_text(&self) -> String {
-        let mut text = format!("{HEADER}\noutput {}\n", self.output.display());
+        let output = path_for_tex(&self.output);
+        let mut text = format!("{HEADER}\noutput {}\n", String::from_utf8_lossy(&output));
         for (i, file) in self.files.iter().enumerate() {
-            let _ = writeln!(text, "file {i} {}", file.display());
+            let _ = writeln!(
+                text,
+                "file {i} {}",
+                String::from_utf8_lossy(&path_for_tex(file))
+            );
         }
         for (file, line) in &self.lines {
             let _ = writeln!(text, "{file} {line}");
@@ -125,7 +130,7 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
     if !inputs.values().any(|&is_generated| is_generated) {
         return Err(format!(
             "the SyncTeX file does not mention {}",
-            generated.display()
+            String::from_utf8_lossy(&path_for_tex(&generated))
         ));
     }
     let new_tag = |file: usize| match existing.get(&file) {
@@ -142,9 +147,16 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
         // The new inputs go just before the first line after the existing
         // ones, so that they are declared before any record uses them.
         if !added_inputs && body.starts_with("Output:") {
+            let input_ending = if ending.is_empty() { "\n" } else { ending };
             for (i, file) in map.files.iter().enumerate() {
                 if !existing.contains_key(&i) {
-                    let _ = writeln!(out, "Input:{}:{}", new_tag(i), file.display());
+                    let _ = write!(
+                        out,
+                        "Input:{}:{}{}",
+                        new_tag(i),
+                        String::from_utf8_lossy(&path_for_tex(file)),
+                        input_ending
+                    );
                 }
             }
             added_inputs = true;
