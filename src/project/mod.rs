@@ -27,6 +27,11 @@ pub trait Files {
     /// Reads a text file.
     fn read(&self, path: &Path) -> io::Result<String>;
 
+    /// Reads an included file whose text is only used to find more includes.
+    fn read_skipped(&self, path: &Path) -> Option<String> {
+        self.read(path).ok()
+    }
+
     /// Opens a file as bytes, such as an image, and streams it.
     fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError>;
 
@@ -75,6 +80,14 @@ impl Files for Disk {
                 format!("{} is not valid UTF-8", path.display()),
             )
         })
+    }
+
+    fn read_skipped(&self, path: &Path) -> Option<String> {
+        // The check in open_binary keeps this scan from opening pipes or devices.
+        let mut reader = self.open_binary(path).ok()?;
+        let mut text = String::new();
+        reader.read_to_string(&mut text).ok()?;
+        Some(text)
     }
 
     fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError> {
@@ -522,8 +535,14 @@ pub(crate) fn tidy(path: &Path) -> PathBuf {
 #[derive(Debug, Clone, Default)]
 pub struct Flattened {
     pub text: String,
-    /// Every file that was read, the main file first.
+    /// The main file followed by the files read for inlining.
     pub files: Vec<PathBuf>,
+    /// Include paths that were tried but could not be read. They may exist.
+    pub include_candidates: Vec<PathBuf>,
+    /// Paths of skipped includes and their nested includes, including candidates
+    /// that do not exist. They are protected from being overwritten and may
+    /// overlap `files`.
+    pub skipped_includes: Vec<PathBuf>,
     /// Problems that did not stop the flattening, such as a missing file.
     /// The command that names such a file is left as it is.
     pub warnings: Vec<String>,
@@ -647,6 +666,7 @@ pub fn read(files: &dyn Files, main: &Path, inline: bool) -> io::Result<Flattene
     let piece = if inline {
         flattener.expand(&text, Path::new(""), 0)
     } else {
+        flattener.scan_skipped_includes(&text, Path::new(""));
         let mut piece = Piece::default();
         piece.copy(&text, 0, 0);
         piece
@@ -666,13 +686,13 @@ pub fn read(files: &dyn Files, main: &Path, inline: bool) -> io::Result<Flattene
     Ok(flattener.result)
 }
 
-/// The deepest nesting of included files that is followed.
+/// The maximum number of files that can be nested when inlining.
 const MAX_DEPTH: usize = 32;
 
 struct Flattener<'f> {
     files: &'f dyn Files,
     result: Flattened,
-    /// The files being expanded, outermost first, to detect cycles.
+    /// The files being expanded or scanned, outermost first, to detect cycles.
     stack: Vec<PathBuf>,
     /// The names in the last `\includeonly` so far, without `.tex`.
     include_only: Option<HashSet<String>>,
@@ -689,14 +709,13 @@ enum Found {
     EndInput,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Inclusion {
     Input,
     Include,
     Subfile,
-    /// `\import` and similar commands from the import package, which are
-    /// not supported.
-    Import,
+    Import(PathBuf),
+    SubImport(PathBuf),
 }
 
 impl Flattener<'_> {
@@ -732,7 +751,7 @@ impl Flattener<'_> {
                 Found::Inclusion { kind, name } => {
                     let rest_of_line = text[span.end..].split('\n').next().unwrap_or("");
                     let line_ends = rest_of_line.trim().is_empty();
-                    match self.included(kind, &name, base, line_ends) {
+                    match self.included(&kind, &name, base, line_ends) {
                         Some(contents) => out.append(contents),
                         None => out.copy(&text[span.clone()], file, offset + span.start),
                     }
@@ -748,23 +767,26 @@ impl Flattener<'_> {
     /// follows the command on its line.
     fn included(
         &mut self,
-        kind: Inclusion,
+        kind: &Inclusion,
         name: &str,
         base: &Path,
         line_ends: bool,
     ) -> Option<Piece> {
-        if kind == Inclusion::Import {
+        if let Inclusion::Import(directory) | Inclusion::SubImport(directory) = kind {
+            self.skip_include(kind, name, base);
             self.warn(format!(
-                "\\import and similar commands are not inlined ({name})"
+                "\\import and similar commands are not inlined ({})",
+                directory.join(name).display()
             ));
             return None;
         }
-        if kind == Inclusion::Include
+        if *kind == Inclusion::Include
             && self
                 .include_only
                 .as_ref()
                 .is_some_and(|only| !only.contains(without_tex(name)))
         {
+            self.skip_include(kind, name, base);
             // LaTeX starts a new page for a file that \includeonly leaves
             // out. The braces end the command name before a following letter.
             let mut piece = Piece::default();
@@ -772,14 +794,16 @@ impl Flattener<'_> {
             return Some(piece);
         }
         if self.stack.len() >= MAX_DEPTH {
-            self.warn(format!("{name} is nested too deeply; it is not inlined"));
+            self.skip_include(kind, name, base);
+            self.warn(format!("{name} is nested too deeply to be inlined"));
             return None;
         }
 
         let (path, text) = self.find_file(kind, name, base)?;
         if self.stack.contains(&path) {
+            self.result.skipped_includes.push(path.clone());
             self.warn(format!(
-                "{} includes itself; it is not inlined again",
+                "{} includes itself and is not inlined again",
                 path.display()
             ));
             return None;
@@ -815,7 +839,7 @@ impl Flattener<'_> {
         for range in &mut contents.relocated {
             range.end = range.end.min(end);
         }
-        if kind == Inclusion::Subfile && !base.as_os_str().is_empty() {
+        if *kind == Inclusion::Subfile && !base.as_os_str().is_empty() {
             contents.relocated.push(0..end);
         }
         Some(match kind {
@@ -832,27 +856,65 @@ impl Flattener<'_> {
 
     /// Reads the file that `name` refers to, trying the names that LaTeX
     /// would try.
-    fn find_file(&mut self, kind: Inclusion, name: &str, base: &Path) -> Option<(PathBuf, String)> {
-        let mut candidates = Vec::new();
-        if !name.ends_with(".tex") {
-            candidates.push(format!("{name}.tex"));
-        }
-        if kind != Inclusion::Include || name.ends_with(".tex") {
-            candidates.push(name.to_owned());
-        }
-        for candidate in &candidates {
-            let path = tidy(&base.join(candidate));
+    fn find_file(
+        &mut self,
+        kind: &Inclusion,
+        name: &str,
+        base: &Path,
+    ) -> Option<(PathBuf, String)> {
+        for path in include_paths(kind, name, base) {
             match self.files.read(&path) {
                 Ok(text) => return Some((path, text)),
-                Err(error) if error.kind() == io::ErrorKind::Unsupported => {
-                    self.warn(format!("{error}; {name} is not inlined"));
-                    return None;
+                Err(error) => {
+                    self.result.include_candidates.push(path);
+                    if error.kind() == io::ErrorKind::Unsupported {
+                        self.warn(format!("{error}; {name} is not inlined"));
+                        return None;
+                    }
                 }
-                Err(_) => {}
             }
         }
         self.warn(format!("cannot read {name}; it is not inlined"));
         None
+    }
+
+    fn skip_include(&mut self, kind: &Inclusion, name: &str, base: &Path) {
+        let lookup = match kind {
+            Inclusion::Import(directory) => directory.clone(),
+            Inclusion::SubImport(directory) => self
+                .stack
+                .last()
+                .unwrap()
+                .parent()
+                .unwrap_or(base)
+                .join(directory),
+            _ => base.to_owned(),
+        };
+        for path in include_paths(kind, name, &lookup) {
+            self.result.skipped_includes.push(path.clone());
+            // Read the file at the inlining limit and record its immediate
+            // includes before stopping the scan.
+            if self.stack.len() > MAX_DEPTH || self.stack.contains(&path) {
+                continue;
+            }
+            if let Some(text) = self.files.read_skipped(&path) {
+                let base = match kind {
+                    Inclusion::Subfile => path.parent().unwrap_or(base),
+                    _ => &lookup,
+                };
+                self.stack.push(path.clone());
+                self.scan_skipped_includes(&text, base);
+                self.stack.pop();
+            }
+        }
+    }
+
+    fn scan_skipped_includes(&mut self, text: &str, base: &Path) {
+        for (_, found) in find(text) {
+            if let Found::Inclusion { kind, name } = found {
+                self.skip_include(&kind, &name, base);
+            }
+        }
     }
 
     fn warn(&mut self, message: String) {
@@ -860,6 +922,13 @@ impl Flattener<'_> {
             self.result.warnings.push(message);
         }
     }
+}
+
+fn include_paths(kind: &Inclusion, name: &str, base: &Path) -> impl Iterator<Item = PathBuf> {
+    let has_tex = name.ends_with(".tex");
+    let with_tex = (!has_tex).then(|| base.join(format!("{name}.tex")));
+    let as_written = (*kind != Inclusion::Include || has_tex).then(|| base.join(name));
+    with_tex.into_iter().chain(as_written).map(|p| tidy(&p))
 }
 
 fn without_tex(name: &str) -> &str {
@@ -964,12 +1033,17 @@ fn walk(text: &str, nodes: &[Node], found: &mut Vec<(Range<usize>, Found)>) {
 /// together with the source range that it covers.
 fn special_command(text: &str, node: &Node) -> Option<(Range<usize>, Found)> {
     let command = node.as_command()?;
+    let mut required = command.args.iter().filter(|a| a.kind == ArgKind::Required);
+    let mut directory = || {
+        let name = argument_text(text, required.next()?)?;
+        (!name.contains('#')).then(|| PathBuf::from(name))
+    };
     let kind = match command.name.as_str() {
         "input" => Inclusion::Input,
         "include" => Inclusion::Include,
         "subfile" => Inclusion::Subfile,
-        "import" | "subimport" | "inputfrom" | "includefrom" | "subinputfrom"
-        | "subincludefrom" => Inclusion::Import,
+        "import" | "inputfrom" | "includefrom" => Inclusion::Import(directory()?),
+        "subimport" | "subinputfrom" | "subincludefrom" => Inclusion::SubImport(directory()?),
         "includeonly" => {
             let names = argument_text(text, command.args.first()?)?;
             let names = names.split(',').map(|n| n.trim().to_owned()).collect();
@@ -978,8 +1052,7 @@ fn special_command(text: &str, node: &Node) -> Option<(Range<usize>, Found)> {
         "endinput" => return Some((node.span.clone(), Found::EndInput)),
         _ => return None,
     };
-    let required = command.args.iter().find(|a| a.kind == ArgKind::Required);
-    let (span, name) = match required {
+    let (span, name) = match required.next() {
         Some(arg) => (node.span.clone(), argument_text(text, arg)?),
         // `\input name`: TeX reads the file name up to the next space.
         None if kind == Inclusion::Input => {
@@ -1104,6 +1177,16 @@ mod tests {
     }
 
     #[test]
+    fn records_unread_include_paths_without_adding_them_to_the_line_map() {
+        let result = flatten(&[("main.tex", "\\input{ch/intro}\n\\include{ch/ending}\n")]);
+        assert_eq!(result.files, [PathBuf::from("main.tex")]);
+        assert_eq!(
+            result.include_candidates,
+            ["ch/intro.tex", "ch/intro", "ch/ending.tex"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
     fn ends_files_the_way_tex_does() {
         // The line break at the end of a file reads as a space.
         assert_eq!(
@@ -1182,17 +1265,45 @@ mod tests {
 
     #[test]
     fn include_adds_page_breaks_and_respects_the_last_includeonly() {
+        let result = flatten(&[
+            (
+                "main.tex",
+                "\\includeonly{b}\\includeonly{a}\n\\include{a.tex}\\include{b}Text",
+            ),
+            ("a.tex", "A\n"),
+            ("b.tex", "B\n\\input{nested}\n\\input{b.tex}"),
+        ]);
         assert_eq!(
-            text(&[
-                (
-                    "main.tex",
-                    "\\includeonly{b}\\includeonly{a}\n\\include{a.tex}\\include{b}Text"
-                ),
-                ("a.tex", "A\n"),
-                ("b.tex", "B\n"),
-            ]),
+            result.text,
             "\\includeonly{b}\\includeonly{a}\n\\clearpage\nA \\clearpage{}\\clearpage{}Text"
         );
+        assert_eq!(result.files, ["main.tex", "a.tex"].map(PathBuf::from));
+        assert_eq!(
+            result.skipped_includes,
+            ["b.tex", "nested.tex", "nested", "b.tex"].map(PathBuf::from)
+        );
+        assert!(result.include_candidates.is_empty());
+    }
+
+    #[test]
+    fn scans_the_skipped_file_at_the_depth_limit() {
+        let files = MemoryFiles(
+            (0..=MAX_DEPTH + 1)
+                .map(|depth| {
+                    (
+                        PathBuf::from(format!("{depth}.tex")),
+                        format!("\\input{{{}.tex}}", depth + 1),
+                    )
+                })
+                .collect(),
+        );
+        let result = read(&files, Path::new("0.tex"), true).unwrap();
+        assert_eq!(result.files.len(), MAX_DEPTH);
+        assert_eq!(
+            result.skipped_includes,
+            [MAX_DEPTH, MAX_DEPTH + 1].map(|depth| PathBuf::from(format!("{depth}.tex")))
+        );
+        assert!(result.include_candidates.is_empty());
     }
 
     #[test]
@@ -1231,6 +1342,8 @@ mod tests {
             "% \\input{gone}\n\\newcommand{\\load}{\\input{p}}\\def\\x#1{\\input{p}}L\\input{loop} "
         );
         assert_eq!(result.warnings.len(), 1);
+        assert_eq!(result.skipped_includes, [PathBuf::from("loop.tex")]);
+        assert!(result.include_candidates.is_empty());
     }
 
     #[test]
