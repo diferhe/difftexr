@@ -8,6 +8,11 @@
 //! assert!(result.text.contains("\\DIFdel{Old }"));
 //! assert!(result.text.contains("\\DIFadd{New }"));
 //! ```
+//!
+//! The library is used by the `difftexr` program and by the web demo. Its API
+//! is not stable yet: any 0.x release may change it, including the public
+//! modules `graphics`, `log`, `project`, `proxy` and `synctex`, which exist
+//! mainly for the program. Pin an exact version if you depend on it.
 
 mod align;
 mod commands;

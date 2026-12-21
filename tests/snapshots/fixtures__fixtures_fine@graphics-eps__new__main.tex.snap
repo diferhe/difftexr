@@ -7,6 +7,8 @@ input_file: tests/fixtures/graphics-eps/new/main.tex
 \usepackage{graphicx}
 %DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
 %DIF UNDERLINE PREAMBLE (difftexr)
+% This code comes from difftexr and may be used under any terms. See
+% LICENSE-EXCEPTION in https://github.com/diferhe/difftexr for details.
 \makeatletter
 \@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
 \makeatother
@@ -59,6 +61,7 @@ input_file: tests/fixtures/graphics-eps/new/main.tex
   \let\DIFdelbeginFL\@empty\let\DIFdelendFL\@empty}}{}}
 \makeatother
 %DIF GRAPHICS PREAMBLE (difftexr)
+% This file is covered by the difftexr output exception in LICENSE-EXCEPTION.
 % A new or changed image gets a frame in the colour of added text. The frame
 % is drawn on top of the image, inside its edges, and takes no space, so the
 % layout stays as it would be without markup. The image and the frame make

@@ -12,6 +12,8 @@ input_file: tests/fixtures/frontmatter-article/new.tex
 \date{2 June 2024} %DIF > 
 %DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
 %DIF UNDERLINE PREAMBLE (difftexr)
+% This code comes from difftexr and may be used under any terms. See
+% LICENSE-EXCEPTION in https://github.com/diferhe/difftexr for details.
 \makeatletter
 \@ifpackageloaded{ulem}{}{\RequirePackage[normalem]{ulem}}
 \makeatother
