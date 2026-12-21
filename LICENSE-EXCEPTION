@@ -1,0 +1,22 @@
+difftexr output exception
+
+This is an additional permission under section 7 of the GNU General Public
+License, version 3 ("GPLv3"). It applies to difftexr, which is licensed under
+the GPLv3 or, at your option, any later version.
+
+difftexr copies parts of its own source code into the documents that it
+writes, for example the macros in src/graphics.tex and the TeX code that
+src/markup.rs adds to the preamble. These parts are called "the emitted
+code" below.
+
+As a special exception, you may create a larger work that contains part or
+all of the emitted code, and distribute that work under terms of your
+choice, as long as that work is not itself a program that compares
+documents and uses the emitted code for its own output. Alternatively, if
+you modify or redistribute difftexr itself, you may (at your option) remove
+this special exception, which will cause the emitted code and the resulting
+difftexr output files to be licensed under the GNU General Public License
+without this special exception.
+
+In other words, the GPL places no conditions on a document that difftexr
+wrote, or on a document or PDF made from it.

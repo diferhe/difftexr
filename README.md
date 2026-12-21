@@ -15,6 +15,39 @@ It is written in Rust and is much faster than latexdiff. On a 220 KB document
 with about 5% of paragraphs changed, difftexr took 30 ms and latexdiff took
 133 s.
 
+## Installation
+
+Each [release](https://github.com/diferhe/difftexr/releases) has archives
+with a ready-made binary for Linux, macOS and Windows, and a file with their
+SHA-256 checksums. Unpack the archive and put `difftexr` (or
+`difftexr.exe`) on your `PATH`. The archive also contains
+`difftexr-texpresso`, which is described in
+[Live preview with texpresso](#live-preview-with-texpresso).
+
+With Nix, run it from the flake, or install it into your profile:
+
+```sh
+nix run github:diferhe/difftexr -- old.tex new.tex -o diff.tex
+nix profile install github:diferhe/difftexr
+```
+
+With Cargo, Rust 1.88 or later builds it from the repository:
+
+```sh
+cargo install --git https://github.com/diferhe/difftexr --tag v0.1.0
+```
+
+difftexr itself needs nothing else to run. Some features need other
+programs:
+
+- `--git` and `difftexr texpresso` need `git`.
+- The output loads the LaTeX packages `xcolor`, `ulem` in the default
+  underline style, and `cancel` with `--math-markup fine`. TeX Live and
+  MiKTeX include all three.
+- Marked EPS images in documents compiled with pdflatex need Ghostscript (see
+  [Figures](#figures)).
+- The live preview needs [texpresso](https://github.com/let-def/texpresso).
+
 ## Usage
 
 ```sh
@@ -190,10 +223,14 @@ Line numbers in SyncTeX messages are translated in both directions, so a
 click in the rendered page leads to the right line of the file you edit, and
 forward search from the editor finds the right place in the page.
 
-Editor plugins usually start texpresso themselves. For them, the Nix package
-also installs `difftexr-texpresso`, which takes exactly texpresso's
-arguments. Set it as the plugin's texpresso program, and choose the revision
-and style with environment variables:
+Editor plugins usually start texpresso themselves. For them, the release
+archives and the Nix package also contain `difftexr-texpresso`, which takes
+exactly texpresso's arguments. It is the same program under another name.
+After `cargo install`, make it yourself with
+`ln -s difftexr ~/.cargo/bin/difftexr-texpresso`, or on Windows copy
+`difftexr.exe` to `difftexr-texpresso.exe`. Set it as the plugin's
+texpresso program, and choose the revision and style with environment
+variables:
 
 | Variable               | Meaning                                  | Default     |
 | ---------------------- | ---------------------------------------- | ----------- |
@@ -517,3 +554,8 @@ difftexr is free software: you can redistribute it and/or modify it under the
 terms of the GNU General Public License as published by the Free Software
 Foundation, either version 3 of the License, or (at your option) any later
 version. See [LICENSE](LICENSE) for the full text.
+
+The TeX code that difftexr copies into the documents it writes has an
+exception, given in [LICENSE-EXCEPTION](LICENSE-EXCEPTION): a document
+written by difftexr, and the PDF made from it, can be used and shared under
+any terms.

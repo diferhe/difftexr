@@ -324,6 +324,10 @@ pub(crate) const EXTENSION_END: &str = "%DIF END PREAMBLE EXTENSION ADDED BY LAT
 /// These are the commands that frame a changed image. They are in a TeX file
 /// of their own, so that `scripts/check-graphics-protocol.sh` can test them before
 /// difftexr writes any markup that uses them.
+///
+/// Like all TeX code that difftexr writes into its output, these commands
+/// are covered by the exception in `LICENSE-EXCEPTION`, so the GPL places no
+/// conditions on the documents that contain them.
 pub(crate) const GRAPHICS: &str = include_str!("graphics.tex");
 
 /// The command that comes before a markup command whose text may have links

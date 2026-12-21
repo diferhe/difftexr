@@ -27,8 +27,7 @@ use notify_debouncer_full::notify::{EventKind, RecursiveMode};
 /// The two versions are either two files (`difftexr old.tex new.tex`) or a
 /// file and a git revision (`difftexr --git HEAD~1 main.tex`). The output
 /// uses latexdiff's markup, so latexdiff's styles and latexrevise work with
-/// it. Every fixture is tested with pdflatex, and fine math markup is also
-/// tested with xelatex where the fixture compiles with it.
+/// it.
 #[derive(Debug, Parser)]
 #[command(
     version,
