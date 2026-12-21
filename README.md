@@ -17,36 +17,45 @@ with about 5% of paragraphs changed, difftexr took 30 ms and latexdiff took
 
 ## Installation
 
-Each [release](https://github.com/diferhe/difftexr/releases) has archives
-with a ready-made binary for Linux, macOS and Windows, and a file with their
-SHA-256 checksums. Unpack the archive and put `difftexr` (or
-`difftexr.exe`) on your `PATH`. The archive also contains
-`difftexr-texpresso`, which is described in
+Each [release](https://github.com/diferhe/difftexr/releases) has an archive
+with a ready-made binary for each system: Linux and macOS on x86_64 and
+aarch64, and Windows on x86_64. A file named `SHA256SUMS` lists the checksum
+of each archive. Check the archive you downloaded against it, for example
+with `sha256sum --check --ignore-missing SHA256SUMS`, then unpack it and put
+`difftexr` (or `difftexr.exe`) in a directory on your `PATH`. The Linux and
+macOS archives also contain `difftexr-texpresso`, which is described in
 [Live preview with texpresso](#live-preview-with-texpresso).
 
-With Nix, run it from the flake, or install it into your profile:
+With Nix (with the `nix-command` and `flakes` features on), on Linux or
+macOS, run a release from the flake, or install it into your profile:
 
 ```sh
-nix run github:diferhe/difftexr -- old.tex new.tex -o diff.tex
-nix profile install github:diferhe/difftexr
+nix run github:diferhe/difftexr/v0.1.0 -- old.tex new.tex -o diff.tex
+nix profile install github:diferhe/difftexr/v0.1.0
 ```
 
-With Cargo, Rust 1.88 or later builds it from the repository:
+Leave out `/v0.1.0` to get the latest version from the main branch.
+
+With Cargo, Rust 1.88 or later builds it from the repository. Rust needs a
+C linker as well, which on Windows comes with the Visual Studio C++ Build
+Tools:
 
 ```sh
-cargo install --git https://github.com/diferhe/difftexr --tag v0.1.0
+cargo install --locked --git https://github.com/diferhe/difftexr --tag v0.1.0
 ```
 
 difftexr itself needs nothing else to run. Some features need other
 programs:
 
-- `--git` and `difftexr texpresso` need `git`.
-- The output loads the LaTeX packages `xcolor`, `ulem` in the default
-  underline style, and `cancel` with `--math-markup fine`. TeX Live and
-  MiKTeX include all three.
+- `--git` and `difftexr texpresso` need `git`. The Nix package brings its own.
+- To compile the output, install the LaTeX package `xcolor`. The default
+  underline style also needs `ulem`, and `--math-markup fine` needs `cancel`.
+  TeX Live and MiKTeX include all three.
 - Marked EPS images in documents compiled with pdflatex need Ghostscript (see
   [Figures](#figures)).
-- The live preview needs [texpresso](https://github.com/let-def/texpresso).
+- The live preview needs [texpresso](https://github.com/let-def/texpresso),
+  which runs on Linux and macOS. On Windows, use the Linux build of difftexr
+  under WSL for it.
 
 ## Usage
 
@@ -223,14 +232,13 @@ Line numbers in SyncTeX messages are translated in both directions, so a
 click in the rendered page leads to the right line of the file you edit, and
 forward search from the editor finds the right place in the page.
 
-Editor plugins usually start texpresso themselves. For them, the release
-archives and the Nix package also contain `difftexr-texpresso`, which takes
-exactly texpresso's arguments. It is the same program under another name.
-After `cargo install`, make it yourself with
-`ln -s difftexr ~/.cargo/bin/difftexr-texpresso`, or on Windows copy
-`difftexr.exe` to `difftexr-texpresso.exe`. Set it as the plugin's
-texpresso program, and choose the revision and style with environment
-variables:
+Editor plugins usually start texpresso themselves. For them, the Linux and
+macOS archives and the Nix package also contain `difftexr-texpresso`, which
+takes exactly texpresso's arguments. It is the same program under another
+name. After `cargo install`, make it yourself next to the installed binary,
+by default with `ln -s difftexr ~/.cargo/bin/difftexr-texpresso`. Set it as
+the plugin's texpresso program, and choose the revision and style with
+environment variables:
 
 | Variable               | Meaning                                  | Default     |
 | ---------------------- | ---------------------------------------- | ----------- |
@@ -555,7 +563,7 @@ terms of the GNU General Public License as published by the Free Software
 Foundation, either version 3 of the License, or (at your option) any later
 version. See [LICENSE](LICENSE) for the full text.
 
-The TeX code that difftexr copies into the documents it writes has an
-exception, given in [LICENSE-EXCEPTION](LICENSE-EXCEPTION): a document
-written by difftexr, and the PDF made from it, can be used and shared under
-any terms.
+The TeX code that difftexr copies into the documents it writes is covered by
+an exception, given in [LICENSE-EXCEPTION](LICENSE-EXCEPTION). The GPL places
+no conditions on a document written by difftexr, or on the PDF made from it.
+The text, images and other material of your document keep their own terms.

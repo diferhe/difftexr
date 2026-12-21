@@ -330,6 +330,11 @@ pub(crate) const EXTENSION_END: &str = "%DIF END PREAMBLE EXTENSION ADDED BY LAT
 /// conditions on the documents that contain them.
 pub(crate) const GRAPHICS: &str = include_str!("graphics.tex");
 
+/// The comment that tells a reader of the output where the terms of the code
+/// in the preamble extension are given.
+const LICENCE_NOTE: &str = "% This code comes from difftexr and may be used under any terms. See\n\
+% LICENSE-EXCEPTION in https://github.com/diferhe/difftexr for details.\n";
+
 /// The command that comes before a markup command whose text may have links
 /// (see [`Writer::open_added`]).
 pub(crate) const LINKS_NEXT: &str = "\\DIFlinksnext";
@@ -507,6 +512,7 @@ pub fn preamble_extension(
         Style::Underline => "%DIF UNDERLINE PREAMBLE (difftexr)\n",
         Style::Cfont => "%DIF CFONT PREAMBLE (difftexr)\n",
     });
+    text.push_str(LICENCE_NOTE);
     text.push_str(packages);
     text.push_str(&colours);
     if math == MathMarkup::Fine {
