@@ -258,10 +258,12 @@ pub fn run(
     // When texpresso's output ended or stood still in the middle of a
     // message, such as an image with fewer bytes than its header gives, that
     // message is dropped. The rest of the output is still passed on first,
-    // and the proxy then ends with an error. A message that is cut because
-    // the editor left while texpresso was still writing is not an error.
+    // and the proxy then ends with an error. Once texpresso's output has
+    // ended, a partial message is always cut. Before that, a message can be
+    // partial only because the editor left while texpresso was still
+    // writing, which is not an error.
     let cut =
-        !editor_closed && (texpresso_ended || texpresso_exited) && from_texpresso.holds_partial();
+        from_texpresso.holds_partial() && (texpresso_ended || (texpresso_exited && !editor_closed));
     // texpresso's output is no longer passed on, so bytes that still come
     // from it do not count as moving output any more.
     let read_at_end = from_texpresso.read();
