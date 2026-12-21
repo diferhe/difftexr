@@ -252,17 +252,16 @@ pub fn run(
         }
         let still = stall.still_for(moved(from_texpresso.read()));
         if texpresso_exited && still >= stall_time && from_texpresso.events() == handled {
-            if from_texpresso.holds_partial() {
-                return Err(dropped_message());
-            }
             break;
         }
     }
-    // When texpresso's output ended in the middle of a message, such as an
-    // image with fewer bytes than its header gives, that message was dropped.
-    if texpresso_ended && from_texpresso.holds_partial() {
-        return Err(dropped_message());
-    }
+    // When texpresso's output ended or stood still in the middle of a
+    // message, such as an image with fewer bytes than its header gives, that
+    // message is dropped. The rest of the output is still passed on first,
+    // and the proxy then ends with an error. A message that is cut because
+    // the editor left while texpresso was still writing is not an error.
+    let cut =
+        !editor_closed && (texpresso_ended || texpresso_exited) && from_texpresso.holds_partial();
     // texpresso's output is no longer passed on, so bytes that still come
     // from it do not count as moving output any more.
     let read_at_end = from_texpresso.read();
@@ -300,6 +299,9 @@ pub fn run(
     }
     if texpresso_writer.thread.is_finished() {
         let _ = texpresso_writer.join();
+    }
+    if cut {
+        return Err(dropped_message());
     }
     Ok(status.code().unwrap_or(if editor_closed { 0 } else { 1 }))
 }
@@ -408,7 +410,9 @@ struct Counted<T, F> {
 /// The largest piece that `Counted` writes at once. A pipe takes a write of
 /// this size only when it has room for all of it, so the piece is kept
 /// small enough that a reader that takes little at a time still shows
-/// progress.
+/// progress. A pipe frees room only by whole pages, though, so a reader that
+/// takes less than one page, usually 4 KiB, within the stall time counts as
+/// standing still.
 const WRITE_PIECE: usize = 1024;
 
 impl<T, F: FnMut(u64)> Counted<T, F> {

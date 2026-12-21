@@ -1704,11 +1704,14 @@ fn texpresso_proxy_gives_up_on_an_editor_that_stays_but_never_reads() {
     );
 }
 
-/// A stand-in for texpresso whose last image has fewer bytes than its
-/// header gives, and which then ends with exit code 0.
+/// A stand-in for texpresso that sends one whole image, and then one with
+/// fewer bytes than its header gives, and ends with exit code 0.
 #[cfg(unix)]
 const CUT_IMAGE_TEXPRESSO: &str = r#"#!/bin/sh
 echo $$ > "$FAKE_PID"
+head -c 262144 /dev/urandom > "$FAKE_PID.image"
+printf '["preview-image",{"requestId":1,"byteLength":262144}]\n'
+cat "$FAKE_PID.image"
 printf '["preview-image",{"requestId":1,"byteLength":262144}]\n'
 printf 'abc'
 exit 0
@@ -1733,6 +1736,8 @@ fn texpresso_proxy_reports_an_image_that_does_not_arrive_whole() {
     let mut stderr = proxy.0.stderr.take().unwrap();
     let reader = std::thread::spawn(move || {
         let mut received = Vec::new();
+        // The editor starts to read only after texpresso has ended.
+        std::thread::sleep(std::time::Duration::from_millis(250));
         let _ = output.read_to_end(&mut received);
         received
     });
@@ -1746,10 +1751,13 @@ fn texpresso_proxy_reports_an_image_that_does_not_arrive_whole() {
         message.contains("stopped in the middle of a message"),
         "{message}"
     );
+    // The whole image arrives unchanged, and the cut one does not arrive.
     let received = reader.join().unwrap();
+    let header = received.iter().position(|&b| b == b'\n').unwrap() + 1;
+    let sent = fs::read(dir.0.join("pid.image")).unwrap();
     assert!(
-        !received.windows(15).any(|w| w == b"\"preview-image\""),
-        "a cut image was passed on"
+        received[header..] == sent[..],
+        "the whole image did not arrive"
     );
 }
 
