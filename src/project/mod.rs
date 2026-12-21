@@ -122,8 +122,10 @@ pub struct GitRevision {
     /// commit even if a branch moves meanwhile.
     commit: String,
     /// Cached results of reading repository-relative paths from `commit`.
-    /// Because `commit` is an immutable object ID, and git runs without
-    /// replacement objects, the contents never change.
+    /// Because `commit` is an immutable object ID, the contents do not
+    /// change. Git still applies replacement objects (see `git replace`) as
+    /// usual. A replace ref that is added, changed or removed during a
+    /// session is not seen, because each path is read only once.
     cache: Arc<Mutex<HashMap<String, CachedRead>>>,
 }
 
@@ -474,16 +476,12 @@ fn failed(message: &str) -> FileError {
 ///
 /// Git takes every path as a literal name, so that a name such as
 /// `fig[1].tex` or `:x.tex` is not read as a pattern or as a magic word.
-/// Git also ignores replacement objects (see `git replace`), because a
-/// replacement that changes during a session would make cached results
-/// wrong for the same commit.
 pub(super) fn git_command(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .arg("--literal-pathspecs")
         .arg("-C")
         .arg(dir)
-        .env("GIT_NO_REPLACE_OBJECTS", "1")
         // Git refuses literal paths together with any of these settings.
         .env_remove("GIT_GLOB_PATHSPECS")
         .env_remove("GIT_NOGLOB_PATHSPECS")

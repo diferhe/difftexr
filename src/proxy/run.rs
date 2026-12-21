@@ -4,7 +4,7 @@
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -39,8 +39,9 @@ fn include_dirs(args: &[String]) -> Vec<PathBuf> {
 }
 
 /// How long texpresso may take to read its remaining input after the editor
-/// leaves, before it is ended. The threads that write to texpresso, to the
-/// editor and to standard error get the same time to finish afterwards.
+/// leaves, before it is ended. Afterwards, the threads that write to
+/// texpresso and to standard error get the same time to finish, and so does
+/// the thread that writes to the editor once the editor's input has ended.
 const GRACE_PERIOD: Duration = Duration::from_millis(500);
 
 /// How often the proxy checks whether texpresso has ended while no message
@@ -76,7 +77,8 @@ enum Event {
 /// It stops when texpresso ends or when the editor closes its side. In the
 /// second case, the messages that already arrived are still delivered, and
 /// then texpresso is ended, because its window would otherwise keep it
-/// running. Returns texpresso's exit code.
+/// running. Returns texpresso's exit code. Returns an error if output for
+/// the editor could not be written or had to be dropped.
 pub fn run(
     texpresso: &str,
     args: &[String],
@@ -142,18 +144,23 @@ pub fn run(
 
     // Messages that arrive together are handled together, and the files are
     // compared once afterwards. A burst of edits thus leads to one
-    // comparison.
+    // comparison. A batch lasts at most `POLL_INTERVAL`, so the checks of
+    // texpresso's status and of the editor's end run at least that often,
+    // also while messages keep arriving. A git read inside the session
+    // that blocks, for example to fetch an object in a partial clone, can
+    // still delay them, because the session runs on this thread.
     let mut editor_closed = false;
     let mut texpresso_ended = false;
     let mut texpresso_exited: Option<Instant> = None;
     loop {
-        let first = match events.recv_timeout(POLL_INTERVAL) {
+        let mut next = match events.recv_timeout(POLL_INTERVAL) {
             Ok(event) => Some(event),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,
         };
-        if let Some(first) = first {
-            for event in std::iter::once(first).chain(events.try_iter()) {
+        if next.is_some() {
+            let batch_end = Instant::now() + POLL_INTERVAL;
+            while let Some(event) = next {
                 match event {
                     Event::Editor(Some(line)) => match wire::parse_bytes(&line, format) {
                         Ok(value) => messages.extend(session.handle_editor(value)),
@@ -174,6 +181,13 @@ pub fn run(
                     // The guard ends texpresso.
                     Event::EditorFailed(error) => return Err(error),
                 }
+                // Once the editor has left, shutdown starts at once. The
+                // editor's lines arrive in order, so all that it sent before
+                // it left has been handled by now.
+                if editor_closed || Instant::now() >= batch_end {
+                    break;
+                }
+                next = events.try_recv().ok();
             }
             messages.extend(session.flush());
             report_warnings(&mut session, &to_stderr);
@@ -204,13 +218,16 @@ pub fn run(
     }
     let status = stop(&mut child.0)?;
     // With texpresso gone, a write to its input fails, and that writer stops.
-    // The editor and standard error get the same bounded time to take what
-    // is left. A writer that is still blocked after that is left behind,
-    // and what it holds is dropped when the proxy ends.
+    // Output to the editor is never dropped silently. See
+    // `finish_editor_output` for how long it may take. Standard error and
+    // texpresso's input then get a bounded time to take what is left. A
+    // writer that is still blocked after that is left behind, and what it
+    // holds is dropped when the proxy ends.
     drop(to_editor);
     drop(to_stderr);
+    finish_editor_output(editor_writer, &events, editor_closed)?;
     let deadline = Instant::now() + GRACE_PERIOD;
-    for writer in [texpresso_writer, editor_writer, stderr_writer] {
+    for writer in [texpresso_writer, stderr_writer] {
         while !writer.is_finished() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
         }
@@ -221,18 +238,59 @@ pub fn run(
     Ok(status.code().unwrap_or(if editor_closed { 0 } else { 1 }))
 }
 
+/// Waits until the editor's writer has passed on all that is left, and
+/// returns an error if any of it could not be written.
+///
+/// While the editor's input is still open, for example because texpresso
+/// ended by itself, the editor is there and reading, so the wait has no
+/// time limit. Once the editor's input has ended, whether before this call
+/// (`editor_closed`) or during the wait, the rest gets `GRACE_PERIOD`. If
+/// the editor has not taken it by then, it is dropped, and that is an
+/// error too.
+fn finish_editor_output(
+    writer: JoinHandle<io::Result<()>>,
+    events: &Receiver<Event>,
+    editor_closed: bool,
+) -> io::Result<()> {
+    let mut deadline = editor_closed.then(|| Instant::now() + GRACE_PERIOD);
+    let mut events_open = true;
+    while !writer.is_finished() {
+        match deadline {
+            Some(deadline) if Instant::now() >= deadline => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the editor did not read texpresso's last output, which was dropped",
+                ));
+            }
+            // Other events are no longer handled. A failed write shows in
+            // the writer's result.
+            None if events_open => match events.recv_timeout(Duration::from_millis(10)) {
+                Ok(Event::Editor(None)) => deadline = Some(Instant::now() + GRACE_PERIOD),
+                Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => events_open = false,
+            },
+            _ => thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    writer.join().unwrap_or_else(|_| {
+        Err(io::Error::other(
+            "the thread that writes to the editor panicked",
+        ))
+    })
+}
+
 /// Starts a thread that writes each byte string that it gets to the output
 /// that `open` returns, and flushes the output whenever it has nothing more
-/// to write. If writing fails, the thread passes the error to `failed` and
-/// stops. The thread also stops once the returned sender is dropped and
-/// everything is written.
+/// to write. If writing fails, the thread passes a copy of the error to
+/// `failed`, stops and returns the error. The thread also stops once the
+/// returned sender is dropped and everything is written.
 ///
 /// The output is opened on the thread, so that it can be a lock on
 /// standard output, which holds the lock for the life of the thread.
 fn spawn_writer<W: Write>(
     open: impl FnOnce() -> W + Send + 'static,
     failed: impl FnOnce(io::Error) + Send + 'static,
-) -> (Sender<Vec<u8>>, JoinHandle<()>) {
+) -> (Sender<Vec<u8>>, JoinHandle<io::Result<()>>) {
     let (sender, receiver) = mpsc::channel::<Vec<u8>>();
     let thread = thread::spawn(move || {
         let mut output = open();
@@ -242,10 +300,11 @@ fn spawn_writer<W: Write>(
                 .try_for_each(|bytes| output.write_all(&bytes))
                 .and_then(|()| output.flush());
             if let Err(error) = written {
-                failed(error);
-                return;
+                failed(io::Error::new(error.kind(), error.to_string()));
+                return Err(error);
             }
         }
+        Ok(())
     });
     (sender, thread)
 }
