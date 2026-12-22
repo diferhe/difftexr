@@ -1,0 +1,282 @@
+# A push of a version tag builds and smoke-tests difftexr on Linux, macOS,
+# and Windows, then publishes the archives and checksums to GitHub Releases.
+# A manual run checks the proposed tag against the selected ref and uploads
+# the archives as workflow artifacts.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Proposed release tag for the selected ref (for example, v0.1.0)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check that the tagged commit is on main
+        if: github.event_name == 'push'
+        run: |
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          then
+            echo 'The tagged commit must be in the history of origin/main.' >&2
+            exit 1
+          fi
+      # The tag must be v followed by the full Cargo version, including any
+      # prerelease suffix or build metadata.
+      - name: Check the Cargo version
+        id: check
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import tomllib
+
+          with open("Cargo.toml", "rb") as manifest:
+              version = tomllib.load(manifest)["package"]["version"]
+          tag = os.environ["TAG"]
+          if tag != f"v{version}":
+              raise SystemExit(f"Tag {tag!r} must match Cargo.toml (expected v{version}).")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"version={version}", file=output)
+          PY
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            runner: macos-15
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2025
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.version.outputs.version }}
+      RUSTUP_TOOLCHAIN: '1.99.1'
+      GLIBC_VERSION: '2.17'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+      - uses: mlugg/setup-zig@v2.2.1
+        if: runner.os == 'Linux'
+        with:
+          version: '0.15.2'
+      - name: Install cargo-zigbuild
+        if: runner.os == 'Linux'
+        run: cargo install cargo-zigbuild --version 0.22.1 --locked
+      - name: Build the Linux release binary
+        if: runner.os == 'Linux'
+        run: cargo zigbuild --release --locked --target "$TARGET.$GLIBC_VERSION"
+      - name: Check the Linux binary's glibc requirement
+        if: runner.os == 'Linux'
+        run: |
+          highest=$(LC_ALL=C readelf --wide --version-info "target/$TARGET/release/difftexr" |
+            sed -nE 's/.*Name: (GLIBC_[0-9]+(\.[0-9]+)+) .*/\1/p' | sort -V | tail -n 1)
+          if [[ -z $highest ]]
+          then
+            echo 'Could not find a glibc symbol version in the Linux binary.' >&2
+            exit 1
+          fi
+          echo "Highest required glibc symbol version: $highest"
+          limit="GLIBC_$GLIBC_VERSION"
+          if [[ $(printf '%s\n' "$highest" "$limit" | sort -V | tail -n 1) != "$limit" ]]
+          then
+            echo "The Linux binary requires a newer glibc than $GLIBC_VERSION." >&2
+            exit 1
+          fi
+      - name: Install the Intel macOS Rust target
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: rustup target add x86_64-apple-darwin
+      - name: Build the release binary
+        if: runner.os != 'Linux'
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+        run: cargo build --release --locked --target "$TARGET"
+      - name: Package and smoke-test the binary
+        id: package
+        run: |
+          name="difftexr-$VERSION-$TARGET"
+          binary=difftexr
+          if [[ $RUNNER_OS == Windows ]]
+          then
+            binary+=.exe
+          fi
+
+          mkdir -p "dist/$name"
+          cp "target/$TARGET/release/$binary" LICENSE LICENSE-EXCEPTION README.md CHANGELOG.md "dist/$name/"
+
+          smoke=("./dist/$name/$binary")
+          if [[ $TARGET == x86_64-apple-darwin ]]
+          then
+            smoke=(arch -x86_64 "${smoke[@]}")
+          fi
+          "${smoke[@]}" --version
+          printf 'Old words.\n' > old.tex
+          printf 'New words.\n' > new.tex
+          "${smoke[@]}" old.tex new.tex > diff.tex
+          grep -Fq '\DIFdel{Old ' diff.tex
+          grep -Fq '\DIFadd{New ' diff.tex
+
+          cd dist || exit
+          if [[ $RUNNER_OS == Windows ]]
+          then
+            archive="$name.zip"
+            python - "$name" <<'PY'
+          import shutil
+          import sys
+
+          name = sys.argv[1]
+          shutil.make_archive(name, "zip", base_dir=name)
+          PY
+          else
+            archive="$name.tar.gz"
+            ln -s difftexr "$name/difftexr-texpresso"
+            if [[ $RUNNER_OS == macOS ]]
+            then
+              COPYFILE_DISABLE=1 /usr/bin/tar --no-xattrs --no-mac-metadata \
+                --uid 0 --gid 0 --numeric-owner -czf "$archive" "$name"
+            else
+              tar --owner=0 --group=0 --numeric-owner -czf "$archive" "$name"
+            fi
+          fi
+          echo "path=dist/$archive" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.target }}
+          path: ${{ steps.package.outputs.path }}
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [version, build]
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Publish the GitHub release
+        shell: bash
+        working-directory: dist
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          release_state=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" |
+            jq -sr --arg tag "$TAG" '
+              [.[][] | select(.tag_name == $tag) | .draft]
+              | if any(. == false) then "published"
+                elif any(. == true) then "draft"
+                else "missing"
+                end
+            ')
+          if [[ $release_state == published ]]
+          then
+            echo "Release $TAG is already published." >&2
+            exit 1
+          fi
+
+          shopt -s nullglob
+          archives=(difftexr-"$VERSION"-*.tar.gz difftexr-"$VERSION"-*.zip)
+          if [[ ${#archives[@]} -ne 5 ]]
+          then
+            echo "Expected five release archives but found ${#archives[@]}." >&2
+            exit 1
+          fi
+          sha256sum -- "${archives[@]}" > SHA256SUMS
+
+          write_changelog_notes() {
+            awk -v version="$1" '
+              $1 == "##" {
+                if (found) exit
+                heading = $2
+                sub(/^\[/, "", heading)
+                sub(/\]$/, "", heading)
+                sub(/^v/, "", heading)
+                found = (heading == version)
+                next
+              }
+              found { print }
+            ' ../CHANGELOG.md > "$notes"
+          }
+
+          version_without_metadata=${VERSION%%+*}
+          base_version=${version_without_metadata%%-*}
+          prerelease=false
+          if [[ $version_without_metadata != "$base_version" ]]
+          then
+            prerelease=true
+          fi
+
+          notes="$RUNNER_TEMP/release-notes.md"
+          write_changelog_notes "$VERSION"
+          if ! grep -q '[^[:space:]]' "$notes"
+          then
+            if [[ $prerelease == false ]]
+            then
+              echo "CHANGELOG.md has no release notes for $VERSION." >&2
+              exit 1
+            fi
+            write_changelog_notes "$base_version"
+            if ! grep -q '[^[:space:]]' "$notes"
+            then
+              echo "::warning::No changelog notes for $VERSION or $base_version. Using generated release notes."
+              gh api "repos/$GH_REPO/releases/generate-notes" -f "tag_name=$TAG" --jq .body > "$notes"
+            fi
+          fi
+
+          if [[ $release_state == missing ]]
+          then
+            gh release create "$TAG" --verify-tag --draft --prerelease="$prerelease" --notes-file "$notes"
+          else
+            echo "Resuming draft release $TAG."
+          fi
+          gh release upload "$TAG" "${archives[@]}" SHA256SUMS --clobber
+          gh release edit "$TAG" --verify-tag --draft=false --prerelease="$prerelease" --notes-file "$notes"
