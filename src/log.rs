@@ -46,13 +46,13 @@
 //! in `difftexr texpresso`, or kept pointing at `diff.tex` in `difftexr log`
 //! when the two lines came from different inlined files.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::project::{path_for_tex, tidy};
+use crate::project::{path_for_tex, tex_name, tidy};
 use crate::synctex::LineMap;
 
 /// This prefix begins the trailer line that [`rewrite`] adds to a rewritten
@@ -192,6 +192,7 @@ pub fn rewrite(log: &[u8], map: &LineMap, base: &Path) -> Result<Vec<u8>, String
         base,
         output_dir: &output_dir,
         saw_generated: Cell::new(false),
+        unreadable: RefCell::new(None),
     };
 
     let nl: &[u8] = if contains_subslice(log, b"\r\n") {
@@ -224,6 +225,7 @@ pub fn rewrite(log: &[u8], map: &LineMap, base: &Path) -> Result<Vec<u8>, String
                     nl,
                     lookup.root_file(),
                     &map.files[file_idx],
+                    || lookup.file_name(&map.files[file_idx]),
                 );
                 for &line in block {
                     let rewritten = rewrite_line(line, &mut state, &lookup);
@@ -231,7 +233,14 @@ pub fn rewrite(log: &[u8], map: &LineMap, base: &Path) -> Result<Vec<u8>, String
                 }
             }
             BlockTarget::Generated => {
-                switch_virtual_path(&mut state, &mut out, nl, lookup.root_file(), &generated);
+                switch_virtual_path(
+                    &mut state,
+                    &mut out,
+                    nl,
+                    lookup.root_file(),
+                    &generated,
+                    || lookup.file_name(&generated),
+                );
                 let passthrough = UnmappedLookup(&lookup);
                 for &line in block {
                     let rewritten = rewrite_line(line, &mut state, &passthrough);
@@ -251,6 +260,9 @@ pub fn rewrite(log: &[u8], map: &LineMap, base: &Path) -> Result<Vec<u8>, String
         index = end;
     }
 
+    if let Some(error) = lookup.unreadable.take() {
+        return Err(error);
+    }
     if !lookup.saw_generated.get() {
         return Err(format!(
             "the log file does not mention {}",
@@ -319,11 +331,29 @@ struct MapLookup<'a> {
     base: &'a Path,
     output_dir: &'a Path,
     saw_generated: Cell<bool>,
+    /// The first name that had to be written but that TeX tools cannot
+    /// read, as an error message. The rewrite then fails instead of writing
+    /// a log with that name.
+    unreadable: RefCell<Option<String>>,
 }
 
 impl MapLookup<'_> {
     fn root_file(&self) -> &Path {
         &self.map.files[0]
+    }
+
+    /// Formats `path` for the log, relative to the log's directory where
+    /// TeX tools could not read it otherwise. If there is no such form, the
+    /// error is kept for [`rewrite`] to return, and the name is formatted as
+    /// it is.
+    fn file_name(&self, path: &Path) -> Vec<u8> {
+        match tex_name(path, self.base) {
+            Ok(name) => name.into_owned(),
+            Err(error) => {
+                self.unreadable.borrow_mut().get_or_insert(error);
+                path_for_tex(path).into_owned()
+            }
+        }
     }
 
     fn locate(&self, marked: usize) -> Option<(usize, usize)> {
@@ -375,7 +405,7 @@ impl Lookup for MapLookup<'_> {
     }
 
     fn open_file_bytes(&self, source: &Path) -> Option<Vec<u8>> {
-        (source == self.root_file()).then(|| paren_file_bytes(source))
+        (source == self.root_file()).then(|| paren_file_bytes(&self.file_name(source)))
     }
 
     fn file_line(
@@ -387,7 +417,7 @@ impl Lookup for MapLookup<'_> {
             return (None, None, None);
         };
         let target = self.map.files[file_idx].clone();
-        let file_bytes = error_file_bytes(&target);
+        let file_bytes = error_file_bytes(&self.file_name(&target));
         (Some(target), Some(file_bytes), Some(real))
     }
 
@@ -441,39 +471,38 @@ impl Lookup for UnmappedLookup<'_> {
     }
 }
 
-/// Formats `path` as the file token after `(` in a TeX log. Paths containing
-/// whitespace, parentheses or quotes are wrapped in double quotes so that
-/// downstream log parsers read them as one path and do not count parentheses
-/// inside the name.
-fn paren_file_bytes(path: &Path) -> Vec<u8> {
-    let raw = path_for_tex(path);
+/// Formats a file name, already in the form for TeX tools, as the file
+/// token after `(` in a TeX log. Names containing whitespace, parentheses
+/// or quotes are wrapped in double quotes so that downstream log parsers
+/// read them as one path and do not count parentheses inside the name.
+fn paren_file_bytes(raw: &[u8]) -> Vec<u8> {
     let needs_quotes = raw
         .iter()
         .any(|&b| matches!(b, b' ' | b'\t' | b'(' | b')' | b'"'));
     if needs_quotes && !raw.contains(&b'"') {
         let mut quoted = Vec::with_capacity(raw.len() + 2);
         quoted.push(b'"');
-        quoted.extend_from_slice(&raw);
+        quoted.extend_from_slice(raw);
         quoted.push(b'"');
         quoted
     } else {
-        raw.into_owned()
+        raw.to_vec()
     }
 }
 
-/// Formats `path` before `:line:` in a `file:line:` error message. Quotes are
-/// added only when `path` contains `: `, which could otherwise look like the
-/// end of an error prefix.
-fn error_file_bytes(path: &Path) -> Vec<u8> {
-    let raw = path_for_tex(path);
-    if contains_subslice(&raw, b": ") && !raw.contains(&b'"') {
+/// Formats a file name, already in the form for TeX tools, before `:line:`
+/// in a `file:line:` error message. Quotes are added only when the name
+/// contains `: `, which could otherwise look like the end of an error
+/// prefix.
+fn error_file_bytes(raw: &[u8]) -> Vec<u8> {
+    if contains_subslice(raw, b": ") && !raw.contains(&b'"') {
         let mut quoted = Vec::with_capacity(raw.len() + 2);
         quoted.push(b'"');
-        quoted.extend_from_slice(&raw);
+        quoted.extend_from_slice(raw);
         quoted.push(b'"');
         quoted
     } else {
-        raw.into_owned()
+        raw.to_vec()
     }
 }
 
@@ -833,12 +862,17 @@ fn probe_block(block: &[&[u8]], state: &StreamState, lookup: &MapLookup<'_>) -> 
     }
 }
 
+/// Makes `target` the file that the following log lines belong to, closing
+/// a `(file` marker that [`rewrite`] inserted before and inserting a new
+/// one unless `target` is the root file. `name` gives the name to write
+/// for `target`, and it is only called if the name is written.
 fn switch_virtual_path(
     state: &mut StreamState,
     out: &mut Vec<u8>,
     nl: &[u8],
     root_file: &Path,
     target: &Path,
+    name: impl FnOnce() -> Vec<u8>,
 ) {
     let desired = (target != root_file).then_some(target);
     let current = match state.stack.last() {
@@ -851,7 +885,7 @@ fn switch_virtual_path(
     close_virtual_file(state, out, nl);
     if let Some(path) = desired {
         out.push(b'(');
-        out.extend_from_slice(&paren_file_bytes(path));
+        out.extend_from_slice(&paren_file_bytes(&name()));
         out.extend_from_slice(nl);
         state.stack.push(Paren::VirtualFile(path.to_owned()));
     }
@@ -1609,6 +1643,56 @@ mod tests {
         let text = std::str::from_utf8(bytes).expect("valid UTF-8 log");
         let pos = text.rfind("% difftexr log 1 ").expect("has footer");
         &text[..pos]
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn names_files_without_a_drive_letter_relative_to_the_log() {
+        let volume = r"\\?\Volume{00000000-0000-0000-0000-000000000000}";
+        let other = r"\\?\Volume{11111111-1111-1111-1111-111111111111}";
+        let map = LineMap {
+            output: PathBuf::from(format!(r"{volume}\work\diff.tex")),
+            files: vec![PathBuf::from(format!(r"{volume}\work\ch\new.tex"))],
+            lines: vec![(0, 1)],
+        };
+        let base = PathBuf::from(format!(r"{volume}\work"));
+        let lookup = MapLookup {
+            map: &map,
+            generated: &map.output,
+            base: &base,
+            output_dir: &base,
+            saw_generated: Cell::new(false),
+            unreadable: RefCell::new(None),
+        };
+        assert_eq!(lookup.file_name(&map.files[0]), b"./ch/new.tex");
+        assert!(lookup.unreadable.borrow().is_none());
+        // A file on another volume has no name that TeX tools can read, and
+        // the rewrite will fail with the kept error.
+        let elsewhere = PathBuf::from(format!(r"{other}\x.tex"));
+        let _ = lookup.file_name(&elsewhere);
+        let error = lookup.unreadable.borrow().clone().unwrap();
+        assert!(error.contains("TeX cannot read"), "{error}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rewrites_logs_without_a_drive_letter_relative_to_the_log() {
+        let volume = r"\\?\Volume{00000000-0000-0000-0000-000000000000}";
+        let other = r"\\?\Volume{11111111-1111-1111-1111-111111111111}";
+        let map = LineMap {
+            output: PathBuf::from(format!(r"{volume}\work\diff.tex")),
+            files: vec![PathBuf::from(format!(r"{volume}\work\new.tex"))],
+            lines: vec![(0, 1), (0, 2), (0, 3)],
+        };
+        let log = "(./diff.tex\n./diff.tex:2: Undefined control sequence.\nl.2 \\bad\n)\n";
+        let base = PathBuf::from(format!(r"{volume}\work"));
+        let rewritten = rewrite(log.as_bytes(), &map, &base).unwrap();
+        let text = without_footer(&rewritten);
+        assert!(text.contains("(./new.tex\n"), "{text}");
+        assert!(text.contains("\n./new.tex:2: Undefined"), "{text}");
+        let elsewhere = PathBuf::from(format!(r"{other}\work"));
+        let error = rewrite(log.as_bytes(), &map, &elsewhere).unwrap_err();
+        assert!(error.contains("TeX cannot read"), "{error}");
     }
 
     #[test]

@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use crate::Diff;
-use crate::project::{Flattened, path_for_tex};
+use crate::project::{Flattened, path_for_tex, tex_name};
 
 /// For each line of a generated document, the file and line that it came
 /// from.
@@ -157,7 +157,27 @@ impl LineMap {
 /// Records of other files, such as packages, are left as they are. The byte
 /// counts on the `!` lines are recomputed, because the rewritten records
 /// have different lengths.
+///
+/// The rewrite stops with an error if the rewritten text would be longer
+/// than [`MAX_REWRITTEN`]. Rewritten records can be several times as long
+/// as the old ones, so without a limit the copy could need many times the
+/// memory of the file.
 pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, String> {
+    rewrite_with_limit(synctex, map, base, MAX_REWRITTEN)
+}
+
+/// The most text, in bytes, that [`rewrite`] writes. This is twice the most
+/// that difftexr unpacks from a compressed SyncTeX file.
+pub const MAX_REWRITTEN: usize = 1 << 30;
+
+/// Like [`rewrite`], with `max` in place of [`MAX_REWRITTEN`]. Tests use a
+/// small limit.
+fn rewrite_with_limit(
+    synctex: &str,
+    map: &LineMap,
+    base: &Path,
+    max: usize,
+) -> Result<String, String> {
     let generated = canonical(&map.output);
     let files: Vec<PathBuf> = map.files.iter().map(|f| canonical(f)).collect();
     let mut inputs: HashMap<i32, bool> = HashMap::new();
@@ -196,8 +216,25 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
             Ok(highest_tag)
         })
         .collect::<Result<Vec<_>, String>>()?;
+    // The names for the new `Input:` lines. A viewer reads them, so a name
+    // that TeX tools cannot read stops the rewrite.
+    let mut names = Vec::with_capacity(map.files.len());
+    for (i, file) in map.files.iter().enumerate() {
+        names.push(if existing.contains_key(&i) {
+            String::new()
+        } else {
+            String::from_utf8_lossy(&tex_name(file, base)?).into_owned()
+        });
+    }
 
-    let mut out = String::with_capacity(synctex.len());
+    // The rewritten records are about as long as the old ones. Some room on
+    // top keeps a slightly longer text from doubling the buffer.
+    let room = synctex.len() + synctex.len() / 8 + 4096;
+    let mut out = Bounded {
+        text: String::with_capacity(room.min(max)),
+        max,
+    };
+    let mut piece = String::new();
     let mut last_count_line = 0;
     let mut added_inputs = false;
     for line in synctex.split_inclusive('\n') {
@@ -207,13 +244,11 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
         // ones, so that they are declared before any record uses them.
         if !added_inputs && body.starts_with("Output:") {
             let input_ending = if ending.is_empty() { "\n" } else { ending };
-            for (i, (file, tag)) in map.files.iter().zip(&tags).enumerate() {
+            for (i, (name, tag)) in names.iter().zip(&tags).enumerate() {
                 if !existing.contains_key(&i) {
-                    let _ = write!(
-                        out,
-                        "Input:{tag}:{}{input_ending}",
-                        String::from_utf8_lossy(&path_for_tex(file)),
-                    );
+                    piece.clear();
+                    let _ = write!(piece, "Input:{tag}:{name}{input_ending}");
+                    out.push(&piece)?;
                 }
             }
             added_inputs = true;
@@ -221,9 +256,11 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
         // `!<n>` gives the number of bytes from the previous such line, or
         // from the start of the file, to this line.
         if body.starts_with('!') && body[1..].bytes().all(|b| b.is_ascii_digit()) {
-            let count = out.len() - last_count_line;
-            last_count_line = out.len();
-            let _ = write!(out, "!{count}{ending}");
+            let count = out.text.len() - last_count_line;
+            last_count_line = out.text.len();
+            piece.clear();
+            let _ = write!(piece, "!{count}{ending}");
+            out.push(&piece)?;
             continue;
         }
         match record(body)? {
@@ -237,15 +274,54 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
                         let tag = tags.get(file).ok_or_else(|| {
                             format!("a line mapping uses out-of-range file index {file}")
                         })?;
-                        let _ = write!(out, "{kind}{tag},{original}{rest}{ending}");
+                        piece.clear();
+                        let _ = write!(piece, "{kind}{tag},{original}{rest}{ending}");
+                        out.push(&piece)?;
                     }
-                    None => out.push_str(line),
+                    None => out.push(line)?,
                 }
             }
-            _ => out.push_str(line),
+            _ => out.push(line)?,
         }
     }
-    Ok(out)
+    Ok(out.text)
+}
+
+/// Text that may not grow past `max` bytes. Its buffer grows by a quarter
+/// at a time and never past `max`, instead of doubling as a `String` does.
+struct Bounded {
+    text: String,
+    max: usize,
+}
+
+impl Bounded {
+    fn push(&mut self, piece: &str) -> Result<(), String> {
+        let left = self.max - self.text.len();
+        if piece.len() > left {
+            return Err(format!(
+                "the rewritten SyncTeX text would be longer than {}, which is more than \
+                 difftexr writes",
+                size_text(self.max)
+            ));
+        }
+        if self.text.capacity() - self.text.len() < piece.len() {
+            let more = (self.text.len() / 4).max(piece.len()).min(left);
+            self.text.reserve_exact(more);
+        }
+        self.text.push_str(piece);
+        Ok(())
+    }
+}
+
+/// Writes a number of bytes in whole GiB or MiB where it can.
+fn size_text(bytes: usize) -> String {
+    if bytes.is_multiple_of(1 << 30) {
+        format!("{} GiB", bytes >> 30)
+    } else if bytes.is_multiple_of(1 << 20) {
+        format!("{} MiB", bytes >> 20)
+    } else {
+        format!("{bytes} bytes")
+    }
 }
 
 /// Splits an `Input:<tag>:<path>` line. SyncTeX readers store tags as signed
@@ -386,9 +462,55 @@ mod tests {
     }
 
     #[test]
+    fn stops_when_the_rewritten_text_is_too_long() {
+        let synctex = "SyncTeX Version:1\n\
+            Input:1:/work/diff.tex\n\
+            Output:pdf\n\
+            Content:\n\
+            !40\n\
+            (1,3:10,20:30,0,0\n\
+            !19\n";
+        let once = rewrite(synctex, &map(), Path::new("/")).unwrap();
+        let exact = rewrite_with_limit(synctex, &map(), Path::new("/"), once.len()).unwrap();
+        assert_eq!(exact, once);
+        assert!(exact.capacity() <= once.len());
+        let error =
+            rewrite_with_limit(synctex, &map(), Path::new("/"), once.len() - 1).unwrap_err();
+        assert!(error.contains("longer than"), "{error}");
+    }
+
+    #[test]
     fn refuses_a_synctex_file_for_another_document() {
         let synctex = "SyncTeX Version:1\nInput:1:/elsewhere/x.tex\nOutput:pdf\n";
         assert!(rewrite(synctex, &map(), Path::new("/")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn names_files_without_a_drive_letter_relative_to_the_synctex_file() {
+        let volume = r"\\?\Volume{00000000-0000-0000-0000-000000000000}";
+        let other = r"\\?\Volume{11111111-1111-1111-1111-111111111111}";
+        let map = LineMap {
+            output: PathBuf::from(format!(r"{volume}\work\diff.tex")),
+            files: vec![
+                PathBuf::from(format!(r"{volume}\work\main.tex")),
+                PathBuf::from(format!(r"{volume}\work\ch\a.tex")),
+            ],
+            lines: vec![(0, 1), (1, 7)],
+        };
+        let synctex = format!(
+            "SyncTeX Version:1\nInput:1:{volume}\\work\\diff.tex\nOutput:pdf\nContent:\n\
+             !40\n(1,2:10,20:30,0,0\n!19\n"
+        );
+        let base = PathBuf::from(format!(r"{volume}\work"));
+        let rewritten = rewrite(&synctex, &map, &base).unwrap();
+        let lines: Vec<&str> = rewritten.lines().collect();
+        assert!(lines.contains(&"Input:2:./main.tex"), "{rewritten}");
+        assert!(lines.contains(&"Input:3:./ch/a.tex"), "{rewritten}");
+        assert!(lines.contains(&"(3,7:10,20:30,0,0"), "{rewritten}");
+        // Next to another volume no name works, and nothing is written.
+        let error = rewrite(&synctex, &map, &PathBuf::from(format!(r"{other}\work"))).unwrap_err();
+        assert!(error.contains("TeX cannot read"), "{error}");
     }
 
     #[test]
