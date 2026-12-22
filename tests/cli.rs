@@ -1144,6 +1144,34 @@ fn deleted_text_maps_to_where_it_was_removed() {
 }
 
 #[test]
+fn map_cleanup_and_replacement_recognize_other_versions() {
+    let dir = TempDir::new();
+    dir.write("main.tex", "A paragraph.\n");
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "one"]);
+
+    let name = "diff.difftexr-map";
+    let map_path = dir.0.join(name);
+    let future_map = "difftexr line map 10\n";
+    dir.write(name, future_map);
+    stdout(&difftexr(
+        &dir.0,
+        &["--git", "HEAD", "main.tex", "-o", "diff.tex"],
+    ));
+    assert!(difftexr::synctex::LineMap::parse(&fs::read_to_string(&map_path).unwrap()).is_ok());
+
+    dir.write(name, future_map);
+    stdout(&difftexr(
+        &dir.0,
+        &[
+            "--git", "HEAD", "--to", "HEAD", "main.tex", "-o", "diff.tex",
+        ],
+    ));
+    assert!(!map_path.exists());
+}
+
+#[test]
 fn map_cleanup_and_replacement_protect_unrelated_paths() {
     let dir = TempDir::new();
     dir.write("main.tex", "Version one.\n");
@@ -1159,7 +1187,7 @@ fn map_cleanup_and_replacement_protect_unrelated_paths() {
         ("diff.difftexr-map", "header could not be verified"),
         ("diff.difftexr-map/keep", "it is not a regular file"),
     ] {
-        let unrelated = b"difftexr line map 10\n\xffOther data\n";
+        let unrelated = b"difftexr line map 10x\n\xffOther data\n";
         dir.write(name, "");
         fs::write(dir.0.join(name), unrelated).unwrap();
         let result = difftexr(
@@ -1186,11 +1214,54 @@ fn map_cleanup_and_replacement_protect_unrelated_paths() {
             "{message}"
         );
         assert!(message.contains(reason), "{message}");
+        assert!(message.contains("Remove or rename it"), "{message}");
         assert_eq!(fs::read_to_string(&output_path).unwrap(), output);
         assert_eq!(fs::read(dir.0.join(name)).unwrap(), unrelated);
         fs::remove_file(dir.0.join(name)).unwrap();
     }
     assert!(map_path.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn map_cleanup_warns_and_writes_tex_when_the_map_is_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new();
+    dir.write("main.tex", "A paragraph.\n");
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "one"]);
+    let name = "diff.difftexr-map";
+    let contents = "difftexr line map 1\n";
+    dir.write(name, contents);
+    let map = dir.0.join(name);
+    fs::set_permissions(&map, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::File::open(&map).is_ok() {
+        // A privileged test runner can still read this file.
+        return;
+    }
+
+    let result = difftexr(
+        &dir.0,
+        &[
+            "--git", "HEAD", "--to", "HEAD", "main.tex", "-o", "diff.tex",
+        ],
+    );
+    stdout(&result);
+    let message = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        message.contains("warning: leaving diff.difftexr-map in place"),
+        "{message}"
+    );
+    assert!(message.contains("header could not be read"), "{message}");
+    assert!(
+        fs::read_to_string(dir.0.join("diff.tex"))
+            .unwrap()
+            .contains("A paragraph.")
+    );
+    fs::set_permissions(&map, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read_to_string(&map).unwrap(), contents);
 }
 
 #[cfg(unix)]
@@ -1254,15 +1325,19 @@ fn watch_reports_a_blocked_map_once_and_recovers() {
     let messages = || fs::read_to_string(&stderr).unwrap_or_default();
     let blocked = "cannot replace diff.difftexr-map";
     let reported = wait_for(|| messages().contains(blocked));
-    dir.write(
-        "new/ch/intro.tex",
-        "Revised chapter.\n\\input{missing.tex}\n",
-    );
-    let retried = wait_for(|| messages().contains("cannot read missing.tex"));
+    let replace_main = |text| {
+        dir.write("new/main.tmp", text);
+        fs::rename(dir.0.join("new/main.tmp"), dir.0.join("new/main.tex")).unwrap();
+    };
+    replace_main("Revised chapter.\n");
+    let compared = wait_for(|| messages().contains("new/main.tex has no \\begin{document}"));
+    // Watch finishes the blocked write attempt before it reports the next comparison error.
+    replace_main("\\input{missing.tex}\n");
+    let finished = wait_for(|| messages().contains("cannot read missing.tex"));
     let map = dir.0.join("diff.difftexr-map");
     let protected = fs::read_to_string(&map).unwrap() == "Unrelated data.\n";
     fs::remove_file(&map).unwrap();
-    dir.write("new/ch/intro.tex", "Recovered chapter.\n");
+    replace_main(&MAIN.replace("\\input{ch/intro}", "Recovered chapter."));
     let recovered = wait_for(|| {
         fs::read_to_string(dir.0.join("diff.tex")).is_ok_and(|text| text.contains("Recovered"))
             && map.is_file()
@@ -1270,7 +1345,11 @@ fn watch_reports_a_blocked_map_once_and_recovers() {
     let _ = child.kill();
     child.wait().unwrap();
 
-    assert!(reported && retried && recovered, "{}", messages());
+    assert!(
+        reported && compared && finished && recovered,
+        "{}",
+        messages()
+    );
     assert!(protected);
     assert_eq!(messages().matches(blocked).count(), 1, "{}", messages());
 }

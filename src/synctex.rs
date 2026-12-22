@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufReader, Read};
 use std::num::{IntErrorKind, ParseIntError};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -32,19 +32,27 @@ pub struct LineMap {
     pub lines: Vec<(usize, usize)>,
 }
 
-/// The first line of a line map file.
-const HEADER: &str = "difftexr line map 1";
+const HEADER_PREFIX: &str = "difftexr line map ";
+const VERSION: &str = "1";
 
 impl LineMap {
-    /// Checks the first line without reading the whole file.
+    /// Recognizes maps of any version so they can be replaced during regeneration.
     pub fn has_header(reader: impl Read) -> io::Result<bool> {
-        let mut line = Vec::new();
-        BufReader::new(reader.take((HEADER.len() + 2) as u64)).read_until(b'\n', &mut line)?;
-        let header = line
-            .strip_suffix(b"\r\n")
-            .or_else(|| line.strip_suffix(b"\n"))
-            .unwrap_or(&line);
-        Ok(header == HEADER.as_bytes())
+        let mut bytes = BufReader::new(reader).bytes();
+        for expected in HEADER_PREFIX.bytes() {
+            if bytes.next().transpose()? != Some(expected) {
+                return Ok(false);
+            }
+        }
+        let mut has_digit = false;
+        loop {
+            match bytes.next().transpose()? {
+                Some(b'0'..=b'9') => has_digit = true,
+                None | Some(b'\n') => return Ok(has_digit),
+                Some(b'\r') => return Ok(has_digit && bytes.next().transpose()? == Some(b'\n')),
+                _ => return Ok(false),
+            }
+        }
     }
 
     /// Builds the map for `diff`, the result of comparing against
@@ -65,7 +73,10 @@ impl LineMap {
     /// Writes the map in a simple text format.
     pub fn to_text(&self) -> String {
         let output = path_for_tex(&self.output);
-        let mut text = format!("{HEADER}\noutput {}\n", String::from_utf8_lossy(&output));
+        let mut text = format!(
+            "{HEADER_PREFIX}{VERSION}\noutput {}\n",
+            String::from_utf8_lossy(&output)
+        );
         for (i, file) in self.files.iter().enumerate() {
             let _ = writeln!(
                 text,
@@ -82,7 +93,7 @@ impl LineMap {
     /// Reads a map written by [`LineMap::to_text`].
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut rows = text.lines();
-        if rows.next() != Some(HEADER) {
+        if rows.next().and_then(|row| row.strip_prefix(HEADER_PREFIX)) != Some(VERSION) {
             return Err("this is not a difftexr line map".to_owned());
         }
         let output = rows
@@ -310,15 +321,23 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_only_the_complete_header_line() {
-        for ending in ["", "\n", "\r\n"] {
-            let header = format!("{HEADER}{ending}");
-            assert!(LineMap::has_header(header.as_bytes()).unwrap());
+    fn recognizes_complete_headers_of_any_version() {
+        let long_version = "9".repeat(10_000);
+        for version in [VERSION, "10", &long_version] {
+            for ending in ["", "\n", "\r\n"] {
+                let header = format!("{HEADER_PREFIX}{version}{ending}");
+                assert!(LineMap::has_header(header.as_bytes()).unwrap());
+            }
         }
-        for suffix in ["0\n", "\r", " another format\n"] {
-            let header = format!("{HEADER}{suffix}");
-            assert!(!LineMap::has_header(header.as_bytes()).unwrap());
+        for suffix in ["", "\n", "10\r", "10 another format\n", "-1\n", "１\n"] {
+            let header = format!("{HEADER_PREFIX}{suffix}");
+            assert!(
+                !LineMap::has_header(header.as_bytes()).unwrap(),
+                "{header:?}"
+            );
         }
+        assert!(LineMap::has_header(&b"difftexr line map 10\n\xffOther data\n"[..]).unwrap());
+        assert!(LineMap::parse("difftexr line map 10\noutput diff.tex\n").is_err());
     }
 
     #[test]

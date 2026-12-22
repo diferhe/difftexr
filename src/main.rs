@@ -942,6 +942,7 @@ fn write_result(
     Ok(())
 }
 
+/// Only recognized maps and symbolic links may be removed during cleanup.
 enum MapPath {
     Missing,
     Map(fs::FileType),
@@ -949,6 +950,8 @@ enum MapPath {
     Blocked(&'static str),
 }
 
+/// Stops a map write at a blocked path and lets cleanup warn and continue.
+/// Watch mode repeats the warning only after the reason changes or the path clears.
 fn inspect_map_path(
     path: &Path,
     writing_map: bool,
@@ -960,12 +963,17 @@ fn inspect_map_path(
             Ok(MapPath::Link(file_type))
         } else if !file_type.is_file() {
             Ok(MapPath::Blocked("it is not a regular file"))
-        } else if LineMap::has_header(fs::File::open(path)?)? {
-            Ok(MapPath::Map(file_type))
         } else {
-            Ok(MapPath::Blocked(
-                "its difftexr line map header could not be verified",
-            ))
+            match fs::File::open(path).and_then(LineMap::has_header) {
+                Ok(true) => Ok(MapPath::Map(file_type)),
+                Ok(false) => Ok(MapPath::Blocked(
+                    "its difftexr line map header could not be verified",
+                )),
+                Err(error) if !writing_map && error.kind() != io::ErrorKind::NotFound => Ok(
+                    MapPath::Blocked("its difftexr line map header could not be read"),
+                ),
+                Err(error) => Err(error),
+            }
         }
     };
     let destination = match inspect() {
@@ -977,7 +985,10 @@ fn inspect_map_path(
     };
     if let MapPath::Blocked(reason) = destination {
         if writing_map {
-            bail!("cannot replace {} because {reason}", path.display());
+            bail!(
+                "cannot replace {} because {reason}. Remove or rename it and try again",
+                path.display()
+            );
         }
         if *last_warning != Some(reason) {
             eprintln!(

@@ -93,6 +93,13 @@ Options:
   Bibliographies, listings, verbatim input and `TEXINPUTS` lookups are outside
   these checks. Difftexr rejects symbolic links as output files. The output
   directory may be a symbolic link.
+
+  When writing a line map, a directory or a file without a readable difftexr
+  line map header at `<stem>.difftexr-map` blocks both the TeX and map writes.
+  Remove or rename that file or directory to continue. When the new version
+  comes from git, difftexr warns, leaves that path in place, and writes the TeX.
+  A symbolic link at the map path is replaced by the new map or removed when
+  no map is written. Its target stays untouched.
 - `--style underline|cfont`: how changes look. `underline` (the default, as in
   latexdiff) shows added text in blue with a wavy underline and deleted text
   in red, struck out. `cfont` uses only colour and font changes. The colours
