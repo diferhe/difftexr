@@ -1,6 +1,14 @@
 {
   "entries": [
     {
+      "commit": "0be79f563e1c5a275ee58f858f855b24b0a70501",
+      "date": "2026-12-22T21:45:21Z",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "suite": "b16c2f12d17785c0",
+      "difftexr": 18.254,
+      "markup": 0.8757313926730776
+    },
+    {
       "commit": "e606fc60eee7d5aa833610cc47b67f7917b26a85",
       "date": "2026-12-22T21:40:46Z",
       "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
