@@ -402,6 +402,22 @@ impl Files for OldRoot {
         }
     }
 
+    fn read_skipped(&self, path: &Path) -> Option<String> {
+        if path == self.root {
+            Some(self.text.clone())
+        } else {
+            self.rest.read_skipped(path)
+        }
+    }
+
+    fn size(&self, path: &Path) -> Option<u64> {
+        if path == self.root {
+            Some(self.text.len() as u64)
+        } else {
+            self.rest.size(path)
+        }
+    }
+
     fn open_binary(&self, path: &Path) -> Result<Box<dyn io::Read + '_>, project::FileError> {
         if path == self.root {
             Ok(Box::new(io::Cursor::new(self.text.as_bytes())))
@@ -959,8 +975,9 @@ fn absolute(path: &Path) -> PathBuf {
 
 /// The most text, in bytes, that a compressed SyncTeX file may unpack to.
 /// A small gzip file can unpack to more than a thousand times its size, and
-/// the whole text and its rewritten copy are held in memory, so the two
-/// together stay well below 2 GiB. The SyncTeX file of a long book is a few
+/// the whole text and its rewritten copy are held in memory. The copy may
+/// be at most [`synctex::MAX_REWRITTEN`] long, twice this limit, so the two
+/// together stay below 2 GiB. The SyncTeX file of a long book is a few
 /// hundred MiB at most.
 const MAX_SYNCTEX_TEXT: u64 = 512 << 20;
 
@@ -1536,6 +1553,7 @@ mod tests {
         assert_eq!(unpack_synctex(&two, 20).unwrap(), "Input:1:a\nInput:2:b\n");
         assert!(unpack_synctex(&two, 19).is_err());
         assert_eq!(MAX_SYNCTEX_TEXT, 512 << 20);
+        assert_eq!(synctex::MAX_REWRITTEN as u64, 2 * MAX_SYNCTEX_TEXT);
         assert!(unpack_synctex(&gzip(&[0xff]), MAX_SYNCTEX_TEXT).is_err());
     }
 

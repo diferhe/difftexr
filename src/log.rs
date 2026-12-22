@@ -1694,7 +1694,6 @@ mod tests {
         let text = without_footer(&rewritten);
         assert!(text.contains("(./new.tex\n"), "{text}");
         assert!(text.contains("\n./new.tex:2: Undefined"), "{text}");
-        // Next to another volume no name works, and the rewrite fails.
         let elsewhere = PathBuf::from(format!(r"{other}\work"));
         let error = rewrite(log.as_bytes(), &map, &elsewhere).unwrap_err();
         assert!(error.contains("TeX cannot read"), "{error}");

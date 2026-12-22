@@ -33,6 +33,13 @@ pub trait Files {
         self.read(path).ok()
     }
 
+    /// Returns the size of a file in bytes if it can be found without
+    /// reading the file, so that inlining can stop before it reads a file
+    /// that is too large. `None` means that the size is not known.
+    fn size(&self, _path: &Path) -> Option<u64> {
+        None
+    }
+
     /// Opens a file as bytes, such as an image, and streams it.
     fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError>;
 
@@ -89,6 +96,11 @@ impl Files for Disk {
         let mut text = String::new();
         reader.read_to_string(&mut text).ok()?;
         Some(text)
+    }
+
+    fn size(&self, path: &Path) -> Option<u64> {
+        let metadata = std::fs::metadata(self.root.join(path)).ok()?;
+        metadata.is_file().then_some(metadata.len())
     }
 
     fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError> {
@@ -866,7 +878,6 @@ fn read_with_limit(
     inline: bool,
     limit: usize,
 ) -> io::Result<Flattened> {
-    let text = read_tex(files, main)?;
     let mut flattener = Flattener {
         files,
         result: Flattened {
@@ -879,6 +890,8 @@ fn read_with_limit(
         read_bytes: 0,
         limit,
     };
+    flattener.check_size(main)?;
+    let text = read_tex(files, main)?;
     flattener.count(text.len())?;
     flattener.result.line_starts.push(line_starts(&text));
     let piece = if inline {
@@ -913,7 +926,10 @@ fn read_tex(files: &dyn Files, path: &Path) -> io::Result<String> {
     }
 }
 
-/// The maximum number of files that can be nested when inlining.
+/// The maximum number of files that can be nested when inlining. Files
+/// nested more than one level deeper are not protected from being
+/// overwritten by the output, which is safe because TeX cannot open that
+/// many files at once (TeX Live allows 15), so such a file is never an input.
 const MAX_DEPTH: usize = 32;
 
 /// The most text, in bytes, that inlining may read. Each inclusion also
@@ -1060,7 +1076,7 @@ impl Flattener<'_> {
             return Ok(None);
         }
 
-        let Some((path, text)) = self.find_file(kind, name, base) else {
+        let Some((path, text)) = self.find_file(kind, name, base)? else {
             return Ok(None);
         };
         // The text counts even if it is not inlined, because a file that
@@ -1130,21 +1146,22 @@ impl Flattener<'_> {
         kind: &Inclusion,
         name: &str,
         base: &Path,
-    ) -> Option<(PathBuf, String)> {
+    ) -> io::Result<Option<(PathBuf, String)>> {
         for path in include_paths(kind, name, base) {
+            self.check_size(&path)?;
             match read_tex(self.files, &path) {
-                Ok(text) => return Some((path, text)),
+                Ok(text) => return Ok(Some((path, text))),
                 Err(error) => {
                     self.result.include_candidates.push(path);
                     if error.kind() == io::ErrorKind::Unsupported {
                         self.warn(format!("{error}; {name} is not inlined"));
-                        return None;
+                        return Ok(None);
                     }
                 }
             }
         }
         self.warn(format!("cannot read {name}; it is not inlined"));
-        None
+        Ok(None)
     }
 
     fn skip_include(&mut self, kind: &Inclusion, name: &str, base: &Path) -> io::Result<()> {
@@ -1189,6 +1206,7 @@ impl Flattener<'_> {
             return Ok(());
         }
         self.scanned.insert(key, depth);
+        self.check_size(&path)?;
         let Some(text) = self.files.read_skipped(&path) else {
             return Ok(());
         };
@@ -1223,18 +1241,32 @@ impl Flattener<'_> {
         if self.read_bytes <= self.limit {
             return Ok(());
         }
+        Err(self.too_large())
+    }
+
+    /// Returns the error of [`Flattener::count`] before reading `path` if
+    /// the file is known to be longer than what is left of the limit.
+    fn check_size(&self, path: &Path) -> io::Result<()> {
+        let left = self.limit.saturating_sub(self.read_bytes) as u64;
+        match self.files.size(path) {
+            Some(size) if size > left => Err(self.too_large()),
+            _ => Ok(()),
+        }
+    }
+
+    fn too_large(&self) -> io::Error {
         let limit = if self.limit.is_multiple_of(1 << 20) {
             format!("{} MiB", self.limit >> 20)
         } else {
             format!("{} bytes", self.limit)
         };
-        Err(io::Error::new(
+        io::Error::new(
             io::ErrorKind::FileTooLarge,
             format!(
                 "the document and the files that it includes add up to more than {limit} of \
                  text, which usually means that some file is included too many times"
             ),
-        ))
+        )
     }
 }
 
@@ -1759,9 +1791,62 @@ mod tests {
         let result =
             read_with_limit(&files, Path::new("main.tex"), true, main.len() + 1200).unwrap();
         assert_eq!(result.text.len(), main.len() + 100);
-        // A main file that is too long by itself stops at once.
         let error = read_with_limit(&files, Path::new("main.tex"), false, 10).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+    }
+
+    /// Files that say that `huge.tex` is larger than any limit, and fail
+    /// the test if it is read anyway.
+    struct Huge(MemoryFiles);
+
+    impl Files for Huge {
+        fn read(&self, path: &Path) -> io::Result<String> {
+            assert!(!path.ends_with("huge.tex"), "read {}", path.display());
+            self.0.read(path)
+        }
+
+        fn size(&self, path: &Path) -> Option<u64> {
+            path.ends_with("huge.tex").then_some(u64::MAX)
+        }
+
+        fn open_binary(&self, path: &Path) -> Result<Box<dyn Read + '_>, FileError> {
+            self.0.open_binary(path)
+        }
+    }
+
+    #[test]
+    fn stops_before_reading_a_file_that_is_too_large() {
+        for (main, inline) in [
+            ("\\input{huge}", true),
+            ("\\includeonly{}\\include{huge}", true),
+            ("\\input{huge}", false),
+        ] {
+            let files = Huge(MemoryFiles::from_slice(&[
+                ("main.tex", main),
+                ("huge.tex", ""),
+            ]));
+            let error = read_with_limit(&files, Path::new("main.tex"), inline, 1000).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::FileTooLarge, "{main}");
+        }
+        let files = Huge(MemoryFiles::from_slice(&[("huge.tex", "")]));
+        let error = read_with_limit(&files, Path::new("huge.tex"), true, 1000).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+    }
+
+    #[test]
+    fn knows_the_size_of_files_on_the_disk() {
+        let dir = std::env::temp_dir().join(format!("difftexr-size-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("main.tex"), "\\input{big}\n").unwrap();
+        std::fs::write(dir.join("big.tex"), "x".repeat(2000)).unwrap();
+        let disk = Disk::new(&dir);
+        assert_eq!(disk.size(Path::new("big.tex")), Some(2000));
+        assert_eq!(disk.size(Path::new("sub")), None);
+        assert_eq!(disk.size(Path::new("missing.tex")), None);
+        let error = read_with_limit(&disk, Path::new("main.tex"), true, 1000).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

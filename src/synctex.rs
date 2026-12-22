@@ -108,7 +108,27 @@ impl LineMap {
 /// Records of other files, such as packages, are left as they are. The byte
 /// counts on the `!` lines are recomputed, because the rewritten records
 /// have different lengths.
+///
+/// The rewrite stops with an error if the rewritten text would be longer
+/// than [`MAX_REWRITTEN`]. Rewritten records can be several times as long
+/// as the old ones, so without a limit the copy could need many times the
+/// memory of the file.
 pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, String> {
+    rewrite_with_limit(synctex, map, base, MAX_REWRITTEN)
+}
+
+/// The most text, in bytes, that [`rewrite`] writes. This is twice the most
+/// that difftexr unpacks from a compressed SyncTeX file.
+pub const MAX_REWRITTEN: usize = 1 << 30;
+
+/// Like [`rewrite`], with `max` in place of [`MAX_REWRITTEN`]. Tests use a
+/// small limit.
+fn rewrite_with_limit(
+    synctex: &str,
+    map: &LineMap,
+    base: &Path,
+    max: usize,
+) -> Result<String, String> {
     let generated = canonical(&map.output);
     let files: Vec<PathBuf> = map.files.iter().map(|f| canonical(f)).collect();
     let mut inputs: HashMap<u64, bool> = HashMap::new();
@@ -150,7 +170,12 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
 
     // The rewritten records are about as long as the old ones. Some room on
     // top keeps a slightly longer text from doubling the buffer.
-    let mut out = String::with_capacity(synctex.len() + synctex.len() / 8 + 4096);
+    let room = synctex.len() + synctex.len() / 8 + 4096;
+    let mut out = Bounded {
+        text: String::with_capacity(room.min(max)),
+        max,
+    };
+    let mut piece = String::new();
     let mut last_count_line = 0;
     let mut added_inputs = false;
     for line in synctex.split_inclusive('\n') {
@@ -162,7 +187,9 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
             let input_ending = if ending.is_empty() { "\n" } else { ending };
             for (i, name) in names.iter().enumerate() {
                 if !existing.contains_key(&i) {
-                    let _ = write!(out, "Input:{}:{name}{input_ending}", new_tag(i));
+                    piece.clear();
+                    let _ = write!(piece, "Input:{}:{name}{input_ending}", new_tag(i));
+                    out.push(&piece)?;
                 }
             }
             added_inputs = true;
@@ -170,24 +197,65 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
         // `!<n>` gives the number of bytes from the previous such line, or
         // from the start of the file, to this line.
         if body.starts_with('!') && body[1..].bytes().all(|b| b.is_ascii_digit()) {
-            let count = out.len() - last_count_line;
-            last_count_line = out.len();
-            let _ = write!(out, "!{count}{ending}");
+            let count = out.text.len() - last_count_line;
+            last_count_line = out.text.len();
+            piece.clear();
+            let _ = write!(piece, "!{count}{ending}");
+            out.push(&piece)?;
             continue;
         }
         match record(body) {
             Some((kind, tag, number, rest)) if inputs.get(&tag) == Some(&true) => {
                 match map.lines.get(number.wrapping_sub(1) as usize) {
                     Some(&(file, original)) => {
-                        let _ = write!(out, "{kind}{},{original}{rest}{ending}", new_tag(file));
+                        piece.clear();
+                        let _ = write!(piece, "{kind}{},{original}{rest}{ending}", new_tag(file));
+                        out.push(&piece)?;
                     }
-                    None => out.push_str(line),
+                    None => out.push(line)?,
                 }
             }
-            _ => out.push_str(line),
+            _ => out.push(line)?,
         }
     }
-    Ok(out)
+    Ok(out.text)
+}
+
+/// Text that may not grow past `max` bytes. Its buffer grows by a quarter
+/// at a time and never past `max`, instead of doubling as a `String` does.
+struct Bounded {
+    text: String,
+    max: usize,
+}
+
+impl Bounded {
+    fn push(&mut self, piece: &str) -> Result<(), String> {
+        let left = self.max - self.text.len();
+        if piece.len() > left {
+            return Err(format!(
+                "the rewritten SyncTeX text would be longer than {}, which is more than \
+                 difftexr writes",
+                size_text(self.max)
+            ));
+        }
+        if self.text.capacity() - self.text.len() < piece.len() {
+            let more = (self.text.len() / 4).max(piece.len()).min(left);
+            self.text.reserve_exact(more);
+        }
+        self.text.push_str(piece);
+        Ok(())
+    }
+}
+
+/// Writes a number of bytes in whole GiB or MiB where it can.
+fn size_text(bytes: usize) -> String {
+    if bytes.is_multiple_of(1 << 30) {
+        format!("{} GiB", bytes >> 30)
+    } else if bytes.is_multiple_of(1 << 20) {
+        format!("{} MiB", bytes >> 20)
+    } else {
+        format!("{bytes} bytes")
+    }
 }
 
 /// Splits an `Input:<tag>:<path>` line.
@@ -279,6 +347,24 @@ mod tests {
         let once = rewrite(synctex, &map(), Path::new("/")).unwrap();
         let twice = rewrite(&once, &map(), Path::new("/")).unwrap();
         assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn stops_when_the_rewritten_text_is_too_long() {
+        let synctex = "SyncTeX Version:1\n\
+            Input:1:/work/diff.tex\n\
+            Output:pdf\n\
+            Content:\n\
+            !40\n\
+            (1,3:10,20:30,0,0\n\
+            !19\n";
+        let once = rewrite(synctex, &map(), Path::new("/")).unwrap();
+        let exact = rewrite_with_limit(synctex, &map(), Path::new("/"), once.len()).unwrap();
+        assert_eq!(exact, once);
+        assert!(exact.capacity() <= once.len());
+        let error =
+            rewrite_with_limit(synctex, &map(), Path::new("/"), once.len() - 1).unwrap_err();
+        assert!(error.contains("longer than"), "{error}");
     }
 
     #[test]
