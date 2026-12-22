@@ -13,7 +13,8 @@ output compiles with pdflatex, XeLaTeX, LuaLaTeX, tectonic and texpresso, and
 
 It is written in Rust and is much faster than latexdiff. On a 220 KB document
 with about 5% of paragraphs changed, difftexr took 30 ms and latexdiff took
-133 s.
+133 s. The [benchmark page](https://diferhe.github.io/difftexr/) shows
+current timings for a set of typical cases, measured on each push to main.
 
 ## Installation
 

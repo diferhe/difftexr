@@ -53,7 +53,7 @@ struct Cli {
     #[arg(long)]
     flatten: bool,
     /// Write the result to this file instead of standard output.
-    #[arg(short, long)]
+    #[arg(short, long, value_name = "FILE")]
     output: Option<PathBuf>,
     /// Keep running, and write the result again each time one of the files
     /// on the disk changes. Needs --output.
@@ -785,8 +785,9 @@ fn compare(
     };
     if cli.output.is_some() && line_map.is_none() {
         eprintln!(
-            "difftexr: note: no line map for SyncTeX is written, because the new \
-             version comes from git and not from files you can edit"
+            "difftexr: note: no line map is written, because the new version comes \
+             from git and not from files you can edit. Without it, `difftexr synctex` \
+             and `difftexr log` cannot translate line numbers"
         );
     }
     Ok(Comparison {
