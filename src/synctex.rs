@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::Diff;
-use crate::project::{Flattened, path_for_tex};
+use crate::project::{Flattened, path_for_tex, tex_name};
 
 /// For each line of a generated document, the file and line that it came
 /// from.
@@ -137,6 +137,16 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
         Some(&tag) => tag,
         None => highest_tag + 1 + file as u64,
     };
+    // The names for the new `Input:` lines. A viewer reads them, so a name
+    // that TeX tools cannot read stops the rewrite.
+    let mut names = Vec::with_capacity(map.files.len());
+    for (i, file) in map.files.iter().enumerate() {
+        names.push(if existing.contains_key(&i) {
+            String::new()
+        } else {
+            String::from_utf8_lossy(&tex_name(file, base)?).into_owned()
+        });
+    }
 
     let mut out = String::with_capacity(synctex.len());
     let mut last_count_line = 0;
@@ -148,15 +158,9 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
         // ones, so that they are declared before any record uses them.
         if !added_inputs && body.starts_with("Output:") {
             let input_ending = if ending.is_empty() { "\n" } else { ending };
-            for (i, file) in map.files.iter().enumerate() {
+            for (i, name) in names.iter().enumerate() {
                 if !existing.contains_key(&i) {
-                    let _ = write!(
-                        out,
-                        "Input:{}:{}{}",
-                        new_tag(i),
-                        String::from_utf8_lossy(&path_for_tex(file)),
-                        input_ending
-                    );
+                    let _ = write!(out, "Input:{}:{name}{input_ending}", new_tag(i));
                 }
             }
             added_inputs = true;
@@ -279,5 +283,33 @@ mod tests {
     fn refuses_a_synctex_file_for_another_document() {
         let synctex = "SyncTeX Version:1\nInput:1:/elsewhere/x.tex\nOutput:pdf\n";
         assert!(rewrite(synctex, &map(), Path::new("/")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn names_files_without_a_drive_letter_relative_to_the_synctex_file() {
+        let volume = r"\\?\Volume{00000000-0000-0000-0000-000000000000}";
+        let other = r"\\?\Volume{11111111-1111-1111-1111-111111111111}";
+        let map = LineMap {
+            output: PathBuf::from(format!(r"{volume}\work\diff.tex")),
+            files: vec![
+                PathBuf::from(format!(r"{volume}\work\main.tex")),
+                PathBuf::from(format!(r"{volume}\work\ch\a.tex")),
+            ],
+            lines: vec![(0, 1), (1, 7)],
+        };
+        let synctex = format!(
+            "SyncTeX Version:1\nInput:1:{volume}\\work\\diff.tex\nOutput:pdf\nContent:\n\
+             !40\n(1,2:10,20:30,0,0\n!19\n"
+        );
+        let base = PathBuf::from(format!(r"{volume}\work"));
+        let rewritten = rewrite(&synctex, &map, &base).unwrap();
+        let lines: Vec<&str> = rewritten.lines().collect();
+        assert!(lines.contains(&"Input:2:./main.tex"), "{rewritten}");
+        assert!(lines.contains(&"Input:3:./ch/a.tex"), "{rewritten}");
+        assert!(lines.contains(&"(3,7:10,20:30,0,0"), "{rewritten}");
+        // Next to another volume no name works, and nothing is written.
+        let error = rewrite(&synctex, &map, &PathBuf::from(format!(r"{other}\work"))).unwrap_err();
+        assert!(error.contains("TeX cannot read"), "{error}");
     }
 }

@@ -163,7 +163,10 @@ pub fn regions(ops: &[DiffOp]) -> Vec<Region> {
 
 /// The fraction of the two sequences that the diff found equal, from 0 to 1.
 pub fn similarity(ops: &[DiffOp], old_len: usize, new_len: usize) -> f64 {
-    if old_len + new_len == 0 {
+    // The lengths are added as floating-point numbers, which cannot
+    // overflow.
+    let total = old_len as f64 + new_len as f64;
+    if total == 0.0 {
         return 1.0;
     }
     let equal: usize = ops
@@ -171,7 +174,7 @@ pub fn similarity(ops: &[DiffOp], old_len: usize, new_len: usize) -> f64 {
         .filter(|op| op.tag() == DiffTag::Equal)
         .map(|op| op.new_range().len())
         .sum();
-    2.0 * equal as f64 / (old_len + new_len) as f64
+    2.0 * equal as f64 / total
 }
 
 pub fn key_similarity<T: Hash + Eq>(old: &[T], new: &[T], budget: Budget) -> f64 {
@@ -184,12 +187,19 @@ pub fn key_similarity<T: Hash + Eq>(old: &[T], new: &[T], budget: Budget) -> f64
     }
     // Each matched key counts twice in the similarity. If the shorter list
     // cannot reach the threshold even when fully matched, skip the diff.
-    let best_possible = 2.0 * shorter as f64 / (shorter + longer) as f64;
+    let best_possible = 2.0 * shorter as f64 / (shorter as f64 + longer as f64);
     if best_possible < PAIR_THRESHOLD {
         return 0.0;
     }
     let ops = diff_slices(Algorithm::Myers, old, new, budget);
     similarity(&ops, old.len(), new.len())
+}
+
+/// Returns true if pairing every old item with every new item would mean
+/// more than [`MAX_PAIRS`] pairs. The product saturates, so that huge
+/// lengths count as too many instead of wrapping around to a small number.
+fn too_many_pairs(old_len: usize, new_len: usize) -> bool {
+    old_len.saturating_mul(new_len) > MAX_PAIRS
 }
 
 /// One step of an alignment between old and new items.
@@ -204,7 +214,7 @@ pub enum Pair {
 /// total similarity. Pairs below [`PAIR_THRESHOLD`] are not formed. Where an
 /// old and a new item are both unpaired, the old one comes first.
 pub fn align(old_len: usize, new_len: usize, score: impl Fn(usize, usize) -> f64) -> Vec<Pair> {
-    if old_len * new_len > MAX_PAIRS || old_len == 0 || new_len == 0 {
+    if too_many_pairs(old_len, new_len) || old_len == 0 || new_len == 0 {
         let olds = (0..old_len).map(Pair::Old);
         return olds.chain((0..new_len).map(Pair::New)).collect();
     }
@@ -280,6 +290,19 @@ mod tests {
         // No limit stays no limit.
         let unlimited = Budget::new(None).for_preamble();
         assert_eq!((unlimited.deadline, unlimited.per_call), (None, None));
+    }
+
+    #[test]
+    fn huge_regions_count_as_too_many_pairs_instead_of_overflowing() {
+        assert!(!too_many_pairs(100, 100));
+        assert!(too_many_pairs(100, 101));
+        // These products wrap around to zero or one without saturation.
+        assert!(too_many_pairs(
+            1 << (usize::BITS / 2),
+            1 << (usize::BITS / 2)
+        ));
+        assert!(too_many_pairs(usize::MAX, usize::MAX));
+        assert_eq!(similarity(&[], usize::MAX, usize::MAX), 0.0);
     }
 
     #[test]

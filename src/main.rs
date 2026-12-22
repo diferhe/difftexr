@@ -957,6 +957,33 @@ fn absolute(path: &Path) -> PathBuf {
     canonical(&std::path::absolute(path).unwrap_or_else(|_| path.to_owned()))
 }
 
+/// The most text, in bytes, that a compressed SyncTeX file may unpack to.
+/// A small gzip file can unpack to more than a thousand times its size, and
+/// the whole text and its rewritten copy are held in memory. The SyncTeX
+/// file of a long book is a few hundred MiB at most.
+const MAX_SYNCTEX_TEXT: u64 = 1 << 30;
+
+/// Unpacks a gzip-compressed SyncTeX file, and stops with an error if the
+/// text would be longer than `limit` bytes.
+fn unpack_synctex(compressed: &[u8], limit: u64) -> Result<String> {
+    let mut bytes = Vec::new();
+    // A gzip file may consist of several parts, and all of them are read.
+    MultiGzDecoder::new(compressed)
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        let size = if limit.is_multiple_of(1 << 30) {
+            format!("{} GiB", limit >> 30)
+        } else if limit.is_multiple_of(1 << 20) {
+            format!("{} MiB", limit >> 20)
+        } else {
+            format!("{limit} bytes")
+        };
+        bail!("it unpacks to more than {size}, which is more than difftexr reads");
+    }
+    Ok(String::from_utf8(bytes)?)
+}
+
 /// Rewrites a SyncTeX file, compressed or not, so that it points at the
 /// files of the new version.
 fn rewrite_synctex(file: &Path, map: Option<&Path>) -> Result<()> {
@@ -968,12 +995,8 @@ fn rewrite_synctex(file: &Path, map: Option<&Path>) -> Result<()> {
     let bytes = fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
     let compressed = bytes.starts_with(&[0x1f, 0x8b]);
     let text = if compressed {
-        let mut text = String::new();
-        // A gzip file may consist of several parts, and all of them are read.
-        MultiGzDecoder::new(bytes.as_slice())
-            .read_to_string(&mut text)
-            .with_context(|| format!("cannot decompress {}", file.display()))?;
-        text
+        unpack_synctex(&bytes, MAX_SYNCTEX_TEXT)
+            .with_context(|| format!("cannot decompress {}", file.display()))?
     } else {
         String::from_utf8(bytes).with_context(|| format!("{} is not text", file.display()))?
     };
@@ -1472,6 +1495,34 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn gzip(text: &[u8]) -> Vec<u8> {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(text).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn unpacks_synctex_files_up_to_a_limit() {
+        // Ten thousand bytes pack into a few dozen, so the packed size says
+        // little about the unpacked size.
+        let text = "x".repeat(10_000);
+        let packed = gzip(text.as_bytes());
+        assert!(packed.len() < 1000);
+        assert_eq!(unpack_synctex(&packed, 10_000).unwrap(), text);
+        let error = unpack_synctex(&packed, 9_999).unwrap_err().to_string();
+        assert!(error.contains("more than 9999 bytes"), "{error}");
+        let error = unpack_synctex(&packed, 0).unwrap_err().to_string();
+        assert!(error.contains("more than"), "{error}");
+        // All parts of a gzip file count towards the limit.
+        let mut two = gzip(b"Input:1:a\n");
+        two.extend(gzip(b"Input:2:b\n"));
+        assert_eq!(unpack_synctex(&two, 20).unwrap(), "Input:1:a\nInput:2:b\n");
+        assert!(unpack_synctex(&two, 19).is_err());
+        // The default limit is 1 GiB, and text that is not UTF-8 is an error.
+        assert_eq!(MAX_SYNCTEX_TEXT, 1 << 30);
+        assert!(unpack_synctex(&gzip(&[0xff]), MAX_SYNCTEX_TEXT).is_err());
+    }
 
     #[test]
     fn parses_plain_decimal_seconds_and_rejects_invalid_values() {
