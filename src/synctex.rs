@@ -10,6 +10,8 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::io::{self, BufRead, BufReader, Read};
+use std::num::IntErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::Diff;
@@ -33,6 +35,17 @@ pub struct LineMap {
 const HEADER: &str = "difftexr line map 1";
 
 impl LineMap {
+    /// Checks the first line without reading the whole file.
+    pub fn has_header(reader: impl Read) -> io::Result<bool> {
+        let mut line = Vec::new();
+        BufReader::new(reader.take((HEADER.len() + 2) as u64)).read_until(b'\n', &mut line)?;
+        let header = line
+            .strip_suffix(b"\r\n")
+            .or_else(|| line.strip_suffix(b"\n"))
+            .unwrap_or(&line);
+        Ok(header == HEADER.as_bytes())
+    }
+
     /// Builds the map for `diff`, the result of comparing against
     /// `new`. `files` holds the absolute paths of `new.files`.
     pub fn new(diff: &Diff, new: &Flattened, output: PathBuf, files: Vec<PathBuf>) -> Self {
@@ -76,22 +89,46 @@ impl LineMap {
             .and_then(|row| row.strip_prefix("output "))
             .map(PathBuf::from)
             .ok_or("the line map does not name its document")?;
-        let mut files = Vec::new();
+        let mut files = HashMap::new();
         let mut lines = Vec::new();
         for (number, row) in rows.enumerate() {
             let bad = || format!("line {} of the line map is malformed", number + 3);
+            let file_index = |index: &str| {
+                index.parse::<usize>().map_err(|_| {
+                    format!(
+                        "invalid or out-of-range file index {index:?} on line {} of the line map",
+                        number + 3
+                    )
+                })
+            };
             if let Some(rest) = row.strip_prefix("file ") {
-                let (_, path) = rest.split_once(' ').ok_or_else(bad)?;
-                files.push(PathBuf::from(path));
+                let (index, path) = rest.split_once(' ').ok_or_else(bad)?;
+                let index = file_index(index)?;
+                if files.insert(index, PathBuf::from(path)).is_some() {
+                    return Err(format!("duplicate file index {index} in the line map"));
+                }
             } else {
                 let (file, line) = row.split_once(' ').ok_or_else(bad)?;
-                let file: usize = file.parse().map_err(|_| bad())?;
                 let line: usize = line.parse().map_err(|_| bad())?;
-                if file >= files.len() {
-                    return Err(bad());
-                }
-                lines.push((file, line));
+                lines.push((file_index(file)?, line));
             }
+        }
+        let file_count = files.len();
+        let files = (0..file_count)
+            .map(|index| {
+                files.remove(&index).ok_or_else(|| {
+                    let mut error = format!("the line map is missing file index {index}");
+                    if let Some(bad) = files.keys().filter(|&&key| key >= file_count).min() {
+                        let _ = write!(error, ", and file index {bad} is out of range");
+                    }
+                    error
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        if let Some(&(file, _)) = lines.iter().find(|&&(file, _)| file >= file_count) {
+            return Err(format!(
+                "a line mapping uses out-of-range file index {file}"
+            ));
         }
         Ok(Self {
             output,
@@ -117,7 +154,7 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
     let mut existing: HashMap<usize, u64> = HashMap::new();
     let mut highest_tag = 0;
     for line in synctex.lines() {
-        if let Some((tag, path)) = input_line(line) {
+        if let Some((tag, path)) = input_line(line)? {
             highest_tag = highest_tag.max(tag);
             let path = canonical(&base.join(path));
             let is_generated = !path.as_os_str().is_empty() && path == generated;
@@ -133,10 +170,17 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
             String::from_utf8_lossy(&path_for_tex(&generated))
         ));
     }
-    let new_tag = |file: usize| match existing.get(&file) {
-        Some(&tag) => tag,
-        None => highest_tag + 1 + file as u64,
-    };
+    let tags = (0..map.files.len())
+        .map(|file| {
+            if let Some(&tag) = existing.get(&file) {
+                return Ok(tag);
+            }
+            highest_tag = highest_tag
+                .checked_add(1)
+                .ok_or("cannot allocate a SyncTeX input tag because the tag would overflow")?;
+            Ok(highest_tag)
+        })
+        .collect::<Result<Vec<_>, &str>>()?;
 
     let mut out = String::with_capacity(synctex.len());
     let mut last_count_line = 0;
@@ -148,14 +192,12 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
         // ones, so that they are declared before any record uses them.
         if !added_inputs && body.starts_with("Output:") {
             let input_ending = if ending.is_empty() { "\n" } else { ending };
-            for (i, file) in map.files.iter().enumerate() {
+            for (i, (file, tag)) in map.files.iter().zip(&tags).enumerate() {
                 if !existing.contains_key(&i) {
                     let _ = write!(
                         out,
-                        "Input:{}:{}{}",
-                        new_tag(i),
+                        "Input:{tag}:{}{input_ending}",
                         String::from_utf8_lossy(&path_for_tex(file)),
-                        input_ending
                     );
                 }
             }
@@ -169,11 +211,18 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
             let _ = write!(out, "!{count}{ending}");
             continue;
         }
-        match record(body) {
+        match record(body)? {
             Some((kind, tag, number, rest)) if inputs.get(&tag) == Some(&true) => {
-                match map.lines.get(number.wrapping_sub(1) as usize) {
+                let mapped = number
+                    .checked_sub(1)
+                    .and_then(|index| usize::try_from(index).ok())
+                    .and_then(|index| map.lines.get(index));
+                match mapped {
                     Some(&(file, original)) => {
-                        let _ = write!(out, "{kind}{},{original}{rest}{ending}", new_tag(file));
+                        let tag = tags.get(file).ok_or_else(|| {
+                            format!("a line mapping uses out-of-range file index {file}")
+                        })?;
+                        let _ = write!(out, "{kind}{tag},{original}{rest}{ending}");
                     }
                     None => out.push_str(line),
                 }
@@ -185,24 +234,41 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
 }
 
 /// Splits an `Input:<tag>:<path>` line.
-fn input_line(line: &str) -> Option<(u64, &str)> {
-    let (tag, path) = line.strip_prefix("Input:")?.split_once(':')?;
-    Some((tag.parse().ok()?, path))
+fn input_line(line: &str) -> Result<Option<(u64, &str)>, String> {
+    let Some((tag, path)) = line.strip_prefix("Input:").and_then(|s| s.split_once(':')) else {
+        return Ok(None);
+    };
+    Ok(parse_number(tag, "input tag")?.map(|tag| (tag, path)))
 }
 
 /// Splits a content record such as `(1,35:...)` into its kind, the input
 /// tag, the line number and the rest. Records of these kinds are boxes,
 /// glue, kerns, rules, mathematics and forms. Other lines, such as `)` or
 /// `{1`, have no input tag.
-fn record(line: &str) -> Option<(char, u64, u64, &str)> {
-    let kind = line.chars().next().filter(|c| "[(vhxkg$rf".contains(*c))?;
+fn record(line: &str) -> Result<Option<(char, u64, u64, &str)>, String> {
+    let Some(kind) = line.chars().next().filter(|c| "[(vhxkg$rf".contains(*c)) else {
+        return Ok(None);
+    };
     let rest = &line[kind.len_utf8()..];
-    let comma = rest.find(',')?;
-    let tag: u64 = rest[..comma].parse().ok()?;
-    let after = &rest[comma + 1..];
+    let Some((tag, after)) = rest.split_once(',') else {
+        return Ok(None);
+    };
+    let Some(tag) = parse_number(tag, "input tag")? else {
+        return Ok(None);
+    };
     let digits = after.bytes().take_while(u8::is_ascii_digit).count();
-    let number: u64 = after[..digits].parse().ok()?;
-    Some((kind, tag, number, &after[digits..]))
+    Ok(parse_number(&after[..digits], "line number")?
+        .map(|number| (kind, tag, number, &after[digits..])))
+}
+
+fn parse_number(value: &str, field: &str) -> Result<Option<u64>, String> {
+    match value.parse() {
+        Ok(number) => Ok(Some(number)),
+        Err(error) if *error.kind() == IntErrorKind::PosOverflow => {
+            Err(format!("the SyncTeX {field} {value:?} is out of range"))
+        }
+        Err(_) => Ok(None),
+    }
 }
 
 fn canonical(path: &Path) -> PathBuf {
@@ -228,6 +294,18 @@ mod tests {
     fn reads_back_what_it_writes() {
         let map = map();
         assert_eq!(LineMap::parse(&map.to_text()), Ok(map));
+    }
+
+    #[test]
+    fn recognizes_only_the_complete_header_line() {
+        for ending in ["", "\n", "\r\n"] {
+            let header = format!("{HEADER}{ending}");
+            assert!(LineMap::has_header(header.as_bytes()).unwrap());
+        }
+        for suffix in ["0\n", "\r", " another format\n"] {
+            let header = format!("{HEADER}{suffix}");
+            assert!(!LineMap::has_header(header.as_bytes()).unwrap());
+        }
     }
 
     #[test]
@@ -279,5 +357,38 @@ mod tests {
     fn refuses_a_synctex_file_for_another_document() {
         let synctex = "SyncTeX Version:1\nInput:1:/elsewhere/x.tex\nOutput:pdf\n";
         assert!(rewrite(synctex, &map(), Path::new("/")).is_err());
+    }
+
+    #[test]
+    fn checks_the_limit_for_each_new_input_tag() {
+        let tag = u64::MAX - 1;
+        let synctex = format!("Input:{tag}:/work/diff.tex\nOutput:pdf\nx{tag},1:11,20\n");
+        let error = rewrite(&synctex, &map(), Path::new("/")).unwrap_err();
+        assert!(error.contains("overflow"), "{error}");
+
+        let synctex = format!("Input:1:/work/main.tex\n{synctex}");
+        let rewritten = rewrite(&synctex, &map(), Path::new("/")).unwrap();
+        assert!(rewritten.contains(&format!("Input:{}:/work/ch/a.tex\n", u64::MAX)));
+        assert!(rewritten.contains("x1,1:11,20\n"));
+    }
+
+    #[test]
+    fn reports_numbers_that_exceed_the_synctex_parser_range() {
+        let overflow = u128::from(u64::MAX) + 1;
+        let input = format!("Input:{overflow}:/tex/article.cls");
+        let tag = format!("x{overflow},1:11,20");
+        let number = format!("x1,{overflow}:11,20");
+        for (row, field) in [
+            (&input, "input tag"),
+            (&tag, "input tag"),
+            (&number, "line number"),
+        ] {
+            let synctex = format!("Input:1:/work/diff.tex\nOutput:pdf\n{row}\n");
+            let error = rewrite(&synctex, &map(), Path::new("/")).unwrap_err();
+            assert!(
+                error.contains(field) && error.contains("out of range"),
+                "{error}"
+            );
+        }
     }
 }

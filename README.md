@@ -91,7 +91,8 @@ Options:
   comparing git revisions. The check compares paths after resolving symbolic
   links, so it can miss aliases through bind mounts or network shares.
   Bibliographies, listings, verbatim input and `TEXINPUTS` lookups are outside
-  these checks.
+  these checks. Difftexr rejects symbolic links as output files. The output
+  directory may be a symbolic link.
 - `--style underline|cfont`: how changes look. `underline` (the default, as in
   latexdiff) shows added text in blue with a wavy underline and deleted text
   in red, struck out. `cfont` uses only colour and font changes. The colours
@@ -204,12 +205,13 @@ Like `difftexr synctex`, it rewrites the file in place and keeps its
 permissions, because compiling replaces `diff.log` each time and editors look
 for it under that name. A second run on the same log changes nothing.
 
-`difftexr log` refuses a log that is older than `diff.tex` or the map by more
-than two seconds. That happens when `--watch` writes a new version and
-`pdflatex` has not run again yet. The margin allows for file systems that
-store whole seconds, so a new version written within two seconds after the
-compilation is not noticed. To keep reruns from looking newer, `difftexr -o`
-leaves `diff.tex` and the map untouched when neither of them changed.
+`difftexr log` and `difftexr synctex` refuse files that are older than
+`diff.tex` or the map by more than two seconds. That happens when `--watch`
+writes a new version and `pdflatex` has not run again yet. The margin allows
+for file systems that store whole seconds, so a new version written within two
+seconds after the compilation is not noticed. To keep reruns from looking
+newer, `difftexr -o` leaves `diff.tex` and the map untouched when neither of
+them changed.
 
 Only lines that refer to `diff.tex` change. Lines of `diff.tex` that come
 from deleted text or from markup map to the nearest line of the new version,

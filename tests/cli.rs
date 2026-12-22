@@ -169,6 +169,9 @@ fn compares_a_crlf_checkout_and_rewrites_synctex() {
     let map = fs::read_to_string(dir.0.join("paper/diff.difftexr-map")).unwrap();
     let file_record = format!("file 1 {intro}");
     assert!(map.lines().any(|line| line == file_record), "{map}");
+    let mut rows: Vec<_> = map.lines().collect();
+    rows.swap(2, 3);
+    dir.write("paper/diff.difftexr-map", &rows.join("\n"));
 
     dir.write(
         "paper/diff.synctex",
@@ -181,6 +184,120 @@ fn compares_a_crlf_checkout_and_rewrites_synctex() {
         "{synctex}"
     );
     assert!(synctex.contains("x3,3:11,20\r\n"), "{synctex}");
+}
+
+#[test]
+fn synctex_and_log_refuse_stale_maps_and_generated_documents() {
+    use std::io::Write as _;
+    use std::time::{Duration, SystemTime};
+
+    let dir = TempDir::new();
+    dir.write("old.tex", "Old text.\n");
+    dir.write("new.tex", "New text.\n");
+    stdout(&difftexr(&dir.0, &["old.tex", "new.tex", "-o", "diff.tex"]));
+    let raw = "SyncTeX Version:1\nInput:1:./diff.tex\nOutput:pdf\nContent:\nx1,1:11,20\n";
+    let log = "(./diff.tex\n! Undefined control sequence.\nl.1 \\bad\n)\n";
+    dir.write("diff.synctex", raw);
+    dir.write("diff.log", log);
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(raw.as_bytes()).unwrap();
+    let compressed = encoder.finish().unwrap();
+    fs::write(dir.0.join("diff.synctex.gz"), &compressed).unwrap();
+
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    for (newer, filename, bytes, reason) in [
+        (
+            "diff.difftexr-map",
+            "diff.synctex",
+            raw.as_bytes(),
+            "the line map diff.difftexr-map is newer than",
+        ),
+        (
+            "diff.tex",
+            "diff.synctex.gz",
+            compressed.as_slice(),
+            "diff.tex is newer than",
+        ),
+    ] {
+        for name in ["diff.difftexr-map", "diff.tex", filename, "diff.log"] {
+            let mtime = if name == newer {
+                old + Duration::from_secs(10)
+            } else {
+                old
+            };
+            fs::OpenOptions::new()
+                .write(true)
+                .open(dir.0.join(name))
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap();
+        }
+
+        let synctex_result = difftexr(&dir.0, &["synctex", filename]);
+        let log_result = difftexr(&dir.0, &["log", "diff.log"]);
+        for result in [&synctex_result, &log_result] {
+            assert_eq!(result.status.code(), Some(1), "{result:?}");
+            let message = String::from_utf8_lossy(&result.stderr);
+            assert!(message.contains(reason), "{message}");
+            assert!(message.contains("again first"), "{message}");
+        }
+        assert_eq!(
+            String::from_utf8_lossy(&synctex_result.stderr).replace(filename, "diff.log"),
+            String::from_utf8_lossy(&log_result.stderr)
+        );
+        assert_eq!(fs::read(dir.0.join(filename)).unwrap(), bytes);
+        assert_eq!(fs::read_to_string(dir.0.join("diff.log")).unwrap(), log);
+    }
+}
+
+#[test]
+fn synctex_rejects_invalid_line_map_indexes() {
+    let dir = TempDir::new();
+    let raw = "SyncTeX Version:1\nInput:1:./diff.tex\nOutput:pdf\n";
+    dir.write("diff.synctex", raw);
+    for (rows, expected) in [
+        (
+            "file 0 a.tex\nfile 0 b.tex\n0 1\n",
+            "duplicate file index 0",
+        ),
+        ("file 0 a.tex\nfile 2 b.tex\n0 1\n", "missing file index 1"),
+        ("file 2 a.tex\n", "file index 2 is out of range"),
+        ("file 0 a.tex\n1 1\n", "out-of-range file index 1"),
+        (
+            "file 0 a.tex\n340282366920938463463374607431768211455 1\n",
+            "out-of-range file index",
+        ),
+    ] {
+        dir.write(
+            "diff.difftexr-map",
+            &format!("difftexr line map 1\noutput diff.tex\n{rows}"),
+        );
+        let result = difftexr(&dir.0, &["synctex", "diff.synctex"]);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(message.contains(expected), "{message}");
+        assert_eq!(fs::read_to_string(dir.0.join("diff.synctex")).unwrap(), raw);
+    }
+}
+
+#[test]
+fn synctex_reports_tag_overflow_without_rewriting_the_file() {
+    let dir = TempDir::new();
+    dir.write("old.tex", "Old text.\n");
+    dir.write("new.tex", "New text.\n");
+    stdout(&difftexr(&dir.0, &["old.tex", "new.tex", "-o", "diff.tex"]));
+    let raw = format!(
+        "SyncTeX Version:1\nInput:{}:./diff.tex\nOutput:pdf\n",
+        u64::MAX
+    );
+    dir.write("diff.synctex", &raw);
+
+    let result = difftexr(&dir.0, &["synctex", "diff.synctex"]);
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let message = String::from_utf8_lossy(&result.stderr);
+    assert!(message.contains("SyncTeX input tag"), "{message}");
+    assert!(message.contains("overflow"), "{message}");
+    assert_eq!(fs::read_to_string(dir.0.join("diff.synctex")).unwrap(), raw);
 }
 
 #[test]
@@ -873,6 +990,56 @@ fn a_second_run_through_a_linked_directory_leaves_the_output_alone() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn output_refuses_existing_and_dangling_symbolic_links() {
+    let dir = TempDir::new();
+    dir.write("old.tex", "Old text.\n");
+    dir.write("new.tex", "New text.\n");
+    dir.write("other/target.tex", "Target text.\n");
+    let args = ["old.tex", "new.tex", "-o", "diff.tex"];
+    let output = dir.0.join("diff.tex");
+    let existing = Path::new("other/target.tex");
+    let missing = Path::new("other/missing.tex");
+    let assert_refused = |result: Output| {
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            message.contains("output diff.tex is a symbolic link"),
+            "{message}"
+        );
+        assert!(!dir.0.join("diff.difftexr-map").exists());
+    };
+
+    std::os::unix::fs::symlink(existing, &output).unwrap();
+    assert_refused(difftexr(&dir.0, &args));
+    assert_eq!(fs::read_link(&output).unwrap(), existing);
+    assert_eq!(
+        fs::read_to_string(dir.0.join(existing)).unwrap(),
+        "Target text.\n"
+    );
+
+    fs::remove_file(&output).unwrap();
+    std::os::unix::fs::symlink(missing, &output).unwrap();
+    assert_refused(difftexr(&dir.0, &args));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .arg("--watch")
+        .args(args)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stopped = wait_for(|| child.try_wait().unwrap().is_some());
+    if !stopped {
+        child.kill().unwrap();
+    }
+    let result = child.wait_with_output().unwrap();
+    assert!(stopped, "watch kept running with a symbolic link as output");
+    assert_refused(result);
+    assert_eq!(fs::read_link(&output).unwrap(), missing);
+    assert!(!dir.0.join(missing).exists());
+}
+
 #[test]
 fn writes_a_line_map_next_to_the_output() {
     let dir = TempDir::new();
@@ -955,6 +1122,39 @@ fn deleted_text_maps_to_where_it_was_removed() {
         ],
     ));
     assert!(!map_file.exists());
+}
+
+#[test]
+fn stale_map_cleanup_leaves_a_file_with_an_unrecognized_header() {
+    let dir = TempDir::new();
+    dir.write("main.tex", "Version one.\n");
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "one"]);
+    dir.write("main.tex", "Version two.\n");
+    dir.git(&["commit", "-qam", "two"]);
+
+    let map_file = dir.0.join("diff.difftexr-map");
+    let unrelated = b"difftexr line map 10\n\xffOther data\n";
+    fs::write(&map_file, unrelated).unwrap();
+    let result = difftexr(
+        &dir.0,
+        &[
+            "--git", "HEAD~1", "--to", "HEAD", "main.tex", "-o", "diff.tex",
+        ],
+    );
+    stdout(&result);
+    let message = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        message.contains("warning: leaving diff.difftexr-map in place"),
+        "{message}"
+    );
+    assert_eq!(fs::read(&map_file).unwrap(), unrelated);
+    assert!(
+        fs::read_to_string(dir.0.join("diff.tex"))
+            .unwrap()
+            .contains("\\DIFadd{two")
+    );
 }
 
 #[cfg(unix)]

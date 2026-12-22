@@ -678,6 +678,15 @@ impl Comparison {
     fn prepare_output(&self, output: &Path, old: &dyn Files) -> Result<()> {
         check_output_directory(output)?;
         check_output(output, self.sources.iter().chain(&self.other_inputs))?;
+        match fs::symlink_metadata(output) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(SymlinkOutput(output.to_owned()).into());
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(error).with_context(|| format!("cannot inspect {}", output.display()));
+            }
+            _ => {}
+        }
         // The copies of old images are written before the output that shows them.
         let dir = directory_of(output).join(OLD_IMAGES_DIR);
         for image in &self.old_images {
@@ -827,6 +836,21 @@ impl std::fmt::Display for OutputConflict {
 
 impl std::error::Error for OutputConflict {}
 
+#[derive(Debug)]
+struct SymlinkOutput(PathBuf);
+
+impl std::fmt::Display for SymlinkOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "output {} is a symbolic link. Choose a regular output path",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for SymlinkOutput {}
+
 fn check_output_directory(output: &Path) -> Result<()> {
     let directory = directory_of(output);
     if !directory.is_dir() {
@@ -896,15 +920,13 @@ fn write_result(output: &Path, comparison: &Comparison) -> Result<()> {
         }
         // A map from an earlier run would point at the wrong lines.
         None => {
-            let map_absent = matches!(
-                fs::symlink_metadata(&map_file),
-                Err(error) if error.kind() == io::ErrorKind::NotFound
-            );
-            if file_has_bytes(output, text_bytes) && map_absent {
+            let remove_map = has_stale_map(&map_file)?;
+            if file_has_bytes(output, text_bytes) && !remove_map {
                 return Ok(());
             }
             write_atomically(output, text_bytes)?;
-            if !map_absent {
+            // The map can change while the output is being written.
+            if remove_map && has_stale_map(&map_file)? {
                 match fs::remove_file(&map_file) {
                     Ok(()) => {}
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -917,6 +939,28 @@ fn write_result(output: &Path, comparison: &Comparison) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn has_stale_map(path: &Path) -> Result<bool> {
+    let has_header = fs::symlink_metadata(path).and_then(|metadata| {
+        if metadata.is_file() {
+            LineMap::has_header(fs::File::open(path)?)
+        } else {
+            Ok(false)
+        }
+    });
+    match has_header {
+        Ok(true) => Ok(true),
+        Ok(false) => {
+            eprintln!(
+                "difftexr: warning: leaving {} in place because its difftexr line map header could not be verified",
+                path.display()
+            );
+            Ok(false)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("cannot inspect {}", path.display())),
+    }
 }
 
 fn file_has_bytes(path: &Path, expected: &[u8]) -> bool {
@@ -957,14 +1001,19 @@ fn absolute(path: &Path) -> PathBuf {
     canonical(&std::path::absolute(path).unwrap_or_else(|_| path.to_owned()))
 }
 
-/// Rewrites a SyncTeX file, compressed or not, so that it points at the
-/// files of the new version.
-fn rewrite_synctex(file: &Path, map: Option<&Path>) -> Result<()> {
+fn read_fresh_line_map(file: &Path, map: Option<&Path>) -> Result<LineMap> {
     let map_file = map.map_or_else(|| map_path(file), Path::to_owned);
     let map_text = fs::read_to_string(&map_file)
         .with_context(|| format!("cannot read the line map {}", map_file.display()))?;
     let map = LineMap::parse(&map_text).map_err(|e| anyhow!("{}: {e}", map_file.display()))?;
+    log::check_freshness(file, &map_file, &map).map_err(|e| anyhow!("{}: {e}", file.display()))?;
+    Ok(map)
+}
 
+/// Rewrites a SyncTeX file, compressed or not, so that it points at the
+/// files of the new version.
+fn rewrite_synctex(file: &Path, map: Option<&Path>) -> Result<()> {
+    let map = read_fresh_line_map(file, map)?;
     let bytes = fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
     let compressed = bytes.starts_with(&[0x1f, 0x8b]);
     let text = if compressed {
@@ -993,13 +1042,7 @@ fn rewrite_synctex(file: &Path, map: Option<&Path>) -> Result<()> {
 /// Rewrites a TeX log file in place so that errors and warnings in the
 /// generated document point at the files of the new version.
 fn rewrite_log(file: &Path, map: Option<&Path>) -> Result<()> {
-    let map_file = map.map_or_else(|| map_path(file), Path::to_owned);
-    let map_text = fs::read_to_string(&map_file)
-        .with_context(|| format!("cannot read the line map {}", map_file.display()))?;
-    let map = LineMap::parse(&map_text).map_err(|e| anyhow!("{}: {e}", map_file.display()))?;
-
-    log::check_freshness(file, &map_file, &map).map_err(|e| anyhow!("{}: {e}", file.display()))?;
-
+    let map = read_fresh_line_map(file, map)?;
     let bytes = fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
     let rewritten = log::rewrite(&bytes, &map, &directory_of(file))
         .map_err(|e| anyhow!("{}: {e}", file.display()))?;
@@ -1125,7 +1168,11 @@ fn watch(
                 last_error = None;
                 Some(comparison)
             }
-            Err(error) if first && error.is::<OutputConflict>() => return Err(error),
+            Err(error)
+                if first && (error.is::<OutputConflict>() || error.is::<SymlinkOutput>()) =>
+            {
+                return Err(error);
+            }
             Err(error) => {
                 report_watch_error(&mut last_error, format!("{error:#}"));
                 None
