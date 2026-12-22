@@ -96,7 +96,8 @@ jobs:
           version: '0.15.2'
       - name: Install cargo-zigbuild
         if: runner.os == 'Linux'
-        run: cargo install cargo-zigbuild --version 0.22.1 --locked
+        # Zig 0.15.2 rejects the Cortex-A53 linker flag that Rust passes on arm64.
+        run: cargo install cargo-zigbuild --version 0.23.0 --locked
       - name: Build the Linux release binary
         if: runner.os == 'Linux'
         run: cargo zigbuild --release --locked --target "$TARGET.$GLIBC_VERSION"
