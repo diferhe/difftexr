@@ -39,6 +39,7 @@ rustPlatform.buildRustPackage {
 
   meta = {
     inherit (manifest) description;
+    homepage = manifest.repository;
     license = lib.licenses.gpl3Plus;
     mainProgram = "difftexr";
   };

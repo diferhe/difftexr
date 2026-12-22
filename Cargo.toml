@@ -9,6 +9,7 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/diferhe/difftexr"
 keywords = ["latex", "diff", "latexdiff", "tex"]
 categories = ["command-line-utilities", "text-processing"]
+exclude = ["/.github", "/nix", "/scripts", "/flake.nix", "/flake.lock"]
 
 [features]
 default = ["cli"]
