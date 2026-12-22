@@ -169,6 +169,9 @@ fn compares_a_crlf_checkout_and_rewrites_synctex() {
     let map = fs::read_to_string(dir.0.join("paper/diff.difftexr-map")).unwrap();
     let file_record = format!("file 1 {intro}");
     assert!(map.lines().any(|line| line == file_record), "{map}");
+    let mut rows: Vec<_> = map.lines().collect();
+    rows.swap(2, 3);
+    dir.write("paper/diff.difftexr-map", &rows.join("\n"));
 
     dir.write(
         "paper/diff.synctex",
@@ -181,6 +184,139 @@ fn compares_a_crlf_checkout_and_rewrites_synctex() {
         "{synctex}"
     );
     assert!(synctex.contains("x3,3:11,20\r\n"), "{synctex}");
+}
+
+#[test]
+fn synctex_and_log_refuse_stale_maps_and_generated_documents() {
+    use std::io::Write as _;
+    use std::time::{Duration, SystemTime};
+
+    let dir = TempDir::new();
+    dir.write("old.tex", "Old text.\n");
+    dir.write("new.tex", "New text.\n");
+    stdout(&difftexr(&dir.0, &["old.tex", "new.tex", "-o", "diff.tex"]));
+    let raw = "SyncTeX Version:1\nInput:1:./diff.tex\nOutput:pdf\nContent:\nx1,1:11,20\n";
+    let log = "(./diff.tex\n! Undefined control sequence.\nl.1 \\bad\n)\n";
+    dir.write("diff.synctex", raw);
+    dir.write("diff.log", log);
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(raw.as_bytes()).unwrap();
+    let compressed = encoder.finish().unwrap();
+    fs::write(dir.0.join("diff.synctex.gz"), &compressed).unwrap();
+
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    for (newer, filename, bytes, reason) in [
+        (
+            "diff.difftexr-map",
+            "diff.synctex",
+            raw.as_bytes(),
+            "the line map diff.difftexr-map is newer than",
+        ),
+        (
+            "diff.tex",
+            "diff.synctex.gz",
+            compressed.as_slice(),
+            "diff.tex is newer than",
+        ),
+    ] {
+        for name in ["diff.difftexr-map", "diff.tex", filename, "diff.log"] {
+            let mtime = if name == newer {
+                old + Duration::from_secs(10)
+            } else {
+                old
+            };
+            fs::OpenOptions::new()
+                .write(true)
+                .open(dir.0.join(name))
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap();
+        }
+
+        let synctex_result = difftexr(&dir.0, &["synctex", filename]);
+        let log_result = difftexr(&dir.0, &["log", "diff.log"]);
+        for result in [&synctex_result, &log_result] {
+            assert_eq!(result.status.code(), Some(1), "{result:?}");
+            let message = String::from_utf8_lossy(&result.stderr);
+            assert!(message.contains(reason), "{message}");
+            assert!(message.contains("again first"), "{message}");
+        }
+        assert_eq!(
+            String::from_utf8_lossy(&synctex_result.stderr).replace(filename, "diff.log"),
+            String::from_utf8_lossy(&log_result.stderr)
+        );
+        assert_eq!(fs::read(dir.0.join(filename)).unwrap(), bytes);
+        assert_eq!(fs::read_to_string(dir.0.join("diff.log")).unwrap(), log);
+    }
+}
+
+#[test]
+fn synctex_rejects_invalid_line_map_indexes() {
+    let dir = TempDir::new();
+    let raw = "SyncTeX Version:1\nInput:1:./diff.tex\nOutput:pdf\n";
+    dir.write("diff.synctex", raw);
+    for (rows, expected) in [
+        (
+            "file 0 a.tex\nfile 0 b.tex\n0 1\n",
+            "duplicate file index 0",
+        ),
+        ("file 0 a.tex\nfile 2 b.tex\n0 1\n", "missing file index 1"),
+        ("file 2 a.tex\n", "file index 2 is out of range"),
+        ("file 0 a.tex\n1 1\n", "out-of-range file index 1"),
+        (
+            "file 0 a.tex\n340282366920938463463374607431768211455 1\n",
+            "out-of-range file index",
+        ),
+    ] {
+        dir.write(
+            "diff.difftexr-map",
+            &format!("difftexr line map 1\noutput diff.tex\n{rows}"),
+        );
+        let result = difftexr(&dir.0, &["synctex", "diff.synctex"]);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(message.contains(expected), "{message}");
+        assert_eq!(fs::read_to_string(dir.0.join("diff.synctex")).unwrap(), raw);
+    }
+}
+
+#[test]
+fn log_rejects_an_out_of_range_line_map_index() {
+    let dir = TempDir::new();
+    let raw = "This is pdfTeX\n(./diff.tex\n./diff.tex:1: Undefined control sequence.\n)\n";
+    dir.write("diff.log", raw);
+    dir.write(
+        "diff.difftexr-map",
+        "difftexr line map 1\noutput diff.tex\nfile 0 a.tex\n1 1\n",
+    );
+
+    let result = difftexr(&dir.0, &["log", "diff.log"]);
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let message = String::from_utf8_lossy(&result.stderr);
+    assert!(message.contains("out-of-range file index 1"), "{message}");
+    assert_eq!(fs::read_to_string(dir.0.join("diff.log")).unwrap(), raw);
+}
+
+#[test]
+fn synctex_reports_exhausted_input_tags_without_rewriting_the_file() {
+    let dir = TempDir::new();
+    dir.write("old.tex", "Old text.\n");
+    dir.write("new.tex", "New text.\n");
+    stdout(&difftexr(&dir.0, &["old.tex", "new.tex", "-o", "diff.tex"]));
+    let raw = format!(
+        "SyncTeX Version:1\nInput:{}:./diff.tex\nOutput:pdf\n",
+        i32::MAX
+    );
+    dir.write("diff.synctex", &raw);
+
+    let result = difftexr(&dir.0, &["synctex", "diff.synctex"]);
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let message = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        message.contains("cannot allocate a SyncTeX input tag"),
+        "{message}"
+    );
+    assert_eq!(fs::read_to_string(dir.0.join("diff.synctex")).unwrap(), raw);
 }
 
 #[test]
@@ -873,6 +1009,56 @@ fn a_second_run_through_a_linked_directory_leaves_the_output_alone() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn output_refuses_existing_and_dangling_symbolic_links() {
+    let dir = TempDir::new();
+    dir.write("old.tex", "Old text.\n");
+    dir.write("new.tex", "New text.\n");
+    dir.write("other/target.tex", "Target text.\n");
+    let args = ["old.tex", "new.tex", "-o", "diff.tex"];
+    let output = dir.0.join("diff.tex");
+    let existing = Path::new("other/target.tex");
+    let missing = Path::new("other/missing.tex");
+    let assert_refused = |result: Output| {
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            message.contains("output diff.tex is a symbolic link"),
+            "{message}"
+        );
+        assert!(!dir.0.join("diff.difftexr-map").exists());
+    };
+
+    std::os::unix::fs::symlink(existing, &output).unwrap();
+    assert_refused(difftexr(&dir.0, &args));
+    assert_eq!(fs::read_link(&output).unwrap(), existing);
+    assert_eq!(
+        fs::read_to_string(dir.0.join(existing)).unwrap(),
+        "Target text.\n"
+    );
+
+    fs::remove_file(&output).unwrap();
+    std::os::unix::fs::symlink(missing, &output).unwrap();
+    assert_refused(difftexr(&dir.0, &args));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .arg("--watch")
+        .args(args)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stopped = wait_for(|| child.try_wait().unwrap().is_some());
+    if !stopped {
+        child.kill().unwrap();
+    }
+    let result = child.wait_with_output().unwrap();
+    assert!(stopped, "watch kept running with a symbolic link as output");
+    assert_refused(result);
+    assert_eq!(fs::read_link(&output).unwrap(), missing);
+    assert!(!dir.0.join(missing).exists());
+}
+
 #[test]
 fn writes_a_line_map_next_to_the_output() {
     let dir = TempDir::new();
@@ -955,6 +1141,217 @@ fn deleted_text_maps_to_where_it_was_removed() {
         ],
     ));
     assert!(!map_file.exists());
+}
+
+#[test]
+fn map_cleanup_and_replacement_recognize_other_versions() {
+    let dir = TempDir::new();
+    dir.write("main.tex", "A paragraph.\n");
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "one"]);
+
+    let name = "diff.difftexr-map";
+    let map_path = dir.0.join(name);
+    let future_map = "difftexr line map 10\n";
+    dir.write(name, future_map);
+    stdout(&difftexr(
+        &dir.0,
+        &["--git", "HEAD", "main.tex", "-o", "diff.tex"],
+    ));
+    assert!(difftexr::synctex::LineMap::parse(&fs::read_to_string(&map_path).unwrap()).is_ok());
+
+    dir.write(name, future_map);
+    stdout(&difftexr(
+        &dir.0,
+        &[
+            "--git", "HEAD", "--to", "HEAD", "main.tex", "-o", "diff.tex",
+        ],
+    ));
+    assert!(!map_path.exists());
+}
+
+#[test]
+fn map_cleanup_and_replacement_protect_unrelated_paths() {
+    let dir = TempDir::new();
+    dir.write("main.tex", "Version one.\n");
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "one"]);
+    dir.write("main.tex", "Version two.\n");
+    dir.git(&["commit", "-qam", "two"]);
+
+    let map_path = dir.0.join("diff.difftexr-map");
+    let output_path = dir.0.join("diff.tex");
+    for (name, reason) in [
+        ("diff.difftexr-map", "header could not be verified"),
+        ("diff.difftexr-map/keep", "it is not a regular file"),
+    ] {
+        let unrelated = b"difftexr line map 10x\n\xffOther data\n";
+        dir.write(name, "");
+        fs::write(dir.0.join(name), unrelated).unwrap();
+        let result = difftexr(
+            &dir.0,
+            &[
+                "--git", "HEAD~1", "--to", "HEAD", "main.tex", "-o", "diff.tex",
+            ],
+        );
+        stdout(&result);
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            message.contains("warning: leaving diff.difftexr-map in place"),
+            "{message}"
+        );
+        assert!(message.contains(reason), "{message}");
+
+        let output = fs::read_to_string(&output_path).unwrap();
+        assert!(output.contains("\\DIFadd{two"), "{output}");
+        let result = difftexr(&dir.0, &["--git", "HEAD", "main.tex", "-o", "diff.tex"]);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            message.contains("cannot replace diff.difftexr-map"),
+            "{message}"
+        );
+        assert!(message.contains(reason), "{message}");
+        assert!(message.contains("Remove or rename it"), "{message}");
+        assert_eq!(fs::read_to_string(&output_path).unwrap(), output);
+        assert_eq!(fs::read(dir.0.join(name)).unwrap(), unrelated);
+        fs::remove_file(dir.0.join(name)).unwrap();
+    }
+    assert!(map_path.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn map_cleanup_warns_and_writes_tex_when_the_map_is_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new();
+    dir.write("main.tex", "A paragraph.\n");
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "one"]);
+    let name = "diff.difftexr-map";
+    let contents = "difftexr line map 1\n";
+    dir.write(name, contents);
+    let map = dir.0.join(name);
+    fs::set_permissions(&map, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::File::open(&map).is_ok() {
+        // A privileged test runner can still read this file.
+        return;
+    }
+
+    let result = difftexr(
+        &dir.0,
+        &[
+            "--git", "HEAD", "--to", "HEAD", "main.tex", "-o", "diff.tex",
+        ],
+    );
+    stdout(&result);
+    let message = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        message.contains("warning: leaving diff.difftexr-map in place"),
+        "{message}"
+    );
+    assert!(message.contains("header could not be read"), "{message}");
+    assert!(
+        fs::read_to_string(dir.0.join("diff.tex"))
+            .unwrap()
+            .contains("A paragraph.")
+    );
+    fs::set_permissions(&map, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read_to_string(&map).unwrap(), contents);
+}
+
+#[cfg(unix)]
+#[test]
+fn map_cleanup_and_replacement_unlink_symbolic_links() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new();
+    dir.write("main.tex", "A paragraph.\n");
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "one"]);
+    let map_path = dir.0.join("diff.difftexr-map");
+    let saved_map = dir.0.join("saved.difftexr-map");
+    let write_map = ["--git", "HEAD", "main.tex", "-o", "diff.tex"];
+    stdout(&difftexr(&dir.0, &write_map));
+    fs::rename(&map_path, &saved_map).unwrap();
+    let map = fs::read(&saved_map).unwrap();
+    symlink(&saved_map, &map_path).unwrap();
+    stdout(&difftexr(
+        &dir.0,
+        &[
+            "--git", "HEAD", "--to", "HEAD", "main.tex", "-o", "diff.tex",
+        ],
+    ));
+    assert_eq!(
+        fs::symlink_metadata(&map_path).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert_eq!(fs::read(&saved_map).unwrap(), map);
+
+    symlink(&saved_map, &map_path).unwrap();
+    stdout(&difftexr(&dir.0, &write_map));
+    assert!(fs::symlink_metadata(&map_path).unwrap().is_file());
+    assert_eq!(fs::read(&map_path).unwrap(), map);
+    assert_eq!(fs::read(&saved_map).unwrap(), map);
+}
+
+#[test]
+fn watch_reports_a_blocked_map_once_and_recovers() {
+    let dir = TempDir::new();
+    dir.write("old/main.tex", MAIN);
+    dir.write("old/ch/intro.tex", "Old chapter.\n");
+    dir.write("new/main.tex", MAIN);
+    dir.write("new/ch/intro.tex", "New chapter.\n");
+    dir.write("diff.difftexr-map", "Unrelated data.\n");
+    let stderr = dir.0.join("stderr.txt");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .args([
+            "--watch",
+            "--flatten",
+            "old/main.tex",
+            "new/main.tex",
+            "-o",
+            "diff.tex",
+        ])
+        .stderr(fs::File::create(&stderr).unwrap())
+        .spawn()
+        .unwrap();
+    let messages = || fs::read_to_string(&stderr).unwrap_or_default();
+    let blocked = "cannot replace diff.difftexr-map";
+    let reported = wait_for(|| messages().contains(blocked));
+    let replace_main = |text| {
+        dir.write("new/main.tmp", text);
+        fs::rename(dir.0.join("new/main.tmp"), dir.0.join("new/main.tex")).unwrap();
+    };
+    replace_main("Revised chapter.\n");
+    let compared = wait_for(|| messages().contains("new/main.tex has no \\begin{document}"));
+    // Watch finishes the blocked write attempt before it reports the next comparison error.
+    replace_main("\\input{missing.tex}\n");
+    let finished = wait_for(|| messages().contains("cannot read missing.tex"));
+    let map = dir.0.join("diff.difftexr-map");
+    let protected = fs::read_to_string(&map).unwrap() == "Unrelated data.\n";
+    fs::remove_file(&map).unwrap();
+    replace_main(&MAIN.replace("\\input{ch/intro}", "Recovered chapter."));
+    let recovered = wait_for(|| {
+        fs::read_to_string(dir.0.join("diff.tex")).is_ok_and(|text| text.contains("Recovered"))
+            && map.is_file()
+    });
+    let _ = child.kill();
+    child.wait().unwrap();
+
+    assert!(
+        reported && compared && finished && recovered,
+        "{}",
+        messages()
+    );
+    assert!(protected);
+    assert_eq!(messages().matches(blocked).count(), 1, "{}", messages());
 }
 
 #[cfg(unix)]
