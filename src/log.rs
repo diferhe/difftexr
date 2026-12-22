@@ -1678,6 +1678,28 @@ mod tests {
         assert!(error.contains("TeX cannot read"), "{error}");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn rewrites_logs_without_a_drive_letter_relative_to_the_log() {
+        let volume = r"\\?\Volume{00000000-0000-0000-0000-000000000000}";
+        let other = r"\\?\Volume{11111111-1111-1111-1111-111111111111}";
+        let map = LineMap {
+            output: PathBuf::from(format!(r"{volume}\work\diff.tex")),
+            files: vec![PathBuf::from(format!(r"{volume}\work\new.tex"))],
+            lines: vec![(0, 1), (0, 2), (0, 3)],
+        };
+        let log = "(./diff.tex\n./diff.tex:2: Undefined control sequence.\nl.2 \\bad\n)\n";
+        let base = PathBuf::from(format!(r"{volume}\work"));
+        let rewritten = rewrite(log.as_bytes(), &map, &base).unwrap();
+        let text = without_footer(&rewritten);
+        assert!(text.contains("(./new.tex\n"), "{text}");
+        assert!(text.contains("\n./new.tex:2: Undefined"), "{text}");
+        // Next to another volume no name works, and the rewrite fails.
+        let elsewhere = PathBuf::from(format!(r"{other}\work"));
+        let error = rewrite(log.as_bytes(), &map, &elsewhere).unwrap_err();
+        assert!(error.contains("TeX cannot read"), "{error}");
+    }
+
     #[test]
     fn rewrites_single_file_errors_warnings_and_boxes_while_leaving_packages_alone() {
         let raw = "\

@@ -148,7 +148,9 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
         });
     }
 
-    let mut out = String::with_capacity(synctex.len());
+    // The rewritten records are about as long as the old ones. Some room on
+    // top keeps a slightly longer text from doubling the buffer.
+    let mut out = String::with_capacity(synctex.len() + synctex.len() / 8 + 4096);
     let mut last_count_line = 0;
     let mut added_inputs = false;
     for line in synctex.split_inclusive('\n') {

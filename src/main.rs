@@ -959,18 +959,33 @@ fn absolute(path: &Path) -> PathBuf {
 
 /// The most text, in bytes, that a compressed SyncTeX file may unpack to.
 /// A small gzip file can unpack to more than a thousand times its size, and
-/// the whole text and its rewritten copy are held in memory. The SyncTeX
-/// file of a long book is a few hundred MiB at most.
-const MAX_SYNCTEX_TEXT: u64 = 1 << 30;
+/// the whole text and its rewritten copy are held in memory, so the two
+/// together stay well below 2 GiB. The SyncTeX file of a long book is a few
+/// hundred MiB at most.
+const MAX_SYNCTEX_TEXT: u64 = 512 << 20;
 
 /// Unpacks a gzip-compressed SyncTeX file, and stops with an error if the
 /// text would be longer than `limit` bytes.
 fn unpack_synctex(compressed: &[u8], limit: u64) -> Result<String> {
-    let mut bytes = Vec::new();
     // A gzip file may consist of several parts, and all of them are read.
-    MultiGzDecoder::new(compressed)
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)?;
+    let mut decoder = MultiGzDecoder::new(compressed).take(limit.saturating_add(1));
+    let most = usize::try_from(limit.saturating_add(1)).unwrap_or(usize::MAX);
+    let mut bytes = Vec::new();
+    let mut chunk = vec![0; 64 << 10];
+    loop {
+        let read = match decoder.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        };
+        // The buffer grows by a quarter at a time, and never past the
+        // limit, instead of doubling as `read_to_end` does.
+        if bytes.capacity() - bytes.len() < read {
+            bytes.reserve_exact((bytes.len() / 4).max(read).min(most - bytes.len()));
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+    }
     if bytes.len() as u64 > limit {
         let size = if limit.is_multiple_of(1 << 30) {
             format!("{} GiB", limit >> 30)
@@ -1510,6 +1525,7 @@ mod tests {
         let packed = gzip(text.as_bytes());
         assert!(packed.len() < 1000);
         assert_eq!(unpack_synctex(&packed, 10_000).unwrap(), text);
+        assert!(unpack_synctex(&packed, 10_000).unwrap().capacity() <= 10_001);
         let error = unpack_synctex(&packed, 9_999).unwrap_err().to_string();
         assert!(error.contains("more than 9999 bytes"), "{error}");
         let error = unpack_synctex(&packed, 0).unwrap_err().to_string();
@@ -1519,8 +1535,7 @@ mod tests {
         two.extend(gzip(b"Input:2:b\n"));
         assert_eq!(unpack_synctex(&two, 20).unwrap(), "Input:1:a\nInput:2:b\n");
         assert!(unpack_synctex(&two, 19).is_err());
-        // The default limit is 1 GiB, and text that is not UTF-8 is an error.
-        assert_eq!(MAX_SYNCTEX_TEXT, 1 << 30);
+        assert_eq!(MAX_SYNCTEX_TEXT, 512 << 20);
         assert!(unpack_synctex(&gzip(&[0xff]), MAX_SYNCTEX_TEXT).is_err());
     }
 

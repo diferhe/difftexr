@@ -164,17 +164,10 @@ impl GitRevision {
         let mut prefix = PathBuf::from(git_line(&existing, &["rev-parse", "--show-prefix"])?);
         prefix.extend(missing.iter().rev());
 
-        let not_a_commit = || {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("{revision} is not a git commit"),
-            )
-        };
         // Only a name that git cannot resolve is "not a git commit". Other
         // errors, such as a failure to start git, keep their own message.
-        let object = resolve_revision(&existing, revision)?.ok_or_else(not_a_commit)?;
-        let commit = resolve_revision(&existing, &format!("{object}^{{commit}}"))?
-            .ok_or_else(not_a_commit)?;
+        let object = resolve_revision(&existing, revision, revision)?;
+        let commit = resolve_revision(&existing, &format!("{object}^{{commit}}"), revision)?;
         Ok(Self {
             #[cfg(any(windows, target_os = "macos"))]
             canonical_top: std::fs::canonicalize(&top).unwrap_or_else(|_| PathBuf::from(&top)),
@@ -221,8 +214,8 @@ impl GitRevision {
         // forms agree whatever the spelling. On other systems the path must
         // be spelled as git spells the top directory, as before.
         #[cfg(any(windows, target_os = "macos"))]
-        if let Ok(rest) = canonical_prefix(path).strip_prefix(&self.canonical_top) {
-            return Some(rest.to_owned());
+        if let Some(rest) = strip_canonical_top(path, &self.canonical_top) {
+            return Some(rest);
         }
         None
     }
@@ -479,22 +472,29 @@ fn git_output(dir: &Path, args: &[&str]) -> io::Result<std::process::Output> {
 }
 
 /// Resolves `name` to an object ID with `git rev-parse --verify --quiet`.
-/// Returns `Ok(None)` if git says that it cannot resolve the name, and an
-/// error with git's own message if git fails in any other way.
-fn resolve_revision(dir: &Path, name: &str) -> io::Result<Option<String>> {
+/// If git cannot resolve it, the error has kind `NotFound` and says that
+/// `revision`, the name that the user gave, is not a git commit. If git
+/// fails in any other way, the error has git's own message.
+fn resolve_revision(dir: &Path, name: &str, revision: &str) -> io::Result<String> {
     let output = git_output(
         dir,
         &["rev-parse", "--verify", "--quiet", "--end-of-options", name],
     )?;
     let stderr = String::from_utf8_lossy(&output.stderr);
+    let message = stderr.trim();
     // Git exits with status 1 when the name does not resolve to an object
-    // of the asked type, sometimes with a message that says why. A broken
-    // repository, or any other fatal error, gives status 128 instead.
+    // of the asked type. It also does so for some damaged objects, such as
+    // a commit whose contents do not match its ID. Git's message, if any,
+    // says which case it is, so the error keeps it. A broken repository,
+    // or any other fatal error, gives status 128 instead.
     if output.status.code() == Some(1) {
-        return Ok(None);
+        let mut error = format!("{revision} is not a git commit");
+        if !message.is_empty() {
+            error = format!("{error} (git says: {message})");
+        }
+        return Err(io::Error::new(io::ErrorKind::NotFound, error));
     }
     if !output.status.success() {
-        let message = stderr.trim();
         return Err(io::Error::other(if message.is_empty() {
             format!("git rev-parse failed with {}", output.status)
         } else {
@@ -503,7 +503,7 @@ fn resolve_revision(dir: &Path, name: &str) -> io::Result<Option<String>> {
     }
     let line = String::from_utf8(output.stdout)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "git printed invalid UTF-8"))?;
-    Ok(Some(line.trim_end_matches(['\r', '\n']).to_owned()))
+    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 /// Describes an error from starting git. The kind is never `NotFound`, so
@@ -567,20 +567,23 @@ fn normalise(path: &Path) -> Option<PathBuf> {
     Some(parts.iter().collect())
 }
 
-/// Returns `path` with its longest leading part that exists replaced by the
-/// canonical form of that part. The rest, which does not exist on the disk,
-/// such as a file that is only in an old commit, stays as it is.
+/// Returns the part of the absolute `path` below the directory whose
+/// canonical form is `canonical_top`, or `None` if no leading part of
+/// `path` names that directory. Only that leading part is made canonical.
+/// Below it, names are taken as they are, as git takes them, so a directory
+/// that is a symbolic link now still leads to the files that it held in an
+/// old commit.
 #[cfg(any(windows, target_os = "macos", test))]
-fn canonical_prefix(path: &Path) -> PathBuf {
+fn strip_canonical_top(path: &Path, canonical_top: &Path) -> Option<PathBuf> {
     let components: Vec<Component> = path.components().collect();
-    for end in (1..=components.len()).rev() {
+    (1..=components.len()).find_map(|end| {
         let head: PathBuf = components[..end].iter().collect();
-        if let Ok(mut canonical) = std::fs::canonicalize(&head) {
-            canonical.extend(&components[end..]);
-            return canonical;
-        }
-    }
-    path.to_owned()
+        // On Windows, `C:` without a root names the current directory on
+        // that drive, so only absolute heads count.
+        let names_top =
+            head.is_absolute() && std::fs::canonicalize(&head).is_ok_and(|c| c == canonical_top);
+        names_top.then(|| components[end..].iter().collect())
+    })
 }
 
 /// Returns the parent directory of `path`, or `.` if `path` has none.
@@ -627,21 +630,26 @@ pub(crate) fn path_for_tex(path: &Path) -> Cow<'_, [u8]> {
 /// Formats `path` for a file that TeX tools read, such as a log or a
 /// SyncTeX file, as [`path_for_tex`] does. TeX cannot read a Windows volume
 /// GUID path, such as `\\?\Volume{…}\paper\main.tex`, or a device path that
-/// starts with `\\.\`. Such a path is given relative to the directory
-/// `base` instead, in the form that TeX writes, such as `./main.tex`. If
-/// `path` and `base` are on different volumes, there is no such form, and
-/// the result is an error that says so.
+/// starts with `\\.\`. For such a path, the canonical form is used if it
+/// has a drive letter. Otherwise the path is given relative to the
+/// directory `base`, in the form that TeX writes, such as `./main.tex`. If
+/// there is no such form either, the result is an error that says so.
 pub(crate) fn tex_name<'a>(path: &'a Path, base: &Path) -> Result<Cow<'a, [u8]>, String> {
     if !tex_cannot_read(path) {
         return Ok(path_for_tex(path));
+    }
+    if let Ok(canonical) = std::fs::canonicalize(path)
+        && !tex_cannot_read(&canonical)
+    {
+        return Ok(Cow::Owned(path_for_tex(&canonical).into_owned()));
     }
     let base = std::fs::canonicalize(base)
         .or_else(|_| std::path::absolute(base))
         .unwrap_or_else(|_| base.to_owned());
     relative_name(path, &base).map(Cow::Owned).ok_or_else(|| {
         format!(
-            "TeX cannot read {}, because it has no drive letter, and it is on \
-             another volume than {}, so no relative name leads to it",
+            "TeX cannot read {}, because it has no drive letter, and no relative name \
+             leads to it from {}",
             path.display(),
             String::from_utf8_lossy(&path_for_tex(&base))
         )
@@ -863,7 +871,6 @@ fn read_with_limit(
         files,
         result: Flattened {
             files: vec![main.to_owned()],
-            line_starts: vec![line_starts(&text)],
             ..Flattened::default()
         },
         stack: vec![tidy(main)],
@@ -873,10 +880,11 @@ fn read_with_limit(
         limit,
     };
     flattener.count(text.len())?;
+    flattener.result.line_starts.push(line_starts(&text));
     let piece = if inline {
         flattener.expand(&text, Path::new(""), 0)?
     } else {
-        flattener.scan_skipped_includes(&text, Path::new(""));
+        flattener.scan_skipped_includes(&text, Path::new(""))?;
         let mut piece = Piece::default();
         piece.copy(&text, 0, 0);
         piece
@@ -909,8 +917,10 @@ fn read_tex(files: &dyn Files, path: &Path) -> io::Result<String> {
 const MAX_DEPTH: usize = 32;
 
 /// The most text, in bytes, that inlining may read. Each inclusion also
-/// counts [`INCLUSION_COST`] bytes. The flattened text is never much longer
-/// than this count, so the count also bounds the memory that inlining uses.
+/// counts [`INCLUSION_COST`] bytes, and the files that skipped includes
+/// name count as well, because they are read to find more includes. The
+/// flattened text is never longer than this count, so the count also bounds
+/// the memory that inlining uses.
 const MAX_TEXT: usize = 256 << 20;
 
 /// The bytes that each inlined file counts towards [`MAX_TEXT`] on top of
@@ -931,9 +941,9 @@ struct Flattener<'f> {
     /// depth of such a scan. Scanning a file again at the same or a greater
     /// depth finds nothing new, and without this check a file that includes
     /// another one twice, which includes a third one twice and so on, would
-    /// be scanned billions of times.
+    /// be scanned billions of times. A scan does not depend on which files
+    /// enclose it, so a scan that is still running counts as well.
     scanned: HashMap<(PathBuf, PathBuf), usize>,
-    /// The bytes counted towards `limit` so far.
     read_bytes: usize,
     /// See [`MAX_TEXT`].
     limit: usize,
@@ -1020,7 +1030,7 @@ impl Flattener<'_> {
         line_ends: bool,
     ) -> io::Result<Option<Piece>> {
         if let Inclusion::Import(directory) | Inclusion::SubImport(directory) = kind {
-            self.skip_include(kind, name, base);
+            self.skip_include(kind, name, base)?;
             self.warn(format!(
                 "\\import and similar commands are not inlined ({})",
                 directory.join(name).display()
@@ -1033,15 +1043,19 @@ impl Flattener<'_> {
                 .as_ref()
                 .is_some_and(|only| !only.contains(without_tex(name)))
         {
-            self.skip_include(kind, name, base);
+            self.skip_include(kind, name, base)?;
             // LaTeX starts a new page for a file that \includeonly leaves
             // out. The braces end the command name before a following letter.
+            // The page break can be longer than the command that it
+            // replaces, so it counts towards the limit.
+            let page_break = "\\clearpage{}";
+            self.count(page_break.len())?;
             let mut piece = Piece::default();
-            piece.raw("\\clearpage{}");
+            piece.raw(page_break);
             return Ok(Some(piece));
         }
         if self.stack.len() >= MAX_DEPTH {
-            self.skip_include(kind, name, base);
+            self.skip_include(kind, name, base)?;
             self.warn(format!("{name} is nested too deeply to be inlined"));
             return Ok(None);
         }
@@ -1052,12 +1066,23 @@ impl Flattener<'_> {
         // The text counts even if it is not inlined, because a file that
         // includes itself many times is read that many times.
         self.count(text.len().saturating_add(INCLUSION_COST))?;
+        // With the subfiles package, names inside a subfile are relative to
+        // the subfile's directory.
+        let (body, base) = match kind {
+            Inclusion::Subfile => (
+                document_body(&text),
+                path.parent().map_or_else(PathBuf::new, Path::to_owned),
+            ),
+            _ => (text.as_str(), base.to_owned()),
+        };
         if self.stack.contains(&path) {
-            self.result.skipped_includes.push(path.clone());
             self.warn(format!(
                 "{} includes itself and is not inlined again",
                 path.display()
             ));
+            // The names in the file may lead elsewhere from here than where
+            // it is inlined, so the files that they name are protected too.
+            self.skip_file(path, &base)?;
             return Ok(None);
         }
         let file = match self.result.files.iter().position(|f| *f == path) {
@@ -1067,15 +1092,6 @@ impl Flattener<'_> {
                 self.result.line_starts.push(line_starts(&text));
                 self.result.files.len() - 1
             }
-        };
-        // With the subfiles package, names inside a subfile are relative to
-        // the subfile's directory.
-        let (body, base) = match kind {
-            Inclusion::Subfile => (
-                document_body(&text),
-                path.parent().map_or_else(PathBuf::new, Path::to_owned),
-            ),
-            _ => (text.as_str(), base.to_owned()),
         };
         let body_offset = body.as_ptr() as usize - text.as_ptr() as usize;
         self.stack.push(path);
@@ -1131,7 +1147,7 @@ impl Flattener<'_> {
         None
     }
 
-    fn skip_include(&mut self, kind: &Inclusion, name: &str, base: &Path) {
+    fn skip_include(&mut self, kind: &Inclusion, name: &str, base: &Path) -> io::Result<()> {
         let lookup = match kind {
             Inclusion::Import(directory) => directory.clone(),
             Inclusion::SubImport(directory) => self
@@ -1144,36 +1160,54 @@ impl Flattener<'_> {
             _ => base.to_owned(),
         };
         for path in include_paths(kind, name, &lookup) {
-            self.result.skipped_includes.push(path.clone());
-            // Read the file at the inlining limit and record its immediate
-            // includes before stopping the scan.
-            if self.stack.len() > MAX_DEPTH || self.stack.contains(&path) {
-                continue;
-            }
             let base = match kind {
-                Inclusion::Subfile => path.parent().unwrap_or(base),
-                _ => &lookup,
+                Inclusion::Subfile => path.parent().unwrap_or(base).to_owned(),
+                _ => lookup.clone(),
             };
-            let key = (path.clone(), base.to_owned());
-            let depth = self.stack.len();
-            if self.scanned.get(&key).is_some_and(|&seen| seen <= depth) {
-                continue;
-            }
-            self.scanned.insert(key, depth);
-            if let Some(text) = self.files.read_skipped(&path) {
-                self.stack.push(path.clone());
-                self.scan_skipped_includes(&text, base);
-                self.stack.pop();
-            }
+            self.skip_file(path, &base)?;
         }
+        Ok(())
     }
 
-    fn scan_skipped_includes(&mut self, text: &str, base: &Path) {
+    /// Records `path` as a skipped include, and scans it for the files that
+    /// it includes in turn, with names relative to `base`.
+    ///
+    /// The scan does not skip files that are being inlined or scanned
+    /// already. Their names may lead elsewhere from here, and the depth
+    /// limit and the `scanned` map end the scan of a file that includes
+    /// itself.
+    fn skip_file(&mut self, path: PathBuf, base: &Path) -> io::Result<()> {
+        self.result.skipped_includes.push(path.clone());
+        // Read the file at the inlining limit and record its immediate
+        // includes before stopping the scan.
+        let depth = self.stack.len();
+        if depth > MAX_DEPTH {
+            return Ok(());
+        }
+        let key = (path.clone(), base.to_owned());
+        if self.scanned.get(&key).is_some_and(|&seen| seen <= depth) {
+            return Ok(());
+        }
+        self.scanned.insert(key, depth);
+        let Some(text) = self.files.read_skipped(&path) else {
+            return Ok(());
+        };
+        // The scan reads files without bound otherwise, for example through
+        // symbolic links that give the same file a new name at each step.
+        self.count(text.len().saturating_add(INCLUSION_COST))?;
+        self.stack.push(path);
+        let scanned = self.scan_skipped_includes(&text, base);
+        self.stack.pop();
+        scanned
+    }
+
+    fn scan_skipped_includes(&mut self, text: &str, base: &Path) -> io::Result<()> {
         for (_, found) in find(text) {
             if let Found::Inclusion { kind, name } = found {
-                self.skip_include(&kind, &name, base);
+                self.skip_include(&kind, &name, base)?;
             }
         }
+        Ok(())
     }
 
     fn warn(&mut self, message: String) {
@@ -1626,7 +1660,6 @@ mod tests {
         let small = doubling_files(3, 2, "x\n");
         let result = read_with_limit(&small, Path::new("0.tex"), true, 100_000).unwrap();
         assert_eq!(result.text.matches('x').count(), 8);
-        // A limit in whole mebibytes is given in MiB.
         let error = read_with_limit(&files, Path::new("0.tex"), true, 1 << 20).unwrap_err();
         assert!(error.to_string().contains("more than 1 MiB"), "{error}");
     }
@@ -1647,6 +1680,88 @@ mod tests {
             .unwrap();
         assert!(skipped.contains(&PathBuf::from("33.tex")), "{skipped:?}");
         assert!(skipped.len() < 1000, "{}", skipped.len());
+    }
+
+    #[test]
+    fn scans_a_skipped_file_again_where_its_names_lead_elsewhere() {
+        // Inlined as a subfile, d/p.tex reads d/victim.tex. Through the
+        // skipped x.tex, it reads victim.tex in the main directory. The first
+        // scan of x.tex starts while d/p.tex is being inlined, and y.tex
+        // leads to x.tex again at the same depth.
+        let result = flatten(&[
+            (
+                "main.tex",
+                "\\includeonly{}\n\\subfile{d/p}\n\\include{y}\n",
+            ),
+            ("d/p.tex", "\\include{z}\n\\input{victim}\n"),
+            ("d/z.tex", "\\subfile{../x}\n"),
+            ("x.tex", "\\input{d/p}\n"),
+            ("y.tex", "\\include{w}\n"),
+            ("w.tex", "\\subfile{x}\n"),
+        ]);
+        let skipped = &result.skipped_includes;
+        assert!(
+            skipped.contains(&PathBuf::from("victim.tex")),
+            "{skipped:?}"
+        );
+
+        // The same holds for a file that is inlined and then included again
+        // from another directory.
+        let result = flatten(&[
+            ("main.tex", "\\subfile{d/p}\n"),
+            ("d/p.tex", "\\subfile{../q}\n\\input{victim}\n"),
+            ("q.tex", "\\input{d/p}\n"),
+        ]);
+        let skipped = &result.skipped_includes;
+        assert!(
+            skipped.contains(&PathBuf::from("victim.tex")),
+            "{skipped:?}"
+        );
+    }
+
+    /// Files that all hold `text` under any name that ends in `x.tex`, as
+    /// if the directories `a` and `b` were symbolic links to the main
+    /// directory.
+    struct Linked(&'static str);
+
+    impl Files for Linked {
+        fn read(&self, path: &Path) -> io::Result<String> {
+            if path.ends_with("x.tex") {
+                Ok(self.0.to_owned())
+            } else {
+                Err(io::ErrorKind::NotFound.into())
+            }
+        }
+
+        fn open_binary(&self, _: &Path) -> Result<Box<dyn Read + '_>, FileError> {
+            Err(FileError::NotFound)
+        }
+    }
+
+    #[test]
+    fn stops_when_skipped_files_have_too_many_names() {
+        // Every scan finds the file under two new names, which would take
+        // 2^33 scans.
+        let files = Linked("\\subimport{a/}{x}\n\\subimport{b/}{x}\n");
+        let error = read_with_limit(&files, Path::new("x.tex"), true, 100_000).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+    }
+
+    #[test]
+    fn the_text_stays_within_the_limit() {
+        // Each skipped \include becomes a page break that is one byte
+        // longer than the command. All 12 bytes of the page break count.
+        let main = format!("\\includeonly{{}}{}", "\\include{a}".repeat(100));
+        let files = MemoryFiles::from_slice(&[("main.tex", &main)]);
+        let limit = main.len() + 99;
+        let error = read_with_limit(&files, Path::new("main.tex"), true, limit).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+        let result =
+            read_with_limit(&files, Path::new("main.tex"), true, main.len() + 1200).unwrap();
+        assert_eq!(result.text.len(), main.len() + 100);
+        // A main file that is too long by itself stops at once.
+        let error = read_with_limit(&files, Path::new("main.tex"), false, 10).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
     }
 
     #[test]
@@ -1685,7 +1800,12 @@ mod tests {
             "% \\input{gone}\n\\newcommand{\\load}{\\input{p}}\\def\\x#1{\\input{p}}L\\input{loop} "
         );
         assert_eq!(result.warnings.len(), 1);
-        assert_eq!(result.skipped_includes, [PathBuf::from("loop.tex")]);
+        // The file that includes itself is scanned once more for the names
+        // in it, which also protects the name `loop` as written.
+        assert_eq!(
+            result.skipped_includes,
+            ["loop.tex", "loop.tex", "loop"].map(PathBuf::from)
+        );
         assert!(result.include_candidates.is_empty());
     }
 
@@ -1782,6 +1902,34 @@ mod tests {
             .as_ref(),
             b"C:/work/main.tex"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tex_names_use_the_drive_letter_of_a_volume_guid_path() {
+        let dir =
+            std::env::temp_dir().join(format!("difftexr-volume-guid-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = std::fs::canonicalize(&dir).unwrap().join("main.tex");
+        std::fs::write(&file, "x").unwrap();
+        // The canonical form is \\?\C:\…, and mountvol prints the volume
+        // GUID path of C:\. Without mountvol there is nothing to check.
+        let text = file.to_str().unwrap().to_owned();
+        let (drive, rest) = text.strip_prefix(r"\\?\").unwrap().split_at(3);
+        let volume = Command::new("mountvol")
+            .args([drive, "/L"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .filter(|volume| volume.starts_with(r"\\?\Volume{"));
+        if let Some(volume) = volume {
+            let path = PathBuf::from(format!("{volume}{rest}"));
+            let elsewhere = Path::new(r"\\?\Volume{11111111-1111-1111-1111-111111111111}\work");
+            assert_eq!(tex_name(&path, elsewhere).unwrap(), path_for_tex(&file));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1925,24 +2073,31 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn canonical_prefix_resolves_the_part_that_exists() {
+    fn only_the_top_directory_is_made_canonical() {
         let dir = std::env::temp_dir().join(format!(
-            "difftexr-canonical-prefix-test-{}",
+            "difftexr-canonical-top-test-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("real")).unwrap();
-        std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
-        let real = std::fs::canonicalize(dir.join("real")).unwrap();
-        assert_eq!(canonical_prefix(&dir.join("link")), real);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join("real")).unwrap();
+        std::os::unix::fs::symlink(repo.join("real"), repo.join("chap")).unwrap();
+        std::os::unix::fs::symlink(&repo, dir.join("alias")).unwrap();
+        let top = std::fs::canonicalize(&repo).unwrap();
+        let strip = |path: &Path| strip_canonical_top(path, &top);
+        assert_eq!(strip(&top.join("a.tex")), Some(PathBuf::from("a.tex")));
+        // A link below the top is not followed, because chap may have been
+        // a directory in the commit.
         assert_eq!(
-            canonical_prefix(&dir.join("link/gone/../x.tex")),
-            real.join("gone/../x.tex")
+            strip(&dir.join("alias/chap/old.tex")),
+            Some(PathBuf::from("chap/old.tex"))
         );
         assert_eq!(
-            canonical_prefix(Path::new("/no-such-root-for-difftexr/x")),
-            Path::new("/no-such-root-for-difftexr/x")
+            strip(&dir.join("alias/gone/../x.tex")),
+            Some(PathBuf::from("gone/../x.tex"))
         );
+        assert_eq!(strip(&dir.join("elsewhere/x.tex")), None);
+        assert_eq!(strip(Path::new("/no-such-root-for-difftexr/x")), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2020,23 +2175,41 @@ mod tests {
         for revision in ["no-such-branch", "HEAD:a.tex", "--output=x"] {
             let error = GitRevision::open(&repo, revision).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
-            assert_eq!(error.to_string(), format!("{revision} is not a git commit"));
+            let message = error.to_string();
+            assert!(
+                message.starts_with(&format!("{revision} is not a git commit")),
+                "{message}"
+            );
         }
+
+        // A damaged commit is not a commit either, and git's message says
+        // why. Here the file of an object holds the contents of another one.
+        let head = git_line(&repo, &["rev-parse", "HEAD"]).unwrap();
+        std::fs::write(repo.join("other.txt"), "other\n").unwrap();
+        let damaged = git_line(&repo, &["hash-object", "other.txt"]).unwrap();
+        let objects = repo.join(".git").join("objects");
+        std::fs::create_dir_all(objects.join(&damaged[..2])).unwrap();
+        std::fs::copy(
+            objects.join(&head[..2]).join(&head[2..]),
+            objects.join(&damaged[..2]).join(&damaged[2..]),
+        )
+        .unwrap();
+        let error = GitRevision::open(&repo, &damaged).unwrap_err();
+        assert!(error.to_string().contains("hash mismatch"), "{error}");
 
         // Outside a repository, git fails with a message of its own, which
         // is passed on.
         let outside = dir.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         if !is_git_work_tree(&outside) {
-            let error = resolve_revision(&outside, "HEAD").unwrap_err();
+            let error = resolve_revision(&outside, "HEAD", "HEAD").unwrap_err();
             assert_ne!(error.kind(), io::ErrorKind::NotFound);
             assert!(!error.to_string().contains("not a git commit"), "{error}");
             assert!(error.to_string().contains("git"), "{error}");
         }
 
-        // When git cannot start, the error says so and is not NotFound.
         let missing = dir.join("missing");
-        let error = resolve_revision(&missing, "HEAD").unwrap_err();
+        let error = resolve_revision(&missing, "HEAD", "HEAD").unwrap_err();
         assert_ne!(error.kind(), io::ErrorKind::NotFound);
         assert!(error.to_string().contains("cannot run git in "), "{error}");
         std::fs::remove_dir_all(&dir).unwrap();
