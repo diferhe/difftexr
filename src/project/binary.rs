@@ -7,7 +7,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Stdio};
 
 /// This says why a file could not be opened as bytes.
 #[derive(Debug)]
@@ -80,8 +80,7 @@ pub(super) fn batch_check(top: &Path, names: &[String]) -> Result<Vec<Entry>, Fi
             "a path with a line break cannot be read from git".to_owned(),
         ));
     }
-    let mut child = Command::new("git")
-        .current_dir(top)
+    let mut child = super::git_command(top)
         .args([
             "cat-file",
             "--batch-check=%(objectmode) %(objecttype) %(objectname)",
@@ -180,8 +179,7 @@ pub fn hash_reader(reader: &mut dyn Read) -> io::Result<[u8; 32]> {
 pub(super) fn open_blob(top: &Path, name: &str) -> Result<ChildReader, FileError> {
     // With filters, batch mode reports the size before conversion. Read each
     // blob to EOF so filters that change the size preserve all the bytes.
-    let child = Command::new("git")
-        .current_dir(top)
+    let child = super::git_command(top)
         .args(["cat-file", "--filters", name])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -242,6 +240,8 @@ impl Drop for ChildReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::process::Command;
 
     #[cfg(unix)]
     fn shell(script: &str) -> ChildReader {

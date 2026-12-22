@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-use crate::project::MemoryFiles;
+use crate::project::{FileError, MemoryFiles};
 
 /// A directory with the new version, removed when the test ends.
 struct Project {
@@ -83,6 +83,75 @@ fn starts_by_sending_marked_up_files() {
     let chapter = opened(&messages, &project.path("ch.tex")).unwrap();
     assert!(chapter.contains("\\DIFadd{ text}"), "{chapter}");
     assert!(!chapter.contains("PREAMBLE"), "{chapter}");
+}
+
+/// An old version that fails to read `broken`, as git does when the
+/// repository is damaged, and reads everything else from `files`.
+struct FailingFiles {
+    files: MemoryFiles,
+    broken: PathBuf,
+}
+
+impl Files for FailingFiles {
+    fn read(&self, path: &Path) -> io::Result<String> {
+        if path == self.broken {
+            Err(io::Error::other("git failed"))
+        } else {
+            self.files.read(path)
+        }
+    }
+
+    fn open_binary(&self, path: &Path) -> Result<Box<dyn std::io::Read + '_>, FileError> {
+        self.files.open_binary(path)
+    }
+}
+
+#[test]
+fn reports_an_old_version_that_cannot_be_read_instead_of_taking_it_as_absent() {
+    let project = Project::new(&[
+        ("main.tex", &MAIN.replace("Old", "New")),
+        ("ch.tex", "Chapter text.\n"),
+        ("new.tex", "Brand new.\n"),
+    ]);
+    let old = FailingFiles {
+        files: MemoryFiles::from_slice(&[("main.tex", MAIN)]),
+        broken: PathBuf::from("ch.tex"),
+    };
+    let mut session = Session::new(
+        &project.dir.join("main.tex"),
+        Box::new(old),
+        Options::default(),
+        Format::Sexp,
+    );
+    let messages = session.start();
+
+    // The file whose old version cannot be read is shown without changes,
+    // not as added, and the user is told why.
+    let chapter = opened(&messages, &project.path("ch.tex")).unwrap();
+    assert!(!chapter.contains("\\DIFadd"), "{chapter}");
+    assert!(chapter.contains("Chapter text."), "{chapter}");
+    let warnings = session.take_warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("ch.tex"), "{warnings:?}");
+    assert!(warnings[0].contains("git failed"), "{warnings:?}");
+    // The other files are still compared.
+    let main = opened(&messages, &project.path("main.tex")).unwrap();
+    assert!(main.contains("\\DIFadd{New }"), "{main}");
+
+    // A file that the old version lacks still shows as added, without a
+    // warning.
+    let texpresso_read = sexp(&format!("(input-file 0 \"{}\")", project.path("new.tex")));
+    session.handle_texpresso(texpresso_read);
+    let messages = session.flush();
+    let added = opened(&messages, &project.path("new.tex")).unwrap();
+    assert!(added.contains("\\DIFadd"), "{added}");
+    assert!(session.take_warnings().is_empty());
+
+    // The same problem is reported once, not after every comparison. A
+    // rescan compares the files on the disk again.
+    let messages = session.handle_editor(sexp("(rescan)"));
+    assert!(opened(&messages, &project.path("ch.tex")).is_some());
+    assert!(session.take_warnings().is_empty());
 }
 
 #[test]

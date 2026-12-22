@@ -53,7 +53,7 @@ struct Cli {
     #[arg(long)]
     flatten: bool,
     /// Write the result to this file instead of standard output.
-    #[arg(short, long)]
+    #[arg(short, long, value_name = "FILE")]
     output: Option<PathBuf>,
     /// Keep running, and write the result again each time one of the files
     /// on the disk changes. Needs --output.
@@ -528,6 +528,9 @@ fn main() -> ExitCode {
     match run(&Cli::parse_from(args)) {
         Ok(code) => code,
         Err(error) => {
+            // This print can block if standard error is a full pipe that
+            // nobody reads, for example after the texpresso proxy gave up on
+            // its own output to standard error. That case is accepted.
             eprintln!("difftexr: {error:#}");
             ExitCode::FAILURE
         }
@@ -667,7 +670,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
     match &cli.output {
         Some(path) => {
             comparison.prepare_output(path, old.files.as_ref())?;
-            write_result(path, &comparison)?;
+            write_result(path, &comparison, &mut None)?;
         }
         None => io::stdout()
             .lock()
@@ -694,6 +697,15 @@ impl Comparison {
     fn prepare_output(&self, output: &Path, old: &dyn Files) -> Result<()> {
         check_output_directory(output)?;
         check_output(output, self.sources.iter().chain(&self.other_inputs))?;
+        match fs::symlink_metadata(output) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(SymlinkOutput(output.to_owned()).into());
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(error).with_context(|| format!("cannot inspect {}", output.display()));
+            }
+            _ => {}
+        }
         // The copies of old images are written before the output that shows them.
         let dir = directory_of(output).join(OLD_IMAGES_DIR);
         for image in &self.old_images {
@@ -801,8 +813,9 @@ fn compare(
     };
     if cli.output.is_some() && line_map.is_none() {
         eprintln!(
-            "difftexr: note: no line map for SyncTeX is written, because the new \
-             version comes from git and not from files you can edit"
+            "difftexr: note: no line map is written, because the new version comes \
+             from git and not from files you can edit. Without it, `difftexr synctex` \
+             and `difftexr log` cannot translate line numbers"
         );
     }
     Ok(Comparison {
@@ -842,6 +855,21 @@ impl std::fmt::Display for OutputConflict {
 }
 
 impl std::error::Error for OutputConflict {}
+
+#[derive(Debug)]
+struct SymlinkOutput(PathBuf);
+
+impl std::fmt::Display for SymlinkOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "output {} is a symbolic link. Choose a regular output path",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for SymlinkOutput {}
 
 fn check_output_directory(output: &Path) -> Result<()> {
     let directory = directory_of(output);
@@ -897,42 +925,121 @@ fn check_output<'a>(output: &Path, sources: impl IntoIterator<Item = &'a PathBuf
 /// When either changed, for example when an included file was renamed without
 /// changing the flattened text, both are written so that `output` gets a new
 /// modification time and watchers recompile it.
-fn write_result(output: &Path, comparison: &Comparison) -> Result<()> {
+fn write_result(
+    output: &Path,
+    comparison: &Comparison,
+    last_map_warning: &mut Option<&'static str>,
+) -> Result<()> {
     let text_bytes = comparison.text.as_bytes();
     let map_file = map_path(output);
-    match &comparison.line_map {
-        Some(map) => {
-            let map_text = map.to_text();
-            let map_bytes = map_text.as_bytes();
-            if file_has_bytes(output, text_bytes) && file_has_bytes(&map_file, map_bytes) {
-                return Ok(());
+    let map_text = comparison.line_map.as_ref().map(LineMap::to_text);
+    let writing_map = map_text.is_some();
+    let destination = inspect_map_path(&map_file, writing_map, last_map_warning)?;
+    let map_unchanged = match (&map_text, destination) {
+        (Some(text), MapPath::Map(_)) => file_has_bytes(&map_file, text.as_bytes()),
+        (None, MapPath::Missing | MapPath::Blocked(_)) => true,
+        _ => false,
+    };
+    if map_unchanged && file_has_bytes(output, text_bytes) {
+        return Ok(());
+    }
+
+    write_atomically(output, text_bytes)?;
+    if writing_map || !map_unchanged {
+        // The map path can change while the output is being written.
+        match inspect_map_path(&map_file, writing_map, last_map_warning)? {
+            MapPath::Link(file_type) => remove_map_file(&map_file, file_type)?,
+            MapPath::Map(file_type) if !writing_map => {
+                // A map from an earlier run would point at the wrong lines.
+                remove_map_file(&map_file, file_type)?;
             }
-            write_atomically(output, text_bytes)?;
-            write_atomically(&map_file, map_bytes)?;
+            _ => {}
         }
-        // A map from an earlier run would point at the wrong lines.
-        None => {
-            let map_absent = matches!(
-                fs::symlink_metadata(&map_file),
-                Err(error) if error.kind() == io::ErrorKind::NotFound
-            );
-            if file_has_bytes(output, text_bytes) && map_absent {
-                return Ok(());
-            }
-            write_atomically(output, text_bytes)?;
-            if !map_absent {
-                match fs::remove_file(&map_file) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => {
-                        return Err(error)
-                            .with_context(|| format!("cannot remove {}", map_file.display()));
-                    }
-                }
-            }
+        if let Some(text) = map_text {
+            write_atomically(&map_file, text.as_bytes())?;
         }
     }
     Ok(())
+}
+
+/// Only recognized maps and symbolic links may be removed during cleanup.
+enum MapPath {
+    Missing,
+    Map(fs::FileType),
+    Link(fs::FileType),
+    Blocked(&'static str),
+}
+
+/// Stops a map write at a blocked path and lets cleanup warn and continue.
+/// Watch mode repeats the warning only after the reason changes or the path clears.
+fn inspect_map_path(
+    path: &Path,
+    writing_map: bool,
+    last_warning: &mut Option<&'static str>,
+) -> Result<MapPath> {
+    let inspect = || -> io::Result<MapPath> {
+        let file_type = fs::symlink_metadata(path)?.file_type();
+        if file_type.is_symlink() {
+            Ok(MapPath::Link(file_type))
+        } else if !file_type.is_file() {
+            Ok(MapPath::Blocked("it is not a regular file"))
+        } else {
+            match fs::File::open(path).and_then(LineMap::has_header) {
+                Ok(true) => Ok(MapPath::Map(file_type)),
+                Ok(false) => Ok(MapPath::Blocked(
+                    "its difftexr line map header could not be verified",
+                )),
+                Err(error) if !writing_map && error.kind() != io::ErrorKind::NotFound => Ok(
+                    MapPath::Blocked("its difftexr line map header could not be read"),
+                ),
+                Err(error) => Err(error),
+            }
+        }
+    };
+    let destination = match inspect() {
+        Ok(destination) => destination,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => MapPath::Missing,
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot inspect {}", path.display()));
+        }
+    };
+    if let MapPath::Blocked(reason) = destination {
+        if writing_map {
+            bail!(
+                "cannot replace {} because {reason}. Remove or rename it and try again",
+                path.display()
+            );
+        }
+        if *last_warning != Some(reason) {
+            eprintln!(
+                "difftexr: warning: leaving {} in place because {reason}",
+                path.display()
+            );
+            *last_warning = Some(reason);
+        }
+    } else {
+        *last_warning = None;
+    }
+    Ok(destination)
+}
+
+fn remove_map_file(path: &Path, _file_type: fs::FileType) -> Result<()> {
+    #[cfg(windows)]
+    let result = {
+        use std::os::windows::fs::FileTypeExt;
+        if _file_type.is_symlink_dir() {
+            fs::remove_dir(path)
+        } else {
+            fs::remove_file(path)
+        }
+    };
+    #[cfg(not(windows))]
+    let result = fs::remove_file(path);
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("cannot remove {}", path.display())),
+    }
 }
 
 fn file_has_bytes(path: &Path, expected: &[u8]) -> bool {
@@ -1016,14 +1123,19 @@ fn unpack_synctex(compressed: &[u8], limit: u64) -> Result<String> {
     Ok(String::from_utf8(bytes)?)
 }
 
-/// Rewrites a SyncTeX file, compressed or not, so that it points at the
-/// files of the new version.
-fn rewrite_synctex(file: &Path, map: Option<&Path>) -> Result<()> {
+fn read_fresh_line_map(file: &Path, map: Option<&Path>) -> Result<LineMap> {
     let map_file = map.map_or_else(|| map_path(file), Path::to_owned);
     let map_text = fs::read_to_string(&map_file)
         .with_context(|| format!("cannot read the line map {}", map_file.display()))?;
     let map = LineMap::parse(&map_text).map_err(|e| anyhow!("{}: {e}", map_file.display()))?;
+    log::check_freshness(file, &map_file, &map).map_err(|e| anyhow!("{}: {e}", file.display()))?;
+    Ok(map)
+}
 
+/// Rewrites a SyncTeX file, compressed or not, so that it points at the
+/// files of the new version.
+fn rewrite_synctex(file: &Path, map: Option<&Path>) -> Result<()> {
+    let map = read_fresh_line_map(file, map)?;
     let bytes = fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
     let compressed = bytes.starts_with(&[0x1f, 0x8b]);
     let text = if compressed {
@@ -1048,13 +1160,7 @@ fn rewrite_synctex(file: &Path, map: Option<&Path>) -> Result<()> {
 /// Rewrites a TeX log file in place so that errors and warnings in the
 /// generated document point at the files of the new version.
 fn rewrite_log(file: &Path, map: Option<&Path>) -> Result<()> {
-    let map_file = map.map_or_else(|| map_path(file), Path::to_owned);
-    let map_text = fs::read_to_string(&map_file)
-        .with_context(|| format!("cannot read the line map {}", map_file.display()))?;
-    let map = LineMap::parse(&map_text).map_err(|e| anyhow!("{}: {e}", map_file.display()))?;
-
-    log::check_freshness(file, &map_file, &map).map_err(|e| anyhow!("{}: {e}", file.display()))?;
-
+    let map = read_fresh_line_map(file, map)?;
     let bytes = fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
     let rewritten = log::rewrite(&bytes, &map, &directory_of(file))
         .map_err(|e| anyhow!("{}: {e}", file.display()))?;
@@ -1160,6 +1266,8 @@ fn watch(
     let mut sources: HashSet<PathBuf> = main_files.iter().flat_map(|p| watched_forms(p)).collect();
     let mut last_written: Option<(String, Option<LineMap>)> = None;
     let mut last_error = None;
+    let mut last_write_error = None;
+    let mut last_map_warning = None;
     let mut first = true;
 
     loop {
@@ -1180,7 +1288,11 @@ fn watch(
                 last_error = None;
                 Some(comparison)
             }
-            Err(error) if first && error.is::<OutputConflict>() => return Err(error),
+            Err(error)
+                if first && (error.is::<OutputConflict>() || error.is::<SymlinkOutput>()) =>
+            {
+                return Err(error);
+            }
             Err(error) => {
                 report_watch_error(&mut last_error, format!("{error:#}"));
                 None
@@ -1230,8 +1342,9 @@ fn watch(
                 .as_ref()
                 .is_some_and(|(text, map)| *text == comparison.text && *map == comparison.line_map);
             if !unchanged {
-                match write_result(output, &comparison) {
+                match write_result(output, &comparison, &mut last_map_warning) {
                     Ok(()) => {
+                        last_write_error = None;
                         eprintln!(
                             "difftexr: wrote {} in {} ms",
                             output.display(),
@@ -1240,7 +1353,7 @@ fn watch(
                         last_written = Some((comparison.text, comparison.line_map));
                     }
                     Err(error) => {
-                        eprintln!("difftexr: {error:#}");
+                        report_watch_error(&mut last_write_error, format!("{error:#}"));
                         last_written = None;
                     }
                 }
@@ -1737,7 +1850,7 @@ mod tests {
                 lines: vec![(0, 1), (0, 2), (1, 1), (0, 4)],
             }),
         };
-        write_result(&output, &first).unwrap();
+        write_result(&output, &first, &mut None).unwrap();
         set_mtime(&output, older);
         set_mtime(&map_file, older);
         #[cfg(unix)]
@@ -1750,7 +1863,7 @@ mod tests {
         };
 
         // When neither the output nor the map changed, both stay untouched.
-        write_result(&output, &first).unwrap();
+        write_result(&output, &first, &mut None).unwrap();
         assert_eq!(fs::metadata(&output).unwrap().modified().unwrap(), older);
         assert_eq!(fs::metadata(&map_file).unwrap().modified().unwrap(), older);
         #[cfg(unix)]
@@ -1774,7 +1887,7 @@ mod tests {
                 lines: vec![(0, 1), (0, 2), (1, 1), (0, 4)],
             }),
         };
-        write_result(&output, &renamed).unwrap();
+        write_result(&output, &renamed, &mut None).unwrap();
         assert!(fs::metadata(&output).unwrap().modified().unwrap() > older);
         assert!(fs::metadata(&map_file).unwrap().modified().unwrap() > older);
         assert!(
@@ -1800,12 +1913,12 @@ mod tests {
             old_images: Vec::new(),
             line_map: None,
         };
-        write_result(&output, &without_map).unwrap();
+        write_result(&output, &without_map, &mut None).unwrap();
         assert!(!map_file.exists());
         assert!(fs::metadata(&output).unwrap().modified().unwrap() > older);
 
         set_mtime(&output, older);
-        write_result(&output, &without_map).unwrap();
+        write_result(&output, &without_map, &mut None).unwrap();
         assert_eq!(fs::metadata(&output).unwrap().modified().unwrap(), older);
 
         let _ = fs::remove_dir_all(&dir);
