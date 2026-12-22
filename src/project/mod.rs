@@ -586,10 +586,17 @@ fn git_start_error(dir: &Path, error: io::Error) -> io::Error {
         Ok(_) => io::Error::from(io::ErrorKind::NotADirectory),
         Err(error) => error,
     };
-    io::Error::other(format!(
-        "cannot run git in {}: {dir_error}",
-        String::from_utf8_lossy(&path_for_tex(dir))
-    ))
+    let kind = match dir_error.kind() {
+        io::ErrorKind::NotFound => io::ErrorKind::Other,
+        kind => kind,
+    };
+    io::Error::new(
+        kind,
+        format!(
+            "cannot run git in {}: {dir_error}",
+            String::from_utf8_lossy(&path_for_tex(dir))
+        ),
+    )
 }
 
 /// Returns whether `dir` lies inside a git work tree.
