@@ -961,6 +961,7 @@ fn deleted_text_maps_to_where_it_was_removed() {
 /// A stand-in for texpresso: it logs every message it gets and answers a
 /// forward search with a click and an error message at the same line of the
 /// marked-up text.
+#[cfg(unix)]
 const FAKE_TEXPRESSO: &str = r#"#!/bin/sh
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$FAKE_LOG"
@@ -1133,6 +1134,7 @@ done
 #[cfg(unix)]
 /// A stand-in for texpresso that logs every message and, like texpresso
 /// with its window open, keeps running after its input closes.
+#[cfg(unix)]
 const STUBBORN_TEXPRESSO: &str = r#"#!/bin/sh
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$FAKE_LOG"
@@ -1189,6 +1191,610 @@ fn texpresso_proxy_delivers_last_edits_and_ends_texpresso_when_the_editor_leaves
     assert!(ended, "the proxy did not end texpresso and stop");
     let sent = fs::read_to_string(&log).unwrap();
     assert!(sent.contains("typed at the last moment"), "{sent}");
+}
+
+/// Waits up to `limit` for `check` to return true.
+#[cfg(unix)]
+fn wait_up_to(limit: std::time::Duration, mut check: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + limit;
+    while std::time::Instant::now() < deadline {
+        if check() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
+}
+
+/// A process that a fake texpresso started, known by the process ID that it
+/// wrote to `pid_file`. When the guard is dropped, also after a failed
+/// assertion, it kills the process if it may still run. It never signals a
+/// process that it saw end, nor one that is not a fake of this test.
+///
+/// A small race remains: the process can end, and its ID can be given to
+/// another process, between the check and the `kill` command. The guard
+/// also skips a fake that has not yet written its ID. Both are accepted in
+/// these tests.
+#[cfg(unix)]
+struct FakeProcess {
+    pid_file: PathBuf,
+    /// The value of `FAKE_PID` that the proxy got. The fake and every
+    /// process that it starts have it in their environment.
+    marker: PathBuf,
+    gone: std::cell::Cell<bool>,
+}
+
+#[cfg(unix)]
+impl FakeProcess {
+    fn new(pid_file: PathBuf, marker: PathBuf) -> Self {
+        Self {
+            pid_file,
+            marker,
+            gone: std::cell::Cell::new(false),
+        }
+    }
+
+    /// Returns the process ID once the fake has written all of it.
+    fn pid(&self) -> Option<String> {
+        let text = fs::read_to_string(&self.pid_file).ok()?;
+        text.ends_with('\n').then(|| text.trim().to_owned())
+    }
+
+    fn started(&self) -> bool {
+        self.pid().is_some()
+    }
+
+    /// Returns whether the process still runs. Once it has been seen to
+    /// end, its ID may belong to another process, so it counts as ended
+    /// from then on.
+    fn is_running(&self) -> bool {
+        if self.gone.get() {
+            return false;
+        }
+        let Some(pid) = self.pid() else {
+            return false;
+        };
+        let alive = Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if alive && self.is_ours(&pid) {
+            return true;
+        }
+        self.gone.set(true);
+        false
+    }
+
+    /// Returns whether the process with ID `pid` is a fake of this test,
+    /// where the system shows a process's environment in /proc. Elsewhere
+    /// the ID is trusted.
+    fn is_ours(&self, pid: &str) -> bool {
+        if !Path::new("/proc/self/environ").exists() {
+            return true;
+        }
+        let mut marker = b"FAKE_PID=".to_vec();
+        marker.extend_from_slice(self.marker.to_str().unwrap().as_bytes());
+        fs::read(format!("/proc/{pid}/environ"))
+            .is_ok_and(|environ| environ.split(|&b| b == 0).any(|var| var == marker))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for FakeProcess {
+    fn drop(&mut self) {
+        if self.is_running()
+            && let Some(pid) = self.pid()
+        {
+            let _ = Command::new("kill")
+                .args(["-9", &pid])
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+}
+
+/// The proxy, which is killed and reaped when the guard is dropped, also
+/// after a failed assertion.
+#[cfg(unix)]
+struct Proxy(std::process::Child);
+
+#[cfg(unix)]
+impl Proxy {
+    /// Waits up to five seconds for the proxy to end, and returns its exit
+    /// status if it did.
+    fn ends(&mut self) -> Option<std::process::ExitStatus> {
+        self.ends_within(std::time::Duration::from_secs(5))
+    }
+
+    /// Waits up to `limit` for the proxy to end, and returns its exit status
+    /// if it did.
+    fn ends_within(&mut self, limit: std::time::Duration) -> Option<std::process::ExitStatus> {
+        let mut status = None;
+        wait_up_to(limit, || {
+            status = self.0.try_wait().unwrap();
+            status.is_some()
+        });
+        status
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        // After a successful wait, Rust knows that the proxy has ended and
+        // does not signal its ID again. The wait is bounded, so that a
+        // failed kill cannot make the test hang.
+        let _ = self.0.kill();
+        wait_up_to(std::time::Duration::from_secs(5), || {
+            !matches!(self.0.try_wait(), Ok(None))
+        });
+    }
+}
+
+/// How long the proxy in these tests lets texpresso's output stand still
+/// before it gives up on it, in milliseconds. The proxy's own default is
+/// five seconds, which would make the tests slow.
+#[cfg(unix)]
+const STALL_MS: u64 = 1000;
+
+/// Starts the proxy in `dir` with `fake` as texpresso and `main.tex` as the
+/// root document. Its standard input and output are pipes. The fake gets
+/// the file `pid` in `dir` for its process ID, and the returned guard ends
+/// the fake.
+#[cfg(unix)]
+fn start_proxy(dir: &TempDir, fake: &str) -> (FakeProcess, Proxy) {
+    start_proxy_with(dir, fake, STALL_MS, std::process::Stdio::null())
+}
+
+/// Like `start_proxy`, but the proxy gives up on output that stands still
+/// for `stall_ms` milliseconds, and its standard error is `stderr`.
+#[cfg(unix)]
+fn start_proxy_with(
+    dir: &TempDir,
+    fake: &str,
+    stall_ms: u64,
+    stderr: std::process::Stdio,
+) -> (FakeProcess, Proxy) {
+    use std::os::unix::fs::PermissionsExt;
+
+    dir.write("fake-texpresso", fake);
+    let fake = dir.0.join("fake-texpresso");
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let pid_file = dir.0.join("pid");
+    let guard = FakeProcess::new(pid_file.clone(), pid_file.clone());
+    let proxy = Command::new(env!("CARGO_BIN_EXE_difftexr"))
+        .current_dir(&dir.0)
+        .args([
+            "texpresso",
+            "--texpresso",
+            fake.to_str().unwrap(),
+            "--",
+            "main.tex",
+        ])
+        .env("FAKE_PID", &pid_file)
+        .env("DIFFTEXR_TEST_STALL_MS", stall_ms.to_string())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(stderr)
+        .spawn()
+        .unwrap();
+    (guard, Proxy(proxy))
+}
+
+/// Writes a small document to `dir` and commits it.
+#[cfg(unix)]
+fn commit_small_document(dir: &TempDir) {
+    dir.write(
+        "main.tex",
+        "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n",
+    );
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "one"]);
+}
+
+/// A stand-in for texpresso that hangs: it never reads its input and keeps
+/// running. It writes its process ID to `$FAKE_PID` first.
+#[cfg(unix)]
+const DEAF_TEXPRESSO: &str = r#"#!/bin/sh
+echo $$ > "$FAKE_PID"
+exec sleep 600
+"#;
+
+#[cfg(unix)]
+#[test]
+fn texpresso_proxy_stops_in_time_when_texpresso_stops_reading() {
+    let dir = TempDir::new();
+    // The marked-up document is larger than a pipe holds, so the proxy
+    // cannot hand all of it to a texpresso that does not read.
+    let mut main = String::from("\\documentclass{article}\n\\begin{document}\n");
+    for n in 0..5000 {
+        main.push_str(&format!(
+            "Line {n} of a long document that fills the pipe.\n"
+        ));
+    }
+    main.push_str("\\end{document}\n");
+    dir.write("main.tex", &main);
+    dir.git(&["init", "-q"]);
+    dir.git(&["add", "-A"]);
+    dir.git(&["commit", "-qm", "one"]);
+
+    let (fake, mut proxy) = start_proxy(&dir, DEAF_TEXPRESSO);
+    let _output = proxy.0.stdout.take().unwrap();
+    assert!(wait_for(|| fake.started()), "texpresso did not start");
+    // The editor leaves.
+    drop(proxy.0.stdin.take());
+
+    assert!(
+        proxy.ends().is_some(),
+        "the proxy hung on a texpresso that does not read"
+    );
+    assert!(
+        wait_for(|| !fake.is_running()),
+        "the proxy left texpresso running"
+    );
+}
+
+/// A stand-in for texpresso that answers the first message and then hangs.
+/// It writes its process ID to `$FAKE_PID` first.
+#[cfg(unix)]
+const ANSWERING_TEXPRESSO: &str = r#"#!/bin/sh
+echo $$ > "$FAKE_PID"
+IFS= read -r line
+printf '(flush)\n'
+exec sleep 600
+"#;
+
+#[cfg(unix)]
+#[test]
+fn texpresso_proxy_ends_texpresso_when_writing_to_the_editor_fails() {
+    let dir = TempDir::new();
+    commit_small_document(&dir);
+
+    let (fake, mut proxy) = start_proxy(&dir, ANSWERING_TEXPRESSO);
+    // The editor stops reading, so passing on texpresso's answer fails. It
+    // keeps its side open, so the proxy stops because of the failed write.
+    drop(proxy.0.stdout.take());
+    let _input = proxy.0.stdin.take().unwrap();
+
+    let status = proxy.ends();
+    assert!(
+        status.is_some(),
+        "the proxy did not stop after a failed write"
+    );
+    assert!(!status.unwrap().success());
+    assert!(
+        wait_for(|| fake.started() && !fake.is_running()),
+        "the proxy left texpresso running after an error"
+    );
+}
+
+/// A stand-in for texpresso that writes more output than a pipe holds and
+/// then hangs. The proxy passes every line on unchanged, because none of
+/// them is a message. It writes its process ID to `$FAKE_PID` first, and
+/// creates `$FAKE_PID.written` once the proxy has taken all of its output.
+#[cfg(unix)]
+const LOUD_TEXPRESSO: &str = r#"#!/bin/sh
+echo $$ > "$FAKE_PID"
+i=0
+while [ $i -lt 4000 ]; do
+  printf ')not a message, line %s, padded to fill the pipe .............................\n' $i
+  i=$((i + 1))
+done
+: > "$FAKE_PID.written"
+exec sleep 600
+"#;
+
+#[cfg(unix)]
+#[test]
+fn texpresso_proxy_stops_when_the_editor_leaves_without_reading_its_output() {
+    let dir = TempDir::new();
+    commit_small_document(&dir);
+
+    let (fake, mut proxy) = start_proxy(&dir, LOUD_TEXPRESSO);
+    // The editor keeps its output pipe open but never reads it, so the
+    // proxy cannot pass on all of texpresso's output.
+    let _output = proxy.0.stdout.take().unwrap();
+    let written = dir.0.join("pid.written");
+    assert!(
+        wait_for(|| written.exists()),
+        "texpresso did not write its output"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    // The editor closes its input to the proxy.
+    drop(proxy.0.stdin.take());
+
+    let status = proxy.ends();
+    assert!(
+        status.is_some(),
+        "the proxy hung on an editor that does not read"
+    );
+    // Output for the editor was dropped, so the proxy reports a failure.
+    assert!(!status.unwrap().success());
+    assert!(
+        wait_for(|| !fake.is_running()),
+        "the proxy left texpresso running"
+    );
+}
+
+/// A stand-in for texpresso that sends one large image of the headless
+/// preview and then ends with exit code 0. It writes its process ID to
+/// `$FAKE_PID` and the image data to `$FAKE_PID.image` first.
+#[cfg(unix)]
+const LAST_WORD_TEXPRESSO: &str = r#"#!/bin/sh
+echo $$ > "$FAKE_PID"
+head -c 262144 /dev/urandom > "$FAKE_PID.image"
+printf '["preview-image",{"requestId":1,"byteLength":262144}]\n'
+cat "$FAKE_PID.image"
+exit 0
+"#;
+
+#[cfg(unix)]
+#[test]
+fn texpresso_proxy_passes_on_all_of_texpresso_last_output_to_a_slow_editor() {
+    use std::io::Read;
+
+    let dir = TempDir::new();
+    commit_small_document(&dir);
+
+    let (_fake, mut proxy) =
+        start_proxy_with(&dir, LAST_WORD_TEXPRESSO, 3000, std::process::Stdio::null());
+    // The editor stays, but it starts to read only after texpresso has
+    // ended, and then reads in small pieces. It waits for longer than
+    // `STALL_MS`, so this proxy may let the output stand still for longer.
+    let _input = proxy.0.stdin.take().unwrap();
+    let mut output = proxy.0.stdout.take().unwrap();
+    let image = dir.0.join("pid.image");
+    let reader = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let mut received = Vec::new();
+        let mut piece = [0; 4096];
+        loop {
+            match output.read(&mut piece) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => received.extend_from_slice(&piece[..n]),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        received
+    });
+
+    let status = proxy.ends();
+    assert!(status.is_some(), "the proxy did not stop");
+    assert_eq!(status.unwrap().code(), Some(0));
+    let received = reader.join().unwrap();
+    let sent = fs::read(&image).unwrap();
+    let header = received.iter().position(|&b| b == b'\n').unwrap() + 1;
+    assert!(received.starts_with(b"[\"preview-image\""));
+    assert_eq!(received.len() - header, sent.len());
+    assert!(received[header..] == sent[..], "the image data changed");
+}
+
+#[cfg(unix)]
+#[test]
+fn texpresso_proxy_passes_on_all_output_to_an_editor_that_reads_slowly_but_steadily() {
+    use std::io::Read;
+
+    let dir = TempDir::new();
+    commit_small_document(&dir);
+
+    let (_fake, mut proxy) = start_proxy(&dir, LAST_WORD_TEXPRESSO);
+    // The editor reads at most 4 KiB every 50 ms. Taking the whole image
+    // thus lasts more than three seconds, much longer than `STALL_MS`, but
+    // the output never stands still for that long.
+    let _input = proxy.0.stdin.take().unwrap();
+    let mut output = proxy.0.stdout.take().unwrap();
+    let image = dir.0.join("pid.image");
+    let reader = std::thread::spawn(move || {
+        let mut received = Vec::new();
+        let mut piece = [0; 4096];
+        loop {
+            match output.read(&mut piece) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => received.extend_from_slice(&piece[..n]),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        received
+    });
+
+    let status = proxy.ends_within(std::time::Duration::from_secs(20));
+    assert!(status.is_some(), "the proxy did not stop");
+    assert_eq!(status.unwrap().code(), Some(0));
+    let received = reader.join().unwrap();
+    let sent = fs::read(&image).unwrap();
+    let header = received.iter().position(|&b| b == b'\n').unwrap() + 1;
+    assert!(received.starts_with(b"[\"preview-image\""));
+    assert_eq!(received.len() - header, sent.len());
+    assert!(received[header..] == sent[..], "the image data changed");
+}
+
+/// A stand-in for texpresso that sends 30,000 messages of about 200 bytes
+/// and an image of the headless preview at once, and then ends with exit
+/// code 0. The proxy needs much longer to handle the messages than
+/// texpresso needs to write them. It writes its process ID to `$FAKE_PID`
+/// and the image data to `$FAKE_PID.image` first.
+#[cfg(unix)]
+const BURST_TEXPRESSO: &str = r#"#!/bin/sh
+echo $$ > "$FAKE_PID"
+head -c 65536 /dev/urandom > "$FAKE_PID.image"
+pad=$(printf "%0200d" 0 | tr 0 x)
+seq 1 30000 | sed "s/.*/(burst & \"$pad\")/"
+printf '["preview-image",{"requestId":1,"byteLength":65536}]\n'
+cat "$FAKE_PID.image"
+exit 0
+"#;
+
+#[cfg(unix)]
+#[test]
+fn texpresso_proxy_passes_on_a_burst_of_output_that_comes_just_before_texpresso_ends() {
+    use std::io::Read;
+
+    let dir = TempDir::new();
+    commit_small_document(&dir);
+
+    let (_fake, mut proxy) = start_proxy(&dir, BURST_TEXPRESSO);
+    // The editor stays and reads all the time.
+    let _input = proxy.0.stdin.take().unwrap();
+    let mut output = proxy.0.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut received = Vec::new();
+        let _ = output.read_to_end(&mut received);
+        received
+    });
+
+    let status = proxy.ends_within(std::time::Duration::from_secs(20));
+    assert!(status.is_some(), "the proxy did not stop");
+    assert_eq!(status.unwrap().code(), Some(0));
+    let received = reader.join().unwrap();
+    let start = received
+        .windows(16)
+        .position(|w| w == b"[\"preview-image\"")
+        .expect("the image did not arrive");
+    let messages = std::str::from_utf8(&received[..start]).unwrap();
+    let pad = "x".repeat(200);
+    let expected: String = (1..=30000)
+        .map(|n| format!("(burst {n} \"{pad}\")\n"))
+        .collect();
+    assert!(
+        messages == expected,
+        "the messages did not all arrive in order"
+    );
+    let header = start + received[start..].iter().position(|&b| b == b'\n').unwrap() + 1;
+    let sent = fs::read(dir.0.join("pid.image")).unwrap();
+    assert_eq!(received.len() - header, sent.len());
+    assert!(received[header..] == sent[..], "the image data changed");
+}
+
+#[cfg(unix)]
+#[test]
+fn texpresso_proxy_gives_up_on_an_editor_that_stays_but_never_reads() {
+    use std::io::Read;
+
+    let dir = TempDir::new();
+    commit_small_document(&dir);
+
+    let started = std::time::Instant::now();
+    let (_fake, mut proxy) = start_proxy_with(
+        &dir,
+        LAST_WORD_TEXPRESSO,
+        STALL_MS,
+        std::process::Stdio::piped(),
+    );
+    // The editor keeps both pipes open but never reads, so the image does
+    // not fit into the pipe to the editor.
+    let _input = proxy.0.stdin.take().unwrap();
+    let _output = proxy.0.stdout.take().unwrap();
+    let mut stderr = proxy.0.stderr.take().unwrap();
+
+    let limit = std::time::Duration::from_millis(STALL_MS + 2000);
+    let status = proxy.ends_within(limit);
+    assert!(
+        status.is_some(),
+        "the proxy hung on an editor that does not read"
+    );
+    assert!(!status.unwrap().success());
+    assert!(started.elapsed() >= std::time::Duration::from_millis(STALL_MS));
+    let mut message = String::new();
+    stderr.read_to_string(&mut message).unwrap();
+    assert!(
+        message.contains("the editor did not read texpresso's last output"),
+        "{message}"
+    );
+}
+
+/// A stand-in for texpresso that sends one whole image, and then one with
+/// fewer bytes than its header gives, and ends with exit code 0.
+#[cfg(unix)]
+const CUT_IMAGE_TEXPRESSO: &str = r#"#!/bin/sh
+echo $$ > "$FAKE_PID"
+head -c 262144 /dev/urandom > "$FAKE_PID.image"
+printf '["preview-image",{"requestId":1,"byteLength":262144}]\n'
+cat "$FAKE_PID.image"
+printf '["preview-image",{"requestId":1,"byteLength":262144}]\n'
+printf 'abc'
+exit 0
+"#;
+
+#[cfg(unix)]
+#[test]
+fn texpresso_proxy_reports_an_image_that_does_not_arrive_whole() {
+    use std::io::Read;
+
+    let dir = TempDir::new();
+    commit_small_document(&dir);
+
+    let (_fake, mut proxy) = start_proxy_with(
+        &dir,
+        CUT_IMAGE_TEXPRESSO,
+        STALL_MS,
+        std::process::Stdio::piped(),
+    );
+    let _input = proxy.0.stdin.take().unwrap();
+    let mut output = proxy.0.stdout.take().unwrap();
+    let mut stderr = proxy.0.stderr.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut received = Vec::new();
+        // The editor starts to read only after texpresso has ended.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let _ = output.read_to_end(&mut received);
+        received
+    });
+
+    let status = proxy.ends_within(std::time::Duration::from_millis(STALL_MS + 2000));
+    assert!(status.is_some(), "the proxy did not stop");
+    assert!(!status.unwrap().success());
+    let mut message = String::new();
+    stderr.read_to_string(&mut message).unwrap();
+    assert!(
+        message.contains("stopped in the middle of a message"),
+        "{message}"
+    );
+    // The whole image arrives unchanged, and the cut one does not arrive.
+    let received = reader.join().unwrap();
+    let header = received.iter().position(|&b| b == b'\n').unwrap() + 1;
+    let sent = fs::read(dir.0.join("pid.image")).unwrap();
+    assert!(
+        received[header..] == sent[..],
+        "the whole image did not arrive"
+    );
+}
+
+/// A stand-in for texpresso that starts a process that keeps texpresso's
+/// output open, and then ends with exit code 7. It writes its process ID to
+/// `$FAKE_PID` and that of the process to `$FAKE_PID.child`.
+#[cfg(unix)]
+const PARENT_TEXPRESSO: &str = r#"#!/bin/sh
+echo $$ > "$FAKE_PID"
+sleep 600 &
+echo $! > "$FAKE_PID.child"
+exit 7
+"#;
+
+#[cfg(unix)]
+#[test]
+fn texpresso_proxy_notices_that_texpresso_ended_while_its_output_stays_open() {
+    let dir = TempDir::new();
+    commit_small_document(&dir);
+
+    let pid_file = dir.0.join("pid");
+    let child = FakeProcess::new(dir.0.join("pid.child"), pid_file);
+    let (_fake, mut proxy) = start_proxy(&dir, PARENT_TEXPRESSO);
+    // The editor stays, so only texpresso's end can stop the proxy.
+    let _input = proxy.0.stdin.take().unwrap();
+    let _output = proxy.0.stdout.take().unwrap();
+
+    let status = proxy.ends();
+    assert!(
+        status.is_some(),
+        "the proxy did not notice that texpresso ended"
+    );
+    assert_eq!(status.unwrap().code(), Some(7));
+    assert!(
+        wait_for(|| child.started()),
+        "texpresso's child did not start"
+    );
 }
 
 #[cfg(unix)]
@@ -1440,6 +2046,7 @@ fn reads_and_validates_markup_colours() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn accepts_and_validates_time_limit_from_flags_and_env() {
     let dir = TempDir::new();

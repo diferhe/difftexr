@@ -512,6 +512,9 @@ fn main() -> ExitCode {
     match run(&Cli::parse_from(args)) {
         Ok(code) => code,
         Err(error) => {
+            // This print can block if standard error is a full pipe that
+            // nobody reads, for example after the texpresso proxy gave up on
+            // its own output to standard error. That case is accepted.
             eprintln!("difftexr: {error:#}");
             ExitCode::FAILURE
         }
