@@ -1,6 +1,14 @@
 {
   "entries": [
     {
+      "commit": "0a76e4fd0bee1ebd518e9f4fae6da642438f6523",
+      "date": "2026-12-22T21:25:38Z",
+      "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+      "suite": "b16c2f12d17785c0",
+      "difftexr": 16.502,
+      "markup": 0.8269723479669187
+    },
+    {
       "commit": "091dc58c20af14e39870083bfdd9963d96efb3fe",
       "date": "2026-12-22T21:24:03Z",
       "cpu": "AMD EPYC 9V45 96-Core Processor",
