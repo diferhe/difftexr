@@ -32,12 +32,10 @@
 //!   document itself, so that log readers still point those unchanged numbers
 //!   at `diff.tex` rather than at the main file.
 //!
-//! [`check_freshness`] refuses a log file when the line map or the generated
-//! document is newer than the log by more than two seconds, so that an old
-//! log is not translated with a map written after the last compilation.
-//! The two-second margin allows for file systems with coarse
-//! modification times, with the limit that regenerating `diff.tex` within two
-//! seconds after compiling is not detected by timestamps alone.
+//! [`check_freshness`] rejects logs and SyncTeX files when the line map or
+//! generated document is newer by more than two seconds.
+//! Regenerating `diff.tex` within that margin after compiling can leave a
+//! stale log or SyncTeX file that passes this check.
 //!
 //! This tracking has three further limits. TeX does not escape parentheses in
 //! its log, so unbalanced parentheses printed by `\typeout` or `\message` can
@@ -113,9 +111,9 @@ pub(crate) trait Lookup {
     fn unmapped_number(&self) {}
 }
 
-/// How much newer the line map or generated `.tex` file may be than the `.log`
-/// file before [`check_freshness`] treats the log as stale. Two seconds covers
-/// file systems that round modification times to whole or two-second ticks.
+/// How much newer the line map or generated document may be than the log or
+/// SyncTeX file. Two seconds covers file systems that round modification
+/// times to whole or two-second ticks.
 const FRESHNESS_TOLERANCE: Duration = Duration::from_secs(2);
 
 /// Checks that `map_file` and `map.output` are at most two seconds newer
@@ -123,8 +121,7 @@ const FRESHNESS_TOLERANCE: Duration = Duration::from_secs(2);
 ///
 /// If `difftexr -o` or `difftexr --watch` updates `diff.tex` and its line map
 /// after TeX last compiled `diff.tex`, translating the older file with the new
-/// map would give wrong line numbers. The two-second margin accounts for file
-/// systems with coarse timestamp precision.
+/// map would give wrong line numbers.
 pub fn check_freshness(compiled_file: &Path, map_file: &Path, map: &LineMap) -> Result<(), String> {
     let compiled_mtime = fs::metadata(compiled_file)
         .and_then(|m| m.modified())

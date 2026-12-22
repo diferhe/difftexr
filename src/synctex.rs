@@ -11,8 +11,9 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, BufReader, Read};
-use std::num::IntErrorKind;
+use std::num::{IntErrorKind, ParseIntError};
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use crate::Diff;
 use crate::project::{Flattened, path_for_tex};
@@ -148,11 +149,11 @@ impl LineMap {
 pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, String> {
     let generated = canonical(&map.output);
     let files: Vec<PathBuf> = map.files.iter().map(|f| canonical(f)).collect();
-    let mut inputs: HashMap<u64, bool> = HashMap::new();
+    let mut inputs: HashMap<i32, bool> = HashMap::new();
     // Tags that an earlier run already declared for the files in the map.
     // Reusing them makes a second run change nothing.
-    let mut existing: HashMap<usize, u64> = HashMap::new();
-    let mut highest_tag = 0;
+    let mut existing: HashMap<usize, i32> = HashMap::new();
+    let mut highest_tag = 0_i32;
     for line in synctex.lines() {
         if let Some((tag, path)) = input_line(line)? {
             highest_tag = highest_tag.max(tag);
@@ -175,12 +176,15 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
             if let Some(&tag) = existing.get(&file) {
                 return Ok(tag);
             }
-            highest_tag = highest_tag
-                .checked_add(1)
-                .ok_or("cannot allocate a SyncTeX input tag because the tag would overflow")?;
+            highest_tag = highest_tag.checked_add(1).ok_or_else(|| {
+                format!(
+                    "cannot allocate a SyncTeX input tag because it would exceed {}",
+                    i32::MAX
+                )
+            })?;
             Ok(highest_tag)
         })
-        .collect::<Result<Vec<_>, &str>>()?;
+        .collect::<Result<Vec<_>, String>>()?;
 
     let mut out = String::with_capacity(synctex.len());
     let mut last_count_line = 0;
@@ -233,8 +237,9 @@ pub fn rewrite(synctex: &str, map: &LineMap, base: &Path) -> Result<String, Stri
     Ok(out)
 }
 
-/// Splits an `Input:<tag>:<path>` line.
-fn input_line(line: &str) -> Result<Option<(u64, &str)>, String> {
+/// Splits an `Input:<tag>:<path>` line. SyncTeX readers store tags as signed
+/// 32-bit integers.
+fn input_line(line: &str) -> Result<Option<(i32, &str)>, String> {
     let Some((tag, path)) = line.strip_prefix("Input:").and_then(|s| s.split_once(':')) else {
         return Ok(None);
     };
@@ -245,7 +250,7 @@ fn input_line(line: &str) -> Result<Option<(u64, &str)>, String> {
 /// tag, the line number and the rest. Records of these kinds are boxes,
 /// glue, kerns, rules, mathematics and forms. Other lines, such as `)` or
 /// `{1`, have no input tag.
-fn record(line: &str) -> Result<Option<(char, u64, u64, &str)>, String> {
+fn record(line: &str) -> Result<Option<(char, i32, u64, &str)>, String> {
     let Some(kind) = line.chars().next().filter(|c| "[(vhxkg$rf".contains(*c)) else {
         return Ok(None);
     };
@@ -261,7 +266,15 @@ fn record(line: &str) -> Result<Option<(char, u64, u64, &str)>, String> {
         .map(|number| (kind, tag, number, &after[digits..])))
 }
 
-fn parse_number(value: &str, field: &str) -> Result<Option<u64>, String> {
+/// Parses a nonnegative field. Positive overflow is an error. Other invalid
+/// fields return `Ok(None)` so the caller can leave the row unchanged.
+fn parse_number<T: FromStr<Err = ParseIntError>>(
+    value: &str,
+    field: &str,
+) -> Result<Option<T>, String> {
+    if value.starts_with('-') {
+        return Ok(None);
+    }
     match value.parse() {
         Ok(number) => Ok(Some(number)),
         Err(error) if *error.kind() == IntErrorKind::PosOverflow => {
@@ -361,23 +374,53 @@ mod tests {
 
     #[test]
     fn checks_the_limit_for_each_new_input_tag() {
-        let tag = u64::MAX - 1;
-        let synctex = format!("Input:{tag}:/work/diff.tex\nOutput:pdf\nx{tag},1:11,20\n");
+        let tag = i32::MAX - 1;
+        let synctex =
+            format!("Input:{tag}:/work/diff.tex\nOutput:pdf\nx{tag},1:11,20\nx{tag},3:11,20\n");
         let error = rewrite(&synctex, &map(), Path::new("/")).unwrap_err();
-        assert!(error.contains("overflow"), "{error}");
+        assert!(
+            error.contains("cannot allocate a SyncTeX input tag"),
+            "{error}"
+        );
 
         let synctex = format!("Input:1:/work/main.tex\n{synctex}");
         let rewritten = rewrite(&synctex, &map(), Path::new("/")).unwrap();
-        assert!(rewritten.contains(&format!("Input:{}:/work/ch/a.tex\n", u64::MAX)));
+        assert!(rewritten.contains(&format!("Input:{}:/work/ch/a.tex\n", i32::MAX)));
         assert!(rewritten.contains("x1,1:11,20\n"));
+        assert!(rewritten.contains(&format!("x{},7:11,20\n", i32::MAX)));
+        assert_eq!(rewrite(&rewritten, &map(), Path::new("/")), Ok(rewritten));
     }
 
     #[test]
-    fn reports_numbers_that_exceed_the_synctex_parser_range() {
-        let overflow = u128::from(u64::MAX) + 1;
-        let input = format!("Input:{overflow}:/tex/article.cls");
-        let tag = format!("x{overflow},1:11,20");
-        let number = format!("x1,{overflow}:11,20");
+    fn allocates_missing_tags_in_file_order_around_an_existing_tag() {
+        let mut map = map();
+        map.files.push(PathBuf::from("/work/ch/b.tex"));
+        map.lines.push((2, 8));
+        let synctex = "Input:1:/work/diff.tex\n\
+            Input:7:/work/ch/a.tex\n\
+            Output:pdf\n\
+            x1,1:11,20\n\
+            x1,3:11,20\n\
+            x1,4:11,20\n";
+        let expected = "Input:1:/work/diff.tex\n\
+            Input:7:/work/ch/a.tex\n\
+            Input:8:/work/main.tex\n\
+            Input:9:/work/ch/b.tex\n\
+            Output:pdf\n\
+            x8,1:11,20\n\
+            x7,7:11,20\n\
+            x9,8:11,20\n";
+        assert_eq!(rewrite(synctex, &map, Path::new("/")).unwrap(), expected);
+        assert_eq!(rewrite(expected, &map, Path::new("/")).unwrap(), expected);
+    }
+
+    #[test]
+    fn rejects_tags_above_i32_max_and_line_numbers_above_u64_max() {
+        let tag_overflow = i64::from(i32::MAX) + 1;
+        let line_overflow = u128::from(u64::MAX) + 1;
+        let input = format!("Input:{tag_overflow}:/tex/article.cls");
+        let tag = format!("x{tag_overflow},1:11,20");
+        let number = format!("x1,{line_overflow}:11,20");
         for (row, field) in [
             (&input, "input tag"),
             (&tag, "input tag"),
