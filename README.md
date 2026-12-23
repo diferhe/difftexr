@@ -15,6 +15,7 @@ It is written in Rust and is much faster than latexdiff. On a 220 KB document
 with about 5% of paragraphs changed, difftexr took 30 ms and latexdiff took
 133 s. The [benchmark page](https://diferhe.github.io/difftexr/) shows
 current timings for a set of typical cases, measured on each push to main.
+You can try it in the browser in the [web demo](#web-demo).
 
 ## Installation
 
@@ -456,8 +457,9 @@ the output stays valid LaTeX:
 
 ## Web demo
 
-A browser-only web demo that runs difftexr in WebAssembly and compiles the
-marked-up output to PDF in the browser with BusyTeX lives in the separate
+Try difftexr in the [web demo](https://diferhe.github.io/difftexr-web/). It
+runs difftexr in WebAssembly and compiles the marked-up output to PDF with
+BusyTeX, all in the browser. Its source is in the
 [difftexr-web](https://github.com/diferhe/difftexr-web) repository.
 
 ## Development
