@@ -1,6 +1,14 @@
 {
   "entries": [
     {
+      "commit": "0bd92cf474ea224da277794d06b630844b885195",
+      "date": "2026-12-23T15:32:30Z",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "suite": "b16c2f12d17785c0",
+      "difftexr": 18.260,
+      "markup": 0.8631227409191591
+    },
+    {
       "commit": "0be79f563e1c5a275ee58f858f855b24b0a70501",
       "date": "2026-12-22T21:45:21Z",
       "cpu": "AMD EPYC 7763 64-Core Processor",
