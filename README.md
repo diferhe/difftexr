@@ -5,6 +5,10 @@
   </picture>
 </h1>
 
+**[Try it in your browser](https://diferhe.github.io/difftexr-web/)** ·
+[Download](https://github.com/diferhe/difftexr/releases) ·
+[Benchmarks](https://diferhe.github.io/difftexr/)
+
 difftexr compares two versions of a LaTeX document and writes a third
 document that shows what changed. It does the same job as
 [latexdiff](https://ctan.org/pkg/latexdiff) and uses the same markup, so the
@@ -15,7 +19,6 @@ It is written in Rust and is much faster than latexdiff. On a 220 KB document
 with about 5% of paragraphs changed, difftexr took 30 ms and latexdiff took
 133 s. The [benchmark page](https://diferhe.github.io/difftexr/) shows
 current timings for a set of typical cases, measured on each push to main.
-You can try it in the browser in the [web demo](#web-demo).
 
 ## Installation
 
